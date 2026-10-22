@@ -1,48 +1,99 @@
 /**
- * 形状清单（单一来源）。
+ * 形状清单（唯一来源）。
  *
- * 为什么要单独抽一个文件：
- * 此前工具栏（AllInOneToolbar 的 SHAPES 常量）与 ShapeToolSelector 各写一份形状 id，
- * 而两端原生又各自实现了一份 if-else 分支，三处清单互不相同：
- * 用户在面板里能选到的形状，原生可能根本不认识，于是被静默回落到直线。
+ * 为什么必须只有一份：此前工具栏（AllInOneToolbar 的 SHAPES，12 项）、
+ * 形状选择器（ShapeToolSelector 的 ShapeTypes，16 项）与两端原生 if-else 分支
+ * 各写一份，四处互不相同。用户在面板里能选到、原生却没有分支的形状会被静默画成直线。
  *
- * 这里给出唯一权威清单，并标注每个形状在「分页 / 无限 / PDF」三类表面上的原生支持情况；
- * 测试会断言原生源码里的分支覆盖了此清单，从机制上防止再次漂移。
+ * 现在工具栏与选择器都从这里派生，源码级契约测试
+ * （src/config/__tests__/shapeCatalog.test.js）守着清单与原生分支的一致性。
+ *
+ * surfaces 记录「该形状在各表面上是否已有真实绘制分支」，是实况而非期望值：
+ *  - paged / infinite：Android 分页与无限画布
+ *  - pdf：Android PDF 与 iOS 三个视图共有的子集
+ * nativePending 只用于让契约测试与排查能一眼看出「原生还没落地」的形状，
+ * **不影响可选性**：清单里所有形状都对用户可选，原生本轮补齐后立即生效。
  */
 
-/** 形状 id → 元信息。supported 表示原生已实现的分支（与原生源码保持同步）。 */
 const SHAPE_CATALOG = Object.freeze({
-  line: { label: '直线', supported: true },
-  arrow: { label: '箭头', supported: true },
-  double_arrow: { label: '双向箭头', supported: true },
-  rectangle: { label: '矩形', supported: true },
-  rounded_rect: { label: '圆角矩形', supported: true },
-  circle: { label: '圆形', supported: true },
-  ellipse: { label: '椭圆', supported: true },
-  triangle: { label: '三角形', supported: true },
-  diamond: { label: '菱形', supported: true },
-  parallelogram: { label: '平行四边形', supported: true },
-  pentagon: { label: '五边形', supported: true },
-  hexagon: { label: '六边形', supported: true },
-  polygon: { label: '多边形', supported: true },
-  star: { label: '五角星', supported: true },
-  heart: { label: '心形', supported: true },
-  arc: { label: '弧形', supported: true },
-  curve: { label: '曲线', supported: true },
+  // ---- 基础 ----
+  line: { label: '直线', category: 'basic', surfaces: { paged: true, infinite: true, pdf: true } },
+  rectangle: { label: '矩形', category: 'basic', surfaces: { paged: true, infinite: true, pdf: true } },
+  rounded_rect: { label: '圆角矩形', category: 'basic', surfaces: { paged: true, infinite: true, pdf: false } },
+  circle: { label: '圆形', category: 'basic', surfaces: { paged: true, infinite: true, pdf: true } },
+  ellipse: { label: '椭圆', category: 'basic', surfaces: { paged: true, infinite: true, pdf: false } },
+  triangle: { label: '三角形', category: 'basic', surfaces: { paged: true, infinite: true, pdf: true } },
+
+  // ---- 高级 ----
+  arrow: { label: '箭头', category: 'advanced', surfaces: { paged: true, infinite: true, pdf: true } },
+  double_arrow: { label: '双向箭头', category: 'advanced', surfaces: { paged: true, infinite: true, pdf: false } },
+  diamond: { label: '菱形', category: 'advanced', surfaces: { paged: true, infinite: true, pdf: true } },
+  parallelogram: { label: '平行四边形', category: 'advanced', surfaces: { paged: true, infinite: true, pdf: false } },
+  pentagon: { label: '五边形', category: 'advanced', surfaces: { paged: true, infinite: true, pdf: false } },
+  hexagon: { label: '六边形', category: 'advanced', surfaces: { paged: true, infinite: true, pdf: false } },
+  polygon: { label: '多边形', category: 'advanced', surfaces: { paged: true, infinite: true, pdf: false } },
+  star: { label: '五角星', category: 'advanced', surfaces: { paged: true, infinite: true, pdf: true } },
+
+  // ---- 特殊 ----
+  heart: { label: '心形', category: 'special', surfaces: { paged: true, infinite: true, pdf: false } },
+  arc: { label: '弧形', category: 'special', surfaces: { paged: true, infinite: true, pdf: false } },
+  curve: { label: '曲线', category: 'special', surfaces: { paged: true, infinite: true, pdf: false } },
+
+  // 云朵 / 对话框 / 标注：两端原生本轮补齐绘制分支。
+  // nativePending 只是给契约测试与排查留的标记，用户侧仍然可选。
+  cloud: { label: '云朵', category: 'special', nativePending: true, surfaces: { paged: false, infinite: false, pdf: false } },
+  speech_bubble: { label: '对话框', category: 'special', nativePending: true, surfaces: { paged: false, infinite: false, pdf: false } },
+  callout: { label: '标注', category: 'special', nativePending: true, surfaces: { paged: false, infinite: false, pdf: false } },
 });
 
-/** 全部形状 id（顺序即 UI 展示顺序）。 */
+/** 全部形状 id（顺序即 UI 展示顺序），全部可选。 */
 const SHAPE_IDS = Object.freeze(Object.keys(SHAPE_CATALOG));
 
-/** 原生是否已实现该形状。未实现时应显式告警，而不是静默回落。 */
-const isShapeSupported = (shapeId) => !!SHAPE_CATALOG[shapeId]?.supported;
+/** 原生尚未落地绘制分支的形状 id（仅为契约测试与排查留痕，不影响可选性）。 */
+const NATIVE_PENDING_SHAPE_IDS = Object.freeze(SHAPE_IDS.filter((id) => !!SHAPE_CATALOG[id].nativePending));
 
-/** 形状在原生不支持时的兜底 id（原生会画成直线，但会打 WARN 日志）。 */
-const FALLBACK_SHAPE_ID = 'line';
+/** 原生是否已实现该形状的绘制分支。 */
+const isShapeSupported = (shapeId) => !!SHAPE_CATALOG[shapeId] && !SHAPE_CATALOG[shapeId].nativePending;
+
+/** 该形状在指定表面上是否有真实绘制分支。 */
+const isShapeSupportedOn = (shapeId, surface) => {
+  const entry = SHAPE_CATALOG[shapeId];
+  if (!entry || entry.nativePending) {
+    return false;
+  }
+  return !!entry.surfaces?.[surface];
+};
+
+/** 选择器分组（顺序即展示顺序）。 */
+const SHAPE_CATEGORIES = Object.freeze({
+  basic: '基础形状',
+  advanced: '高级形状',
+  special: '特殊形状',
+});
+
+/** 按分类聚合的全部形状，供选择器直接渲染。 */
+const getShapesByCategory = () => {
+  const grouped = {};
+  Object.keys(SHAPE_CATEGORIES).forEach((key) => {
+    grouped[key] = [];
+  });
+
+  SHAPE_IDS.forEach((id) => {
+    const entry = SHAPE_CATALOG[id];
+    if (grouped[entry.category]) {
+      grouped[entry.category].push({ id, name: entry.label, category: entry.category });
+    }
+  });
+
+  return grouped;
+};
 
 module.exports = {
   SHAPE_CATALOG,
   SHAPE_IDS,
-  FALLBACK_SHAPE_ID,
+  NATIVE_PENDING_SHAPE_IDS,
+  SHAPE_CATEGORIES,
+  getShapesByCategory,
   isShapeSupported,
+  isShapeSupportedOn,
 };

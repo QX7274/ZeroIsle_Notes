@@ -410,8 +410,9 @@ describe('AllInOneToolbar 未接通收口（WS-C）', () => {
       // 不是按钮，这里用数量把「helper 不再误收容器」钉死。
       expect(bar.props.accessibilityRole).toBe('toolbar');
       const labels = actionNodes.map((node) => node.props.accessibilityLabel).filter(Boolean);
-      expect(labels).toEqual(expect.arrayContaining(['删除选中笔迹', '复制选中笔迹', '完成选择']));
-      expect(actionNodes.filter((n) => n.props.accessibilityRole === 'button').length).toBe(3);
+      // 四个动作：删除 / 复制 / 移动 / 完成。移动用于无障碍与精确微移（主交互仍是拖拽）。
+      expect(labels).toEqual(expect.arrayContaining(['删除选中笔迹', '复制选中笔迹', '移动选中笔迹', '完成选择']));
+      expect(actionNodes.filter((n) => n.props.accessibilityRole === 'button').length).toBe(4);
       // 收集到的每个节点都必须真的是按钮（不允许把容器塞进来）。
       actionNodes.forEach((node) => expect(node.props.accessibilityRole).toBe('button'));
 

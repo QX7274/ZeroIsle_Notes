@@ -23,6 +23,7 @@ import androidx.annotation.NonNull;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.ReactContext;
+import com.facebook.react.bridge.WritableArray;
 import com.facebook.react.bridge.WritableMap;
 import com.facebook.react.uimanager.events.RCTEventEmitter;
 
@@ -148,6 +149,14 @@ public class NativePDFView extends FrameLayout {
 
         // 2. 创建智能手写层
         drawingOverlay = new DrawingOverlay(getContext());
+        // 套索选中集合回传给 JS：此前这条回路完全不存在，
+        // 于是 PDF 上的套索只能「高亮 3 秒」，工具栏的选中操作条拿不到任何 id。
+        drawingOverlay.setStrokesSelectedListener(new DrawingOverlay.StrokesSelectedListener() {
+            @Override
+            public void onStrokesSelected(List<String> strokeIds) {
+                sendStrokesSelectedEvent(strokeIds);
+            }
+        });
         addView(drawingOverlay, new FrameLayout.LayoutParams(
             LayoutParams.MATCH_PARENT,
             LayoutParams.MATCH_PARENT
@@ -562,8 +571,26 @@ public class NativePDFView extends FrameLayout {
         Log.d(TAG, "recognizeHandwriting 尚未实现: " + strokeId);
     }
 
+    /**
+     * 插入文本注释。
+     *
+     * 此前这里只有一行 Log.d —— 用户在 PDF 上点「添加文本」并确认后**什么都不会发生**，
+     * 是工具栏里最典型的「界面在、功能没有」。现在把文本按样式转成一条真实笔迹
+     * （路径化后与其它笔迹同一条绘制/撤销/导出链路），用户可见、可撤销。
+     *
+     * @param styleJson 样式 JSON：fontSize/color/bold/italic/underline/alignment，
+     *                  以及可选的 x/y（页面坐标；不传则落在页面中心）
+     */
+    public void addTextAnnotation(String text, String styleJson) {
+        if (drawingOverlay != null) {
+            drawingOverlay.addTextAnnotation(text, styleJson);
+            emitHistoryStateChangeFromOverlay();
+        }
+    }
+
+    /** 兼容旧签名：不带样式时按默认样式插入。 */
     public void addTextAnnotation(String text) {
-        Log.d(TAG, "addTextAnnotation: " + text);
+        addTextAnnotation(text, null);
     }
 
     /**
@@ -808,9 +835,61 @@ public class NativePDFView extends FrameLayout {
     }
 
     public void addImage(String imageUri) {
+        addImage(imageUri, null);
+    }
+
+    /**
+     * 插入图片，并应用 {@code metaJson} 里的元数据。
+     *
+     * 此前 Manager 只转 uri，JS 下发的元数据在桥这一层就被丢掉，
+     * 原生只能按解码出的位图像素猜宽高比、也无法感知超大原图。
+     *
+     * @param metaJson JS 实际下发的字段：width / height / fileName / fileSize
+     */
+    public void addImage(String imageUri, String metaJson) {
         if (drawingOverlay != null) {
-            drawingOverlay.addImage(imageUri);
+            drawingOverlay.addImage(imageUri, metaJson);
         }
+    }
+
+    // ==================== 选中笔迹操作（与分页/无限画布同款协议） ====================
+
+    public void deleteSelectedStrokes(String strokeIdsJson) {
+        if (drawingOverlay != null) {
+            drawingOverlay.deleteSelectedStrokes(strokeIdsJson);
+            emitHistoryStateChangeFromOverlay();
+        }
+    }
+
+    public void duplicateSelectedStrokes(String strokeIdsJson, float dx, float dy) {
+        if (drawingOverlay != null) {
+            drawingOverlay.duplicateSelectedStrokes(strokeIdsJson, dx, dy);
+            emitHistoryStateChangeFromOverlay();
+        }
+    }
+
+    public void moveSelectedStrokes(String strokeIdsJson, float dx, float dy) {
+        if (drawingOverlay != null) {
+            drawingOverlay.moveSelectedStrokes(strokeIdsJson, dx, dy);
+            emitHistoryStateChangeFromOverlay();
+        }
+    }
+
+    public void clearStrokeSelection() {
+        if (drawingOverlay != null) {
+            drawingOverlay.clearStrokeSelection();
+        }
+    }
+
+    /**
+     * 重置视口：PDF 没有「无限画布式视口」，重置就是回到第 1 页并恢复 1.0 缩放。
+     * 此前 JS 协议里的 resetViewport 在 PDF 上没有对应命令，
+     * 是一条「协议里写着、原生完全没实现」的死接线。
+     */
+    public void resetViewport() {
+        setZoom(1.0f);
+        // 回到第 1 页：setCurrentPage 的入参是 0 基页码
+        setCurrentPage(0);
     }
 
     public void cleanup() {
@@ -828,6 +907,20 @@ public class NativePDFView extends FrameLayout {
         WritableMap event = Arguments.createMap();
         event.putInt("totalPages", totalPages);
         sendEvent("onReady", event);
+    }
+
+    /** 套索选中集合事件（载荷与分页/无限画布一致：strokeIds + count）。 */
+    private void sendStrokesSelectedEvent(List<String> strokeIds) {
+        WritableMap event = Arguments.createMap();
+        WritableArray ids = Arguments.createArray();
+        if (strokeIds != null) {
+            for (String id : strokeIds) {
+                ids.pushString(id);
+            }
+        }
+        event.putArray("strokeIds", ids);
+        event.putInt("count", strokeIds == null ? 0 : strokeIds.size());
+        sendEvent("onStrokesSelected", event);
     }
 
     private void sendErrorEvent(String code, String message) {
@@ -935,6 +1028,55 @@ public class NativePDFView extends FrameLayout {
         // 每页重做栈
         private List<List<StrokeData>> redoStacks = new ArrayList<>();
 
+        // 撤销栈（按页持有）。此前只有 redoStacks，undo 硬编码成「移除当前页最后一条」，
+        // 于是「批量删除选中笔迹」这类操作根本回不去（删 3 条要点 3 次撤销，
+        // 而且删掉的中间那条还会被重做栈顺序搞乱）。
+        // 与分页/无限画布统一成同一套历史动作模型：每条动作记下被改动的笔迹与原下标。
+        private List<List<HistoryAction>> undoStacks = new ArrayList<>();
+
+        /**
+         * 历史动作。ADD/REMOVE 记单条，ADD_BATCH/REMOVE_BATCH 记一次批量（删除/复制选中笔迹），
+         * CLEAR 记一次清空（带整页快照）。下标一律是「动作发生前」的位置，撤销时按升序插回，
+         * 笔迹层次才和操作前一致。
+         */
+        private static class HistoryAction {
+            enum Type { ADD, REMOVE, ADD_BATCH, REMOVE_BATCH, CLEAR }
+
+            final Type type;
+            final StrokeData stroke;
+            final int index;
+            final List<StrokeData> batchStrokes;
+            final List<Integer> batchIndices;
+            final List<StrokeData> clearedStrokes;
+
+            HistoryAction(Type type, StrokeData stroke, int index) {
+                this.type = type;
+                this.stroke = stroke;
+                this.index = index;
+                this.batchStrokes = null;
+                this.batchIndices = null;
+                this.clearedStrokes = null;
+            }
+
+            HistoryAction(Type type, List<StrokeData> batchStrokes, List<Integer> batchIndices) {
+                this.type = type;
+                this.stroke = null;
+                this.index = -1;
+                this.batchStrokes = batchStrokes;
+                this.batchIndices = batchIndices;
+                this.clearedStrokes = null;
+            }
+
+            HistoryAction(List<StrokeData> clearedStrokes) {
+                this.type = Type.CLEAR;
+                this.stroke = null;
+                this.index = -1;
+                this.batchStrokes = null;
+                this.batchIndices = null;
+                this.clearedStrokes = clearedStrokes;
+            }
+        }
+
         // ✅ 缩放手势检测器
         private ScaleGestureDetector scaleDetector;
 
@@ -957,6 +1099,8 @@ public class NativePDFView extends FrameLayout {
         // 形状工具相关
         private float shapeStartX, shapeStartY;
         private String currentShape = "line";
+        /** 形状填充开关：由 setToolConfig 的 fill 下发，语义与 paged 的 shapeFillEnabled 一致。 */
+        private boolean shapeFillEnabled = false;
 
         // 激光笔相关
         private Path laserPath;
@@ -1001,10 +1145,12 @@ public class NativePDFView extends FrameLayout {
         public void onPDFLoaded(int totalPages) {
             this.pdfTotalPages = totalPages;
             Log.d(TAG, "DrawingOverlay: PDF已加载，总页数: " + totalPages);
-            // 初始化重做栈
+            // 初始化重做栈与撤销栈
             redoStacks.clear();
+            undoStacks.clear();
             for (int i = 0; i < totalPages; i++) {
                 redoStacks.add(new ArrayList<StrokeData>());
+                undoStacks.add(new ArrayList<HistoryAction>());
             }
         }
 
@@ -1512,7 +1658,8 @@ public class NativePDFView extends FrameLayout {
             currentPaint = new Paint();
             currentPaint.setColor(currentColor);
             currentPaint.setStrokeWidth(currentStrokeWidth);
-            currentPaint.setStyle(Paint.Style.STROKE);
+            // 填充开关真正生效：此前无论开关如何都固定 STROKE，用户拨「填充」看不到任何变化。
+            currentPaint.setStyle(shapeFillEnabled ? Paint.Style.FILL : Paint.Style.STROKE);
             currentPaint.setStrokeCap(Paint.Cap.ROUND);
             currentPaint.setAntiAlias(true);
 
@@ -1645,7 +1792,10 @@ public class NativePDFView extends FrameLayout {
 
             // 查找套索内的笔迹
             List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
-            List<String> selectedStrokeIds = new ArrayList<>();
+            // 注意：这里以前声明了一个同名的**局部变量**，把成员 selectedStrokeIds 遮蔽掉，
+            // 结果是「选中结果只在 3 秒高亮里活着」——既不上报 JS 也没有任何操作通道。
+            // 现在写入成员，套索结束即上报。
+            selectedStrokeIds.clear();
 
             for (StrokeData stroke : strokes) {
                 if (isStrokeSelectedByLasso(stroke, lassoPath)) {
@@ -1655,13 +1805,15 @@ public class NativePDFView extends FrameLayout {
             }
 
             Log.d(TAG, "选中 " + selectedStrokeIds.size() + " 个笔迹");
+            notifyStrokesSelected();
 
             // 高亮显示选中的笔迹
             if (selectedStrokeIds.size() > 0) {
                 lassoPaint.setColor(Color.GREEN);
                 lassoPaint.setAlpha(51); // 20% alpha
 
-                // 3秒后清除选择
+                // 保留套索高亮，但不再自动清空选中态：
+                // 选中态要留给操作条（删除/复制/完成），自动清空会让「选中后点删除」落空。
                 laserHandler.postDelayed(() -> {
                     lassoPath = null;
                     lassoPaint = null;
@@ -1673,6 +1825,122 @@ public class NativePDFView extends FrameLayout {
                 lassoPaint = null;
                 invalidate();
             }
+        }
+
+        /** 上报当前选中集合给 JS（与分页/无限画布同款载荷）。 */
+        private void notifyStrokesSelected() {
+            if (strokesSelectedListener != null) {
+                strokesSelectedListener.onStrokesSelected(new ArrayList<>(selectedStrokeIds));
+            }
+        }
+
+        /**
+         * 按 id 删除笔迹。整批记成**一条** REMOVE_BATCH，
+         * 这样「点一次删除、点一次撤销」就整批回来（逐条记会让用户点 N 次撤销）。
+         */
+        private void deleteStrokesByIds(List<String> ids) {
+            if (ids == null || ids.isEmpty()) return;
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()) return;
+            List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
+
+            List<StrokeData> removed = new ArrayList<>();
+            List<Integer> removedAt = new ArrayList<>();
+            for (int i = 0; i < strokes.size(); i++) {
+                StrokeData s = strokes.get(i);
+                if (s != null && s.id != null && ids.contains(s.id)) {
+                    removed.add(s);
+                    removedAt.add(i);
+                }
+            }
+            if (removed.isEmpty()) {
+                Log.d(TAG, "按 id 删除: 没有匹配的笔迹");
+                return;
+            }
+            for (StrokeData s : removed) strokes.remove(s);
+            pushHistoryAction(new HistoryAction(HistoryAction.Type.REMOVE_BATCH, removed, removedAt));
+            selectedStrokeIds.clear();
+            notifyStrokesSelected();
+            invalidate();
+            Log.d(TAG, "删除选中笔迹 " + removed.size() + " 条，剩余 " + strokes.size());
+        }
+
+        /** 复制选中笔迹并在原位置偏移。整批记成一条 ADD_BATCH。 */
+        private void duplicateStrokesByIds(List<String> ids, float dx, float dy) {
+            if (ids == null || ids.isEmpty()) return;
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()) return;
+            List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
+
+            List<StrokeData> copies = new ArrayList<>();
+            List<Integer> copyIndices = new ArrayList<>();
+            for (StrokeData s : new ArrayList<>(strokes)) {
+                if (s == null || s.id == null || !ids.contains(s.id)) continue;
+                StrokeData copy = copyStrokeData(s);
+                if (copy == null) continue;
+                translateStrokeData(copy, dx, dy);
+                copy.id = java.util.UUID.randomUUID().toString();
+                strokes.add(copy);
+                copies.add(copy);
+                copyIndices.add(strokes.size() - 1);
+            }
+            if (copies.isEmpty()) return;
+            pushHistoryAction(new HistoryAction(HistoryAction.Type.ADD_BATCH, copies, copyIndices));
+            // 选中态转移到副本（与分页/无限画布一致）
+            selectedStrokeIds.clear();
+            for (StrokeData c : copies) selectedStrokeIds.add(c.id);
+            notifyStrokesSelected();
+            invalidate();
+            Log.d(TAG, "复制选中笔迹 " + copies.size() + " 条，当前 " + strokes.size());
+        }
+
+        /** 平移选中笔迹。每次拖动不记历史（否则一次拖动就塞满撤销栈），只清重做。 */
+        private void moveStrokesByIds(List<String> ids, float dx, float dy) {
+            if (ids == null || ids.isEmpty()) return;
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()) return;
+            List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
+            boolean moved = false;
+            for (StrokeData s : strokes) {
+                if (s == null || s.id == null || !ids.contains(s.id)) continue;
+                translateStrokeData(s, dx, dy);
+                moved = true;
+            }
+            if (!moved) return;
+            if (pdfCurrentPage < redoStacks.size()) redoStacks.get(pdfCurrentPage).clear();
+            if (pdfCurrentPage < undoRedoStacks.size()) undoRedoStacks.get(pdfCurrentPage).clear();
+            invalidate();
+            Log.d(TAG, "平移选中笔迹完成");
+        }
+
+        /** 深拷贝一条笔迹（Path 必须重新构造，直接引用会让副本跟着原笔迹一起动）。 */
+        private StrokeData copyStrokeData(StrokeData source) {
+            if (source == null) return null;
+            if (source.bitmap != null) {
+                StrokeData copy = new StrokeData(source.bitmap, source.imageX, source.imageY,
+                    source.imageW, source.imageH, source.id);
+                return copy;
+            }
+            if (source.path == null || source.paint == null) return null;
+            return new StrokeData(source.path, source.paint, source.id, source.toolType);
+        }
+
+        /** 平移一条笔迹（路径用 Matrix 变换，图片改坐标）。 */
+        private void translateStrokeData(StrokeData s, float dx, float dy) {
+            if (s == null) return;
+            if (s.bitmap != null) {
+                s.imageX += dx;
+                s.imageY += dy;
+                return;
+            }
+            if (s.path == null) return;
+            android.graphics.Matrix matrix = new android.graphics.Matrix();
+            matrix.postTranslate(dx, dy);
+            s.path.transform(matrix);
+        }
+
+        /** 清除选中态（不删笔迹）。 */
+        public void clearSelection() {
+            selectedStrokeIds.clear();
+            notifyStrokesSelected();
+            invalidate();
         }
 
         private boolean isStrokeSelectedByLasso(StrokeData stroke, Path lassoPath) {
@@ -1776,8 +2044,146 @@ public class NativePDFView extends FrameLayout {
                     }
                 }
                 currentPath.close();
+            } else if ("ellipse".equals(currentShape)) {
+                // 椭圆：以起止点为包围盒（与 paged 口径一致）
+                android.graphics.RectF rect = new android.graphics.RectF(
+                    Math.min(shapeStartX, pdfX), Math.min(shapeStartY, pdfY),
+                    Math.max(shapeStartX, pdfX), Math.max(shapeStartY, pdfY));
+                currentPath.addOval(rect, Path.Direction.CW);
+            } else if ("parallelogram".equals(currentShape)) {
+                float left = Math.min(shapeStartX, pdfX);
+                float right = Math.max(shapeStartX, pdfX);
+                float top = Math.min(shapeStartY, pdfY);
+                float bottom = Math.max(shapeStartY, pdfY);
+                float skew = (right - left) * 0.25f;
+                currentPath.moveTo(left + skew, top);
+                currentPath.lineTo(right, top);
+                currentPath.lineTo(right - skew, bottom);
+                currentPath.lineTo(left, bottom);
+                currentPath.close();
+            } else if ("polygon".equals(currentShape) || "pentagon".equals(currentShape)
+                       || "hexagon".equals(currentShape)) {
+                // 正多边形：按名称决定边数，以起止点为包围盒内切
+                int sides = "pentagon".equals(currentShape) ? 5
+                          : "hexagon".equals(currentShape) ? 6 : 6;
+                float cx = (shapeStartX + pdfX) / 2f;
+                float cy = (shapeStartY + pdfY) / 2f;
+                float rx = Math.abs(pdfX - shapeStartX) / 2f;
+                float ry = Math.abs(pdfY - shapeStartY) / 2f;
+                for (int i = 0; i < sides; i++) {
+                    double a = i * 2 * Math.PI / sides - Math.PI / 2;
+                    float px = cx + rx * (float) Math.cos(a);
+                    float py = cy + ry * (float) Math.sin(a);
+                    if (i == 0) {
+                        currentPath.moveTo(px, py);
+                    } else {
+                        currentPath.lineTo(px, py);
+                    }
+                }
+                currentPath.close();
+            } else if ("arc".equals(currentShape)) {
+                // 弧形：半椭圆弧，保持开放不闭合
+                android.graphics.RectF rect = new android.graphics.RectF(
+                    Math.min(shapeStartX, pdfX), Math.min(shapeStartY, pdfY),
+                    Math.max(shapeStartX, pdfX), Math.max(shapeStartY, pdfY));
+                currentPath.addArc(rect, 180f, 180f);
+            } else if ("curve".equals(currentShape)) {
+                // 曲线：三次贝塞尔把起止点连成一条平滑弧
+                float midX = (shapeStartX + pdfX) / 2f;
+                currentPath.moveTo(shapeStartX, shapeStartY);
+                currentPath.cubicTo(midX, shapeStartY - Math.abs(pdfY - shapeStartY) * 0.6f,
+                                    midX, pdfY + Math.abs(pdfY - shapeStartY) * 0.6f,
+                                    pdfX, pdfY);
+            } else if ("rounded_rect".equals(currentShape)) {
+                android.graphics.RectF rect = new android.graphics.RectF(
+                    Math.min(shapeStartX, pdfX), Math.min(shapeStartY, pdfY),
+                    Math.max(shapeStartX, pdfX), Math.max(shapeStartY, pdfY));
+                currentPath.addRoundRect(rect, 16f, 16f, Path.Direction.CW);
+            } else if ("double_arrow".equals(currentShape)) {
+                // 双向箭头：一条线 + 两端箭头
+                currentPath.moveTo(shapeStartX, shapeStartY);
+                currentPath.lineTo(pdfX, pdfY);
+                float arrowLength = 15;
+                float arrowAngle = (float) (Math.PI / 6);
+                double angle = Math.atan2(pdfY - shapeStartY, pdfX - shapeStartX);
+                currentPath.moveTo(pdfX, pdfY);
+                currentPath.lineTo((float) (pdfX - arrowLength * Math.cos(angle - arrowAngle)),
+                                   (float) (pdfY - arrowLength * Math.sin(angle - arrowAngle)));
+                currentPath.moveTo(pdfX, pdfY);
+                currentPath.lineTo((float) (pdfX - arrowLength * Math.cos(angle + arrowAngle)),
+                                   (float) (pdfY - arrowLength * Math.sin(angle + arrowAngle)));
+                currentPath.moveTo(shapeStartX, shapeStartY);
+                currentPath.lineTo((float) (shapeStartX + arrowLength * Math.cos(angle - arrowAngle)),
+                                   (float) (shapeStartY + arrowLength * Math.sin(angle - arrowAngle)));
+                currentPath.moveTo(shapeStartX, shapeStartY);
+                currentPath.lineTo((float) (shapeStartX + arrowLength * Math.cos(angle + arrowAngle)),
+                                   (float) (shapeStartY + arrowLength * Math.sin(angle + arrowAngle)));
+            } else if ("heart".equals(currentShape)) {
+                float left = Math.min(shapeStartX, pdfX);
+                float right = Math.max(shapeStartX, pdfX);
+                float top = Math.min(shapeStartY, pdfY);
+                float bottom = Math.max(shapeStartY, pdfY);
+                float w = right - left;
+                float h = bottom - top;
+                currentPath.moveTo(left + w / 2f, bottom);
+                currentPath.cubicTo(left - w * 0.1f, top + h * 0.55f,
+                                    left + w * 0.22f, top - h * 0.12f,
+                                    left + w / 2f, top + h * 0.28f);
+                currentPath.cubicTo(right - w * 0.22f, top - h * 0.12f,
+                                    right + w * 0.1f, top + h * 0.55f,
+                                    left + w / 2f, bottom);
+                currentPath.close();
+            } else if ("cloud".equals(currentShape)) {
+                // 云朵：五段三次贝塞尔围成的闭合轮廓（与 paged 同一条曲线）
+                float left = Math.min(shapeStartX, pdfX);
+                float right = Math.max(shapeStartX, pdfX);
+                float top = Math.min(shapeStartY, pdfY);
+                float bottom = Math.max(shapeStartY, pdfY);
+                float w = right - left;
+                float h = bottom - top;
+                currentPath.moveTo(left + w * 0.20f, bottom);
+                currentPath.cubicTo(left + w * 0.02f, bottom, left, top + h * 0.55f,
+                                    left + w * 0.18f, top + h * 0.48f);
+                currentPath.cubicTo(left + w * 0.08f, top + h * 0.22f, left + w * 0.34f, top + h * 0.10f,
+                                    left + w * 0.46f, top + h * 0.28f);
+                currentPath.cubicTo(left + w * 0.56f, top + h * 0.02f, left + w * 0.86f, top + h * 0.06f,
+                                    left + w * 0.84f, top + h * 0.34f);
+                currentPath.cubicTo(right, top + h * 0.40f, right, top + h * 0.78f,
+                                    left + w * 0.80f, bottom);
+                currentPath.close();
+            } else if ("speech_bubble".equals(currentShape)) {
+                // 对话框：圆角气泡 + 左下尖角
+                float left = Math.min(shapeStartX, pdfX);
+                float right = Math.max(shapeStartX, pdfX);
+                float top = Math.min(shapeStartY, pdfY);
+                float bottom = Math.max(shapeStartY, pdfY);
+                float w = right - left;
+                float h = bottom - top;
+                android.graphics.RectF body = new android.graphics.RectF(left, top, right, top + h * 0.72f);
+                float radius = Math.min(w, body.height()) * 0.18f;
+                currentPath.addRoundRect(body, radius, radius, Path.Direction.CW);
+                currentPath.moveTo(left + w * 0.28f, body.bottom - 1f);
+                currentPath.lineTo(left + w * 0.20f, bottom);
+                currentPath.lineTo(left + w * 0.48f, body.bottom - 1f);
+                currentPath.close();
+            } else if ("callout".equals(currentShape)) {
+                // 标注：直角框 + 右下引线尖角
+                float left = Math.min(shapeStartX, pdfX);
+                float right = Math.max(shapeStartX, pdfX);
+                float top = Math.min(shapeStartY, pdfY);
+                float bottom = Math.max(shapeStartY, pdfY);
+                float w = right - left;
+                float h = bottom - top;
+                android.graphics.RectF body = new android.graphics.RectF(left, top, right, top + h * 0.72f);
+                currentPath.addRect(body, Path.Direction.CW);
+                currentPath.moveTo(right - w * 0.38f, body.bottom - 1f);
+                currentPath.lineTo(right, bottom);
+                currentPath.lineTo(right - w * 0.12f, body.bottom - 1f);
+                currentPath.close();
             } else {
-                // 默认直线
+                // 兜底：形状名集已与 paged 对齐，走到这里说明 JS 又加了新形状而原生没跟上。
+                Log.w(TAG, "未实现的形状 " + currentShape + "，已回落到直线；"
+                        + "请检查 JS 形状清单与 NativePDFView.updateShapePath 的分支是否同步");
                 currentPath.moveTo(shapeStartX, shapeStartY);
                 currentPath.lineTo(pdfX, pdfY);
             }
@@ -1785,6 +2191,9 @@ public class NativePDFView extends FrameLayout {
 
         private void endShape() {
             if (currentPath != null && currentPaint != null) {
+                // 落笔时再对齐一次填充状态：用户可能在下拉预览期间拨了填充开关，
+                // 以「抬手那一刻」的开关为准，与所见即所得一致（与 paged endShape 同语义）。
+                currentPaint.setStyle(shapeFillEnabled ? Paint.Style.FILL : Paint.Style.STROKE);
                 // 保存形状
                 currentStrokeId = UUID.randomUUID().toString();
                 StrokeData stroke = new StrokeData(
@@ -1914,10 +2323,14 @@ public class NativePDFView extends FrameLayout {
 
         public void setToolConfig(JSONObject config) {
             Log.d(TAG, "DrawingOverlay: 配置更新 - " + config.toString());
-            // 更新形状类型等配置
+            // 更新形状类型与填充开关。
+            // fill 此前完全没有被解析：JS 一直在发 fill，原生只当没看见，填充开关是假的。
             try {
                 if (config.has("shape")) {
                     currentShape = config.getString("shape");
+                }
+                if (config.has("fill")) {
+                    shapeFillEnabled = config.optBoolean("fill", shapeFillEnabled);
                 }
             } catch (JSONException e) {
                 Log.e(TAG, "解析工具配置失败", e);
@@ -1925,75 +2338,259 @@ public class NativePDFView extends FrameLayout {
         }
 
         // ==================== 撤销/重做/清除功能（在 DrawingOverlay 内实现） ====================
-        public void undo() {
-            if (pdfCurrentPage >= 0 && pdfCurrentPage < pageStrokes.size()) {
-                List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
-                if (!strokes.isEmpty()) {
-                    StrokeData last = strokes.remove(strokes.size() - 1);
-                    if (pdfCurrentPage < redoStacks.size()) {
-                        redoStacks.get(pdfCurrentPage).add(last);
-                    }
-                    invalidate();
-                    Log.d(TAG, "撤销操作完成，当前页面笔迹数: " + strokes.size());
-                } else {
-                    Log.d(TAG, "当前页面没有可撤销的笔迹");
-                }
+        /** 把一条动作压进当前页的撤销栈；新操作让重做失效。 */
+        private void pushHistoryAction(HistoryAction action) {
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= undoStacks.size()) {
+                return;
+            }
+            undoStacks.get(pdfCurrentPage).add(action);
+            List<List<StrokeData>> legacyRedo = redoStacks;
+            if (pdfCurrentPage < legacyRedo.size()) {
+                legacyRedo.get(pdfCurrentPage).clear();
             }
         }
 
-        public void redo() {
-            if (pdfCurrentPage >= 0 && pdfCurrentPage < pageStrokes.size() && pdfCurrentPage < redoStacks.size()) {
-                List<StrokeData> redo = redoStacks.get(pdfCurrentPage);
-                if (!redo.isEmpty()) {
-                    StrokeData s = redo.remove(redo.size() - 1);
-                    pageStrokes.get(pdfCurrentPage).add(s);
-                    invalidate();
-                    Log.d(TAG, "重做操作完成，当前页面笔迹数: " + pageStrokes.get(pdfCurrentPage).size());
-                } else {
-                    Log.d(TAG, "当前页面没有可重做的笔迹");
-                }
+        /** 按下标升序把一批笔迹插回：顺序不对笔迹层次就会和操作前不一致。 */
+        private void restoreBatch(List<StrokeData> strokes, List<StrokeData> batch, List<Integer> indices) {
+            if (batch == null || batch.isEmpty()) return;
+            Integer[] order = new Integer[batch.size()];
+            for (int i = 0; i < order.length; i++) order[i] = i;
+            java.util.Arrays.sort(order, (a, b) -> {
+                int ia = (indices != null && a < indices.size() && indices.get(a) != null) ? indices.get(a) : Integer.MAX_VALUE;
+                int ib = (indices != null && b < indices.size() && indices.get(b) != null) ? indices.get(b) : Integer.MAX_VALUE;
+                return Integer.compare(ia, ib);
+            });
+            for (int k : order) {
+                StrokeData s = batch.get(k);
+                if (s == null || strokes.contains(s)) continue;
+                int at = (indices != null && k < indices.size() && indices.get(k) != null) ? indices.get(k) : strokes.size();
+                if (at < 0) at = 0;
+                if (at > strokes.size()) at = strokes.size();
+                strokes.add(at, s);
             }
+        }
+
+        private void removeBatch(List<StrokeData> strokes, List<StrokeData> batch) {
+            if (batch == null) return;
+            for (StrokeData s : batch) strokes.remove(s);
+        }
+
+        private void applyUndo(List<StrokeData> strokes, HistoryAction action) {
+            switch (action.type) {
+                case ADD:
+                    strokes.remove(action.stroke);
+                    break;
+                case REMOVE: {
+                    if (action.stroke != null && !strokes.contains(action.stroke)) {
+                        int at = action.index;
+                        if (at < 0 || at > strokes.size()) at = strokes.size();
+                        strokes.add(at, action.stroke);
+                    }
+                    break;
+                }
+                case ADD_BATCH:
+                    removeBatch(strokes, action.batchStrokes);
+                    break;
+                case REMOVE_BATCH:
+                    restoreBatch(strokes, action.batchStrokes, action.batchIndices);
+                    break;
+                case CLEAR:
+                    if (action.clearedStrokes != null) {
+                        strokes.clear();
+                        strokes.addAll(action.clearedStrokes);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        private void applyRedo(List<StrokeData> strokes, HistoryAction action) {
+            switch (action.type) {
+                case ADD: {
+                    if (action.stroke != null && !strokes.contains(action.stroke)) {
+                        int at = action.index;
+                        if (at < 0 || at > strokes.size()) at = strokes.size();
+                        strokes.add(at, action.stroke);
+                    }
+                    break;
+                }
+                case REMOVE:
+                    strokes.remove(action.stroke);
+                    break;
+                case ADD_BATCH:
+                    restoreBatch(strokes, action.batchStrokes, action.batchIndices);
+                    break;
+                case REMOVE_BATCH:
+                    removeBatch(strokes, action.batchStrokes);
+                    break;
+                case CLEAR:
+                    strokes.clear();
+                    break;
+                default:
+                    break;
+            }
+        }
+
+        public void undo() {
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()
+                || pdfCurrentPage >= undoStacks.size()) {
+                return;
+            }
+            List<HistoryAction> stack = undoStacks.get(pdfCurrentPage);
+            if (stack.isEmpty()) {
+                Log.d(TAG, "当前页面没有可撤销的操作");
+                return;
+            }
+            HistoryAction action = stack.remove(stack.size() - 1);
+            applyUndo(pageStrokes.get(pdfCurrentPage), action);
+            historyRedoStack().add(action);
+            invalidate();
+            Log.d(TAG, "撤销操作完成，当前页面笔迹数: " + pageStrokes.get(pdfCurrentPage).size());
+        }
+
+        /**
+         * 重做栈改成「被撤销动作栈」：只有一次撤销之后才有内容可重做。
+         * 这里保持每页一个 ArrayList<HistoryAction>，与 undoStacks 对称。
+         */
+        private List<HistoryAction> historyRedoStack() {
+            while (undoRedoStacks.size() <= pdfCurrentPage) {
+                undoRedoStacks.add(new ArrayList<HistoryAction>());
+            }
+            return undoRedoStacks.get(pdfCurrentPage);
+        }
+
+        private List<List<HistoryAction>> undoRedoStacks = new ArrayList<>();
+
+        public void redo() {
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()
+                || pdfCurrentPage >= undoRedoStacks.size()) {
+                return;
+            }
+            List<HistoryAction> redo = undoRedoStacks.get(pdfCurrentPage);
+            if (redo.isEmpty()) {
+                Log.d(TAG, "当前页面没有可重做的操作");
+                return;
+            }
+            HistoryAction action = redo.remove(redo.size() - 1);
+            List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
+            applyRedo(strokes, action);
+            undoStacks.get(pdfCurrentPage).add(action);
+            invalidate();
+            Log.d(TAG, "重做操作完成，当前页面笔迹数: " + strokes.size());
         }
 
         public void clear(String clearType) {
-            if (pdfCurrentPage >= 0 && pdfCurrentPage < pageStrokes.size()) {
-                List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()) {
+                return;
+            }
 
-                switch (clearType) {
-                    case "current_page":
-                        strokes.clear();
-                        invalidate();
-                        Log.d(TAG, "清除当前页面笔迹");
-                        break;
-                    case "entire_document":
-                        for (List<StrokeData> pageStrokesList : pageStrokes) {
-                            pageStrokesList.clear();
+            switch (clearType) {
+                case "current_page":
+                case "selected": {
+                    // "selected" 原来是空实现（只打日志），工具栏点「清除选中」什么都不会发生；
+                    // 现在按选中集合删除，并记成一条可撤销的批量动作。
+                    List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
+                    if ("selected".equals(clearType)) {
+                        if (selectedStrokeIds.isEmpty()) {
+                            Log.d(TAG, "清除选中笔迹: 当前没有选中项");
+                            return;
                         }
-                        invalidate();
-                        Log.d(TAG, "清除整个文档笔迹");
-                        break;
-                    case "selected":
-                        // 清除选中的笔迹（可在此实现）
-                        Log.d(TAG, "清除选中笔迹功能尚未实现");
-                        break;
-                    default:
-                        Log.w(TAG, "未知的清除类型: " + clearType);
+                        deleteStrokesByIds(new ArrayList<>(selectedStrokeIds));
+                        return;
+                    }
+                    if (!strokes.isEmpty()) {
+                        pushHistoryAction(new HistoryAction(new ArrayList<>(strokes)));
+                    }
+                    strokes.clear();
+                    invalidate();
+                    Log.d(TAG, "清除当前页面笔迹");
+                    break;
                 }
+                case "entire_document":
+                    for (int i = 0; i < pageStrokes.size(); i++) {
+                        List<StrokeData> pageList = pageStrokes.get(i);
+                        if (pageList.isEmpty()) continue;
+                        // 逐页各记一条，撤销时按原页还原
+                        while (undoStacks.size() <= i) undoStacks.add(new ArrayList<HistoryAction>());
+                        while (redoStacks.size() <= i) redoStacks.add(new ArrayList<StrokeData>());
+                        redoStacks.get(i).clear();
+                        undoStacks.get(i).add(new HistoryAction(new ArrayList<>(pageList)));
+                        pageList.clear();
+                    }
+                    invalidate();
+                    Log.d(TAG, "清除整个文档笔迹");
+                    break;
+                default:
+                    Log.w(TAG, "未知的清除类型: " + clearType);
             }
         }
 
         public boolean canUndo() {
-            if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()) {
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= undoStacks.size()) {
                 return false;
             }
-            return !pageStrokes.get(pdfCurrentPage).isEmpty();
+            return !undoStacks.get(pdfCurrentPage).isEmpty();
         }
 
         public boolean canRedo() {
-            if (pdfCurrentPage < 0 || pdfCurrentPage >= redoStacks.size()) {
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= undoRedoStacks.size()) {
                 return false;
             }
-            return !redoStacks.get(pdfCurrentPage).isEmpty();
+            return !undoRedoStacks.get(pdfCurrentPage).isEmpty();
+        }
+
+        /** 选中集合变化的回调（由外层 NativePDFView 转成 RN 事件）。 */
+        public interface StrokesSelectedListener {
+            void onStrokesSelected(List<String> strokeIds);
+        }
+
+        private StrokesSelectedListener strokesSelectedListener;
+
+        public void setStrokesSelectedListener(StrokesSelectedListener listener) {
+            this.strokesSelectedListener = listener;
+        }
+
+        public void deleteSelectedStrokes(String strokeIdsJson) {
+            deleteStrokesByIds(parseStrokeIds(strokeIdsJson));
+        }
+
+        public void duplicateSelectedStrokes(String strokeIdsJson, float dx, float dy) {
+            duplicateStrokesByIds(parseStrokeIds(strokeIdsJson), dx, dy);
+        }
+
+        public void moveSelectedStrokes(String strokeIdsJson, float dx, float dy) {
+            moveStrokesByIds(parseStrokeIds(strokeIdsJson), dx, dy);
+        }
+
+        public void clearStrokeSelection() {
+            clearSelection();
+        }
+
+        /**
+         * 解析 JS 下发的 strokeIds。优先按 JSON 数组解析，失败回退逗号分隔
+         * （分页/无限画布用的就是这两种形态）。
+         */
+        private List<String> parseStrokeIds(String strokeIdsJson) {
+            List<String> ids = new ArrayList<>();
+            if (strokeIdsJson == null || strokeIdsJson.trim().isEmpty()) {
+                return ids;
+            }
+            try {
+                org.json.JSONArray array = new org.json.JSONArray(strokeIdsJson);
+                for (int i = 0; i < array.length(); i++) {
+                    String id = array.optString(i, "");
+                    if (!id.isEmpty()) ids.add(id);
+                }
+                return ids;
+            } catch (Exception ignored) {
+                // 回退逗号分隔
+            }
+            for (String piece : strokeIdsJson.split(",")) {
+                String id = piece.trim();
+                if (!id.isEmpty()) ids.add(id);
+            }
+            return ids;
         }
 
         public void lassoSelect(String selectionData) {
@@ -2007,6 +2604,18 @@ public class NativePDFView extends FrameLayout {
         }
 
         public void addImage(String imageUri) {
+            addImage(imageUri, null);
+        }
+
+        /**
+         * 插入图片并使用 JS 下发的元数据。
+         *
+         * meta 字段以 JS 实际下发为准（useNativeToolbarBridge.handleImageUpload）：
+         * width / height / fileName / fileSize。
+         * width/height 决定落图宽高比与页内尺寸上限 —— 不依赖解码位图的像素数，
+         * 这样超大原图与解码尺寸异常都不会把图撑出页面。
+         */
+        public void addImage(String imageUri, String metaJson) {
             Log.d(TAG, "添加图片: " + imageUri);
             try {
                 if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()) {
@@ -2032,21 +2641,142 @@ public class NativePDFView extends FrameLayout {
                 }
                 float pageW = pdfView.getPageSize(pdfCurrentPage).getWidth();
                 float pageH = pdfView.getPageSize(pdfCurrentPage).getHeight();
+
+                // 宽高比优先取 meta（JS 选图时已拿到真实尺寸），缺失或非法才退回解码位图。
+                float srcW = 0f, srcH = 0f;
+                if (metaJson != null && !metaJson.isEmpty()) {
+                    try {
+                        org.json.JSONObject meta = new org.json.JSONObject(metaJson);
+                        srcW = (float) meta.optDouble("width", 0d);
+                        srcH = (float) meta.optDouble("height", 0d);
+                    } catch (Exception e) {
+                        Log.w(TAG, "addImage: meta 解析失败，退回位图尺寸: " + e.getMessage());
+                    }
+                }
+                if (!(srcW > 0f) || !(srcH > 0f)) {
+                    srcW = bitmap.getWidth();
+                    srcH = bitmap.getHeight();
+                }
+                float ratio = srcH / Math.max(1f, srcW);
+
+                // 先在页宽的 60% 内定宽，再把整体压进页高 90%：竖长图不会被裁掉。
                 float targetW = pageW * 0.6f;
-                float ratio = (float) bitmap.getHeight() / Math.max(1, bitmap.getWidth());
                 float targetH = targetW * ratio;
+                float maxH = pageH * 0.9f;
+                if (targetH > maxH) {
+                    targetH = maxH;
+                    targetW = targetH / Math.max(0.0001f, ratio);
+                }
                 float x = (pageW - targetW) / 2f;
                 float y = (pageH - targetH) / 2f;
                 StrokeData imageStroke = new StrokeData(bitmap, x, y, targetW, targetH, UUID.randomUUID().toString());
-                pageStrokes.get(pdfCurrentPage).add(imageStroke);
-                if (pdfCurrentPage < redoStacks.size()) {
-                    redoStacks.get(pdfCurrentPage).clear();
-                }
+                List<StrokeData> imgStrokes = pageStrokes.get(pdfCurrentPage);
+                imgStrokes.add(imageStroke);
+                // 记历史：插图也要能撤销（此前只清了重做栈，撤销按不到它）
+                pushHistoryAction(new HistoryAction(HistoryAction.Type.ADD, imageStroke, imgStrokes.size() - 1));
                 invalidate();
                 emitHistoryStateChangeFromOverlay();
                 Log.d(TAG, "addImage: 已添加图像");
             } catch (Exception e) {
                 Log.e(TAG, "addImage 失败", e);
+            }
+        }
+
+        /**
+         * 在 PDF 页面上写入文本注释（真实绘制，且进入撤销栈）。
+         *
+         * 实现方式：把每一行文本用 Paint.getTextPath 转成路径，聚合成一条 Path 后
+         * 存成 toolType="text" 的笔迹。这样文本与其它笔迹走同一条绘制/撤销/导出链路，
+         * 不需要在 onDraw 里再加一套文本渲染分支。样式语义与 paged 的 insertText 对齐：
+         * 支持字号、颜色、粗体、斜体、下划线与左/中/右对齐，支持 
+ 多行。
+         */
+        public void addTextAnnotation(String text, String styleJson) {
+            if (text == null || text.isEmpty()) {
+                Log.w(TAG, "addTextAnnotation: 文本为空，忽略");
+                return;
+            }
+            if (pdfCurrentPage < 0 || pdfCurrentPage >= pageStrokes.size()) {
+                Log.w(TAG, "addTextAnnotation: 页面索引无效");
+                return;
+            }
+
+            org.json.JSONObject style;
+            try {
+                style = new org.json.JSONObject((styleJson == null || styleJson.isEmpty()) ? "{}" : styleJson);
+            } catch (Exception e) {
+                Log.w(TAG, "addTextAnnotation: 样式解析失败，按默认样式插入: " + e.getMessage());
+                style = new org.json.JSONObject();
+            }
+
+            float fontSize = (float) style.optDouble("fontSize", 16d);
+            if (!Float.isFinite(fontSize) || fontSize <= 0f) {
+                fontSize = 16f;
+            }
+            String colorHex = style.optString("color", null);
+            boolean bold = style.optBoolean("bold", false);
+            boolean italic = style.optBoolean("italic", false);
+            boolean underline = style.optBoolean("underline", false);
+            String alignment = style.optString("alignment", "left");
+
+            float pageW = pdfView.getPageSize(pdfCurrentPage).getWidth();
+            float pageH = pdfView.getPageSize(pdfCurrentPage).getHeight();
+            float x = (float) style.optDouble("x", pageW / 2f);
+            float y = (float) style.optDouble("y", pageH / 2f);
+
+            Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            textPaint.setColor(parseColorSafely(colorHex, currentColor));
+            textPaint.setTextSize(fontSize);
+            textPaint.setFakeBoldText(bold);
+            textPaint.setTextSkewX(italic ? -0.25f : 0f);
+            textPaint.setStyle(Paint.Style.FILL);
+
+            Path textPath = new Path();
+            String[] lines = text.split("\n", -1);
+            float lineHeight = fontSize * 1.2f;
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i];
+                float lineWidth = textPaint.measureText(line);
+                float drawX = x;
+                if ("center".equals(alignment)) {
+                    drawX = x - lineWidth / 2f;
+                } else if ("right".equals(alignment)) {
+                    drawX = x - lineWidth;
+                }
+                float baseline = y + i * lineHeight;
+                if (!line.isEmpty()) {
+                    textPaint.getTextPath(line, 0, line.length(), drawX, baseline, textPath);
+                }
+                if (underline) {
+                    float thickness = Math.max(1f, fontSize / 16f);
+                    textPath.addRect(drawX, baseline + fontSize * 0.16f,
+                                     drawX + lineWidth, baseline + fontSize * 0.16f + thickness,
+                                     Path.Direction.CW);
+                }
+            }
+
+            List<StrokeData> strokes = pageStrokes.get(pdfCurrentPage);
+            currentStrokeId = UUID.randomUUID().toString();
+            StrokeData textStroke = new StrokeData(textPath, textPaint, currentStrokeId, "text");
+            strokes.add(textStroke);
+            pushHistoryAction(new HistoryAction(HistoryAction.Type.ADD, textStroke, strokes.size() - 1));
+
+            invalidate();
+            sendStrokeCommittedEvent(currentStrokeId);
+            emitHistoryStateChangeFromOverlay();
+            Log.d(TAG, String.format("addTextAnnotation: 已写入文本，页=%d, 字号=%.1f", pdfCurrentPage, fontSize));
+        }
+
+        /** 颜色解析失败时退回给定默认色，避免一个坏 hex 让整次插入失败。 */
+        private int parseColorSafely(String colorHex, int fallback) {
+            if (colorHex == null || colorHex.isEmpty()) {
+                return fallback;
+            }
+            try {
+                return Color.parseColor(colorHex);
+            } catch (Exception e) {
+                Log.w(TAG, "颜色解析失败，使用当前色: " + colorHex);
+                return fallback;
             }
         }
 

@@ -11,6 +11,8 @@
 // 相册 asset（ph:// 与旧的 assets-library://）必须经 Photos 取图，
 // 否则「从相册插入的图片」在画布上永远是空白。
 #import <Photos/Photos.h>
+// 共享墨迹核心：仓库硬约束禁止改 .pbxproj，共享实现只能走 header-only。
+#import "../InkKit/InkCore.h"
 
 @interface NativePagedNoteView () <MTKViewDelegate, UITextViewDelegate, UIGestureRecognizerDelegate>
 
@@ -26,6 +28,17 @@
 @property (nonatomic, assign) CGFloat currentStrokeWidth;
 @property (nonatomic, strong) NSMutableArray *currentStroke;
 
+// 进行中笔迹的逐点真值采样，与 currentStroke 严格等长（世界坐标点仍只存 currentStroke）。
+// 为什么不塞进 currentStroke：它是 NSValue 点数组，激光笔也复用它（只要点），
+// 混进压感/宽度既会污染激光笔路径，也让「等长」这条不变量无处校验。
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *currentPressures;  // 0~1
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *currentTilts;      // 弧度，π/2 = 笔身垂直屏幕
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *currentWidths;     // 屏幕点，起收笔收窄之前
+// 速度＝相邻采样点位移/时间差，必须低通后才进宽度公式，
+// 否则单帧抖动会让笔迹宽度逐帧跳变（契约 6.4）。
+@property (nonatomic, assign) CGFloat currentStrokeVelocity;
+@property (nonatomic, assign) NSTimeInterval currentStrokeLastTimestamp;
+
 // 工具相关属性
 // 注意：这个属性必须叫 toolConfigDictionary，不能叫 toolConfig。
 // 因为视图还有一个用于接收命令的 -setToolConfig:(NSString *)（命令名就叫 setToolConfig），
@@ -35,6 +48,8 @@
 // "-[__NSDictionaryI dataUsingEncoding:]: unrecognized selector" 崩溃）。
 @property (nonatomic, strong) NSDictionary *toolConfigDictionary;
 @property (nonatomic, strong) NSString *currentShape;
+// 形状填充开关（toolConfig 的 fill）。落笔那一刻的值写进形状条目，重绘按条目还原。
+@property (nonatomic, assign) BOOL shapeFillEnabled;
 
 // 橡皮擦相关
 @property (nonatomic, strong) NSMutableSet *erasedStrokeIds;
@@ -492,17 +507,140 @@ static const CGFloat kUnifiedMaxScale = 4.0;
   }
 }
 
+/** 当前这支笔/这个工具的手感参数；baseWidth 沿用既有线宽推导，保持与旧笔迹同一口径。 */
+- (ZIInkParams)inkParams
+{
+  return ZIInkParamsFromToolConfig(self.toolConfigDictionary, [self effectiveStrokeWidth]);
+}
+
+/**
+ * UITouch.force 归一化到 0~1。
+ *
+ * 用 force / maximumPossibleForce 而不是直接读 force：量程随机型不同（常见 2.5 与 4.167），
+ * 直接当比例会让同一次书写在两台设备上粗细分档完全不同。手指与无压感设备返回 1，
+ * 使公式里的 pressureFactor 退化成 1（否则手指笔迹会被算成最细的一档）。
+ */
+- (CGFloat)inkPressureForTouch:(UITouch *)touch
+{
+  if (@available(iOS 9.1, *)) {
+    if (touch.type == UITouchTypePencil) {
+      CGFloat maximum = touch.maximumPossibleForce;
+      if (maximum > 0) {
+        return ZIInkClamp(touch.force / maximum, 0, 1);
+      }
+    }
+  }
+  return 1.0;
+}
+
+/** altitudeAngle 只有 Pencil 有效；其余输入按「笔身垂直」处理，倾斜系数恒为 1。 */
+- (CGFloat)inkAltitudeForTouch:(UITouch *)touch
+{
+  if (@available(iOS 9.1, *)) {
+    if (touch.type == UITouchTypePencil) {
+      return touch.altitudeAngle;
+    }
+  }
+  return (CGFloat)(M_PI / 2.0);
+}
+
 - (void)startStrokeAtPoint:(CGPoint)point
 {
+  // 无 touch 上下文的入口（手势分派的绘图分支）用中性采样：压感 1、笔身垂直，
+  // 算出来的宽度就是基准宽度，与旧的定宽行为一致。
+  [self startStrokeAtPoint:point pressure:1.0 altitude:(CGFloat)(M_PI / 2.0) timestamp:0];
+}
+
+- (void)startStrokeAtPoint:(CGPoint)point
+                   pressure:(CGFloat)pressure
+                   altitude:(CGFloat)altitude
+                  timestamp:(NSTimeInterval)timestamp
+{
+  ZIInkParams params = [self inkParams];
   self.currentStroke = [NSMutableArray arrayWithObject:[NSValue valueWithCGPoint:point]];
+  self.currentPressures = [NSMutableArray arrayWithObject:@(ZIInkClamp(pressure, 0, 1))];
+  self.currentTilts = [NSMutableArray arrayWithObject:@(altitude)];
+  // 首点也要有宽度：抬笔烘焙要求 widths 与 points 等长，缺一个点就整条写不进新字段。
+  self.currentWidths = [NSMutableArray arrayWithObject:@(ZIInkSampleWidth(params.baseWidth, pressure, 0, altitude, params))];
+  self.currentStrokeVelocity = 0;
+  self.currentStrokeLastTimestamp = timestamp;
 }
 
 - (void)continueStrokeToPoint:(CGPoint)point
 {
-  if (self.currentStroke) {
-    [self.currentStroke addObject:[NSValue valueWithCGPoint:point]];
-    [self.metalView setNeedsDisplay];
+  [self continueStrokeToPoint:point pressure:1.0 altitude:(CGFloat)(M_PI / 2.0) timestamp:0];
+}
+
+- (void)continueStrokeToPoint:(CGPoint)point
+                     pressure:(CGFloat)pressure
+                     altitude:(CGFloat)altitude
+                    timestamp:(NSTimeInterval)timestamp
+{
+  if (!self.currentStroke) {
+    return;
   }
+
+  CGPoint lastPoint = [(NSValue *)self.currentStroke.lastObject CGPointValue];
+  // 契约 6.2：过近的采样点丢弃。除降噪外，它还保证下一步的位移不为 0，
+  // 否则速度为 0、宽度公式会算出与相邻点无关的跳变值。
+  if (ZIInkShouldDropSample(lastPoint, point)) {
+    return;
+  }
+
+  NSTimeInterval delta = timestamp - self.currentStrokeLastTimestamp;
+  if (delta > 0) {
+    CGFloat distance = hypot(point.x - lastPoint.x, point.y - lastPoint.y);
+    self.currentStrokeVelocity = ZIInkSmoothVelocity(self.currentStrokeVelocity, distance / delta);
+    self.currentStrokeLastTimestamp = timestamp;
+  }
+
+  ZIInkParams params = [self inkParams];
+  CGFloat width = ZIInkSampleWidth(params.baseWidth, pressure, self.currentStrokeVelocity, altitude, params);
+
+  [self.currentStroke addObject:[NSValue valueWithCGPoint:point]];
+  [self.currentPressures addObject:@(ZIInkClamp(pressure, 0, 1))];
+  [self.currentTilts addObject:@(altitude)];
+  [self.currentWidths addObject:@(width)];
+  [self.metalView setNeedsDisplay];
+}
+
+/**
+ * 起收笔收窄后的逐点宽度（契约 6.5）。
+ *
+ * 为什么烘焙放在抬笔时而不是采集时：收窄长度按「整笔弧长比例」定义，
+ * 抬笔前拿不到总弧长，采集时算出的笔尖会随笔画变长而一直变形。
+ * 数组长度不一致（例如激光笔复用了 currentStroke）时返回更短的数组，
+ * 调用方据此不写新字段，这条记录退化为定宽折线。
+ */
+- (NSArray<NSNumber *> *)bakedWidthsForPoints:(NSArray *)points
+                                       widths:(NSArray *)widths
+                                       params:(ZIInkParams)params
+{
+  NSUInteger count = MIN(points.count, widths.count);
+  if (count == 0) {
+    return @[];
+  }
+
+  NSMutableData *pointBuffer = [NSMutableData dataWithLength:count * sizeof(CGPoint)];
+  NSMutableData *widthBuffer = [NSMutableData dataWithLength:count * sizeof(CGFloat)];
+  CGPoint *rawPoints = (CGPoint *)pointBuffer.mutableBytes;
+  CGFloat *rawWidths = (CGFloat *)widthBuffer.mutableBytes;
+  for (NSUInteger i = 0; i < count; i++) {
+    id point = points[i];
+    rawPoints[i] = [point isKindOfClass:[NSValue class]] ? [(NSValue *)point CGPointValue] : CGPointZero;
+    rawWidths[i] = [widths[i] doubleValue];
+  }
+
+  ZIInkTaperWidths(rawPoints, rawWidths, count,
+                   params.baseWidth,
+                   ZIInkEffectiveTaperIn(params),
+                   ZIInkEffectiveTaperOut(params));
+
+  NSMutableArray<NSNumber *> *baked = [NSMutableArray arrayWithCapacity:count];
+  for (NSUInteger i = 0; i < count; i++) {
+    [baked addObject:@(rawWidths[i])];
+  }
+  return baked;
 }
 
 - (void)endStroke
@@ -513,13 +651,27 @@ static const CGFloat kUnifiedMaxScale = 4.0;
     // 每条内容都要带稳定字符串 id：JS 的选中操作通道只接受 string id
     // （serializeStrokeIds 会把数字过滤掉），没有 id 就无从删除/移动/复制。
     NSString *strokeId = [[NSUUID UUID] UUIDString];
-    [strokes addObject:@{
+    NSMutableDictionary *record = [@{
       @"id": strokeId,
       @"points": [self.currentStroke copy],
       @"color": [self hexFromColor:self.currentColor],
       @"width": @(self.currentStrokeWidth),
       @"tool": self.currentTool
-    }];
+    } mutableCopy];
+
+    // 契约 5.1/5.3：pressures/widths 是**可选**字段，必须与 points 等长才写。
+    // 任何一条不满足就整体不写——这条笔迹随之回落到旧数据的定宽折线渲染，
+    // 比写出一份长度错位、渲染端要靠猜索引对齐的数据安全得多。
+    ZIInkParams params = [self inkParams];
+    NSArray<NSNumber *> *bakedWidths = [self bakedWidthsForPoints:self.currentStroke
+                                                           widths:self.currentWidths
+                                                           params:params];
+    if (bakedWidths.count == self.currentStroke.count &&
+        self.currentPressures.count == self.currentStroke.count) {
+      record[@"widths"] = bakedWidths;
+      record[@"pressures"] = [self.currentPressures copy];
+    }
+    [strokes addObject:record];
 
     // 记录 add 动作（pushHistoryAction 内部负责清空本页重做栈）。
     [self pushHistoryAction:@{ @"type": @"add", @"id": strokeId, @"index": @(strokes.count - 1) }
@@ -533,6 +685,11 @@ static const CGFloat kUnifiedMaxScale = 4.0;
   }
 
   self.currentStroke = nil;
+  self.currentPressures = nil;
+  self.currentTilts = nil;
+  self.currentWidths = nil;
+  self.currentStrokeVelocity = 0;
+  self.currentStrokeLastTimestamp = 0;
   [self.metalView setNeedsDisplay];
 }
 
@@ -766,6 +923,51 @@ static const CGFloat kUnifiedMaxScale = 4.0;
     return;
   }
 
+  // 契约 5.1/5.3：只有 widths 与 points 等长才是「变宽笔迹」。旧数据没有这个数组，
+  // 必须原样落到下面的定宽折线分支——缺字段不等于「宽度为 0」，更不允许画成空路径。
+  NSArray *widths = [stroke[@"widths"] isKindOfClass:[NSArray class]] ? stroke[@"widths"] : nil;
+  if (widths.count == points.count && points.count > 1) {
+    NSUInteger count = points.count;
+    NSMutableData *pointBuffer = [NSMutableData dataWithLength:count * sizeof(CGPoint)];
+    NSMutableData *widthBuffer = [NSMutableData dataWithLength:count * sizeof(CGFloat)];
+    CGPoint *screenPoints = (CGPoint *)pointBuffer.mutableBytes;
+    CGFloat *screenWidths = (CGFloat *)widthBuffer.mutableBytes;
+    CGFloat fallbackWidth = [self strokeWidthForEntry:stroke];
+    BOOL complete = YES;
+    for (NSUInteger i = 0; i < count; i++) {
+      id pointValue = points[i];
+      if (![pointValue isKindOfClass:[NSValue class]]) {
+        complete = NO;
+        break;
+      }
+      // 宽度按契约 5.1 是「屏幕点单位的最终宽度」，因此只把点换算到屏幕、宽度直接取用，
+      // 不随视口缩放——与下面定宽分支的 lineWidth 口径保持一致。
+      screenPoints[i] = [self worldToScreen:[(NSValue *)pointValue CGPointValue]];
+      CGFloat width = [widths[i] doubleValue];
+      screenWidths[i] = width > 0 ? width : fallbackWidth;
+    }
+
+    if (complete) {
+      ZIInkParams params = ZIInkParamsFromToolConfig(self.toolConfigDictionary, fallbackWidth);
+      UIBezierPath *outline = ZIInkVariableWidthPath(screenPoints, screenWidths, count, params.smoothing);
+      if (outline) {
+        // 变宽只能靠「填充轮廓」：CAShapeLayer 的 lineWidth 对整条路径只有一个值。
+        // 一条笔迹仍然只产出一个 CAShapeLayer——分页视图装在 ScrollView 里，
+        // 子层数量直接决定滚动帧率，绝不允许按点或按段建层。
+        CAShapeLayer *inkLayer = [CAShapeLayer layer];
+        inkLayer.path = outline.CGPath;
+        inkLayer.fillColor = [self colorFromHex:(stroke[@"color"] ?: @"#000000")].CGColor;
+        inkLayer.strokeColor = [UIColor clearColor].CGColor;
+        inkLayer.lineWidth = 0;
+        // 急转角处左右两岸会轻微自交，非零环绕填充把它填实而不是镂空。
+        inkLayer.fillRule = kCAFillRuleNonZero;
+        inkLayer.opacity = (float)[self opacityForEntry:stroke];
+        [self.strokeLayer addSublayer:inkLayer];
+        return;
+      }
+    }
+  }
+
   UIBezierPath *path = [UIBezierPath bezierPath];
   BOOL first = YES;
   // 坐标约定（详见 screenToWorld: 的说明）：笔迹点存的是「页面坐标」，
@@ -809,10 +1011,15 @@ static const CGFloat kUnifiedMaxScale = 4.0;
     return;
   }
 
+  // 填充记在条目里：用户切换过填充开关后，历史形状必须还原成当时的样子，
+  // 不能按「当前开关」重绘（否则一开填充，之前的空心形状会全部被填上）。
+  BOOL filled = stroke[@"fill"] != nil ? [stroke[@"fill"] boolValue] : self.shapeFillEnabled;
+  UIColor *shapeColor = [self colorFromHex:(stroke[@"color"] ?: @"#000000")];
+
   CAShapeLayer *layer = [CAShapeLayer layer];
   layer.path = path.CGPath;
-  layer.fillColor = [UIColor clearColor].CGColor;
-  layer.strokeColor = [self colorFromHex:(stroke[@"color"] ?: @"#000000")].CGColor;
+  layer.fillColor = filled ? shapeColor.CGColor : [UIColor clearColor].CGColor;
+  layer.strokeColor = shapeColor.CGColor;
   layer.lineWidth = [self strokeWidthForEntry:stroke];
   layer.lineCap = kCALineCapRound;
   layer.lineJoin = kCALineJoinRound;
@@ -1859,14 +2066,25 @@ static const CGFloat kUnifiedMaxScale = 4.0;
   if (ptValues.count == 0) {
     return nil;
   }
-  return @{
+  NSMutableDictionary *entry = [@{
     @"type": @"stroke",
     @"points": ptValues,
     @"color": [s[@"color"] isKindOfClass:[NSString class]] ? s[@"color"] : @"#000000",
     @"width": s[@"strokeWidth"] ?: s[@"width"] ?: @(2.0),
     @"alpha": s[@"alpha"] ?: @(255),
     @"tool": s[@"tool"] ?: @"pen"
-  };
+  } mutableCopy];
+  // 契约 5.1/5.3：这两个可选键只在「与 points 等长」时透传。不等长说明数据坏了，
+  // 宁可丢掉它们让这条笔迹回落定宽折线，也不能按错位的下标去取宽度——
+  // 那会把笔迹画成锯齿，且用户看不出是数据问题。
+  // 判据用 ptValues.count 而不是 pts.count：中间若有脏点被跳过，下标同样会错位。
+  NSArray *widthsIn = [s[@"widths"] isKindOfClass:[NSArray class]] ? s[@"widths"] : nil;
+  NSArray *pressuresIn = [s[@"pressures"] isKindOfClass:[NSArray class]] ? s[@"pressures"] : nil;
+  if (widthsIn.count == ptValues.count && pressuresIn.count == ptValues.count) {
+    entry[@"widths"] = widthsIn;
+    entry[@"pressures"] = pressuresIn;
+  }
+  return entry;
 }
 
 /**
@@ -1982,23 +2200,40 @@ static const CGFloat kUnifiedMaxScale = 4.0;
   }
 
   NSArray *pts = [s[@"points"] isKindOfClass:[NSArray class]] ? s[@"points"] : @[];
+  // 契约 5.2：points 里的 pressure 必须写真值，此前硬编码 1.0 等于把压感信息全丢了。
+  NSArray *pressures = [s[@"pressures"] isKindOfClass:[NSArray class]] ? s[@"pressures"] : nil;
+  NSArray *widths = [s[@"widths"] isKindOfClass:[NSArray class]] ? s[@"widths"] : nil;
   NSMutableArray *ptsOut = [NSMutableArray arrayWithCapacity:pts.count];
-  for (NSValue *v in pts) {
-    if (![v isKindOfClass:[NSValue class]]) continue;
-    CGPoint p = [v CGPointValue];
-    [ptsOut addObject:@{ @"x": @(p.x), @"y": @(p.y), @"pressure": @(1.0) }];
+  for (NSUInteger i = 0; i < pts.count; i++) {
+    id value = pts[i];
+    if (![value isKindOfClass:[NSValue class]]) continue;
+    CGPoint p = [value CGPointValue];
+    // 越界/缺失才回落 1.0：旧数据没有 pressures，导出仍按历史口径写 1.0，
+    // 这样「新版本存、旧版本读」不会因为多了压感而改变旧笔记的粗细。
+    CGFloat pressure = 1.0;
+    if (pressures.count == pts.count && [pressures[i] isKindOfClass:[NSNumber class]]) {
+      pressure = ZIInkClamp([pressures[i] doubleValue], 0, 1);
+    }
+    [ptsOut addObject:@{ @"x": @(p.x), @"y": @(p.y), @"pressure": @(pressure) }];
   }
   if (ptsOut.count == 0) {
     return nil;
   }
-  return @{
+
+  NSMutableDictionary *out = [@{
     @"type": @"stroke",
     @"color": s[@"color"] ?: @"#000000",
     @"strokeWidth": s[@"width"] ?: @(2.0),
     @"alpha": @(255),
     @"points": ptsOut,
     @"tool": s[@"tool"] ?: @"pen"
-  };
+  } mutableCopy];
+  // 契约 5.3：长度不匹配（或没有）时两个可选键都不写，读端看到的就是一条纯定宽笔迹。
+  // 判据用 ptsOut.count 而不是 pts.count：中间若有脏点被跳过，下标就错位了。
+  if (widths.count == pts.count && ptsOut.count == pts.count && pressures.count == pts.count) {
+    out[@"widths"] = widths;
+  }
+  return out;
 }
 
 - (UIColor *)colorFromHex:(NSString *)hex {
@@ -2046,7 +2281,10 @@ static const CGFloat kUnifiedMaxScale = 4.0;
   // 采集即换算到页面坐标：渲染侧统一用 worldToScreen 还原，
   // 两边都用同一模型，内容才不会在平移/缩放后错位。
   CGPoint location = [self screenToWorld:[touch locationInView:self]];
-  [self startStrokeAtPoint:location];
+  [self startStrokeAtPoint:location
+                  pressure:[self inkPressureForTouch:touch]
+                  altitude:[self inkAltitudeForTouch:touch]
+                 timestamp:touch.timestamp];
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -2066,13 +2304,23 @@ static const CGFloat kUnifiedMaxScale = 4.0;
   NSArray *coalescedTouches = [event coalescedTouchesForTouch:touch];
   if (coalescedTouches.count == 0) {
     CGPoint location = [self screenToWorld:[touch locationInView:self]];
-    [self continueStrokeToPoint:location];
+    [self continueStrokeToPoint:location
+                       pressure:[self inkPressureForTouch:touch]
+                       altitude:[self inkAltitudeForTouch:touch]
+                      timestamp:touch.timestamp];
     return;
   }
 
+  // 契约 6.1：每帧把 coalescedTouches 的全部采样点都喂进去。只用 [touches anyObject]
+  // 会丢掉一帧内的中间点，快速书写时笔迹退化成折线。
+  // 压感/倾斜必须逐采样点读：coalesced 里每个 UITouch 的 force/altitudeAngle 各不相同，
+  // 拿主 touch 的值套给整帧会把连续压感抹成阶梯。
   for (UITouch *coalescedTouch in coalescedTouches) {
     CGPoint location = [self screenToWorld:[coalescedTouch locationInView:self]];
-    [self continueStrokeToPoint:location];
+    [self continueStrokeToPoint:location
+                       pressure:[self inkPressureForTouch:coalescedTouch]
+                       altitude:[self inkAltitudeForTouch:coalescedTouch]
+                      timestamp:coalescedTouch.timestamp];
   }
 }
 
@@ -2512,7 +2760,8 @@ static void ZeroIsleConvertPagePathToScreen(void *info, const CGPathElement *ele
 
   self.shapePreviewLayer = [CAShapeLayer layer];
   self.shapePreviewLayer.strokeColor = self.currentColor.CGColor;
-  self.shapePreviewLayer.fillColor = nil;
+  // 预览层与落笔样式保持一致：开着填充时拖动过程就该看到实心。
+  self.shapePreviewLayer.fillColor = self.shapeFillEnabled ? self.currentColor.CGColor : nil;
   self.shapePreviewLayer.lineWidth = self.currentStrokeWidth;
   self.shapePreviewLayer.lineCap = kCALineCapRound;
 
@@ -2548,6 +2797,7 @@ static void ZeroIsleConvertPagePathToScreen(void *info, const CGPathElement *ele
       @"endPoint": NSStringFromCGPoint(self.shapeEndPoint),
       @"color": [self hexFromColor:self.currentColor],
       @"width": @(self.currentStrokeWidth),
+      @"fill": @(self.shapeFillEnabled),
       @"tool": @"shape"
     }];
     [self pushHistoryAction:@{ @"type": @"add", @"id": shapeId, @"index": @(strokes.count - 1) }
@@ -2586,79 +2836,160 @@ static void ZeroIsleConvertPagePathToScreen(void *info, const CGPathElement *ele
   path.lineCapStyle = kCGLineCapRound;
   path.lineJoinStyle = kCGLineJoinRound;
 
+  // 全部按「起止点包围盒」归一化描述，与 Android NativePagedNoteView.updateShapePath
+  // 的几何逐支对齐：同一形状在两端必须落在同一位置，否则跨端注记会错位。
+  CGFloat left = MIN(start.x, end.x);
+  CGFloat right = MAX(start.x, end.x);
+  CGFloat top = MIN(start.y, end.y);
+  CGFloat bottom = MAX(start.y, end.y);
+  CGFloat w = right - left;
+  CGFloat h = bottom - top;
+  CGFloat midX = (start.x + end.x) / 2.0;
+  CGFloat midY = (start.y + end.y) / 2.0;
+
   if ([shape isEqualToString:@"line"]) {
     [path moveToPoint:start];
     [path addLineToPoint:end];
   } else if ([shape isEqualToString:@"rectangle"]) {
-    CGRect rect = CGRectMake(MIN(start.x, end.x), MIN(start.y, end.y),
-                            ABS(end.x - start.x), ABS(end.y - start.y));
-    [path appendPath:[UIBezierPath bezierPathWithRect:rect]];
+    [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(left, top, w, h)]];
+  } else if ([shape isEqualToString:@"rounded_rect"]) {
+    [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(left, top, w, h) cornerRadius:16.0]];
   } else if ([shape isEqualToString:@"circle"]) {
-    CGRect rect = CGRectMake(MIN(start.x, end.x), MIN(start.y, end.y),
-                            ABS(end.x - start.x), ABS(end.y - start.y));
-    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:rect]];
-  } else if ([shape isEqualToString:@"arrow"]) {
-    // 箭头
+    // 圆心＝起点、半径＝起止点距离（与 Android 同一口径）。
+    CGFloat radius = (CGFloat)hypot(end.x - start.x, end.y - start.y);
+    [path appendPath:[UIBezierPath bezierPathWithArcCenter:start
+                                                    radius:radius
+                                                startAngle:0
+                                                  endAngle:(CGFloat)(M_PI * 2.0)
+                                                 clockwise:YES]];
+  } else if ([shape isEqualToString:@"ellipse"]) {
+    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(left, top, w, h)]];
+  } else if ([shape isEqualToString:@"triangle"]) {
+    [path moveToPoint:CGPointMake(midX, top)];
+    [path addLineToPoint:CGPointMake(left, bottom)];
+    [path addLineToPoint:CGPointMake(right, bottom)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"diamond"]) {
+    [path moveToPoint:CGPointMake(midX, top)];
+    [path addLineToPoint:CGPointMake(right, midY)];
+    [path addLineToPoint:CGPointMake(midX, bottom)];
+    [path addLineToPoint:CGPointMake(left, midY)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"star"]) {
+    CGFloat radius = MIN(w, h) / 2.0;
+    for (NSInteger i = 0; i < 5; i++) {
+      CGFloat angle = (CGFloat)(i * 2.0 * M_PI / 5.0 - M_PI / 2.0);
+      CGPoint p = CGPointMake(midX + radius * (CGFloat)cos(angle),
+                              midY + radius * (CGFloat)sin(angle));
+      if (i == 0) { [path moveToPoint:p]; } else { [path addLineToPoint:p]; }
+    }
+    [path closePath];
+  } else if ([shape isEqualToString:@"pentagon"] ||
+             [shape isEqualToString:@"hexagon"] ||
+             [shape isEqualToString:@"polygon"]) {
+    NSInteger sides = [shape isEqualToString:@"pentagon"] ? 5 : 6;
+    CGFloat rx = w / 2.0;
+    CGFloat ry = h / 2.0;
+    for (NSInteger i = 0; i < sides; i++) {
+      CGFloat angle = (CGFloat)(i * 2.0 * M_PI / (CGFloat)sides - M_PI / 2.0);
+      CGPoint p = CGPointMake(midX + rx * (CGFloat)cos(angle),
+                              midY + ry * (CGFloat)sin(angle));
+      if (i == 0) { [path moveToPoint:p]; } else { [path addLineToPoint:p]; }
+    }
+    [path closePath];
+  } else if ([shape isEqualToString:@"parallelogram"]) {
+    CGFloat skew = w * 0.25;
+    [path moveToPoint:CGPointMake(left + skew, top)];
+    [path addLineToPoint:CGPointMake(right, top)];
+    [path addLineToPoint:CGPointMake(right - skew, bottom)];
+    [path addLineToPoint:CGPointMake(left, bottom)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"arrow"] || [shape isEqualToString:@"double_arrow"]) {
     [path moveToPoint:start];
     [path addLineToPoint:end];
 
-    // 计算箭头角度
-    CGFloat angle = atan2(end.y - start.y, end.x - start.x);
+    CGFloat angle = (CGFloat)atan2(end.y - start.y, end.x - start.x);
     CGFloat arrowLength = 15.0;
-    CGFloat arrowAngle = M_PI / 6; // 30度
-
-    CGPoint arrowPoint1 = CGPointMake(
-      end.x - arrowLength * cos(angle - arrowAngle),
-      end.y - arrowLength * sin(angle - arrowAngle)
-    );
-    CGPoint arrowPoint2 = CGPointMake(
-      end.x - arrowLength * cos(angle + arrowAngle),
-      end.y - arrowLength * sin(angle + arrowAngle)
-    );
-
+    CGFloat arrowAngle = (CGFloat)(M_PI / 6.0);
+    CGPoint head1 = CGPointMake(end.x - arrowLength * (CGFloat)cos(angle - arrowAngle),
+                                end.y - arrowLength * (CGFloat)sin(angle - arrowAngle));
+    CGPoint head2 = CGPointMake(end.x - arrowLength * (CGFloat)cos(angle + arrowAngle),
+                                end.y - arrowLength * (CGFloat)sin(angle + arrowAngle));
     [path moveToPoint:end];
-    [path addLineToPoint:arrowPoint1];
+    [path addLineToPoint:head1];
     [path moveToPoint:end];
-    [path addLineToPoint:arrowPoint2];
-  } else if ([shape isEqualToString:@"triangle"]) {
-    // 三角形
-    CGFloat midX = (start.x + end.x) / 2;
-    [path moveToPoint:CGPointMake(midX, start.y)];
-    [path addLineToPoint:CGPointMake(start.x, end.y)];
-    [path addLineToPoint:CGPointMake(end.x, end.y)];
-    [path closePath];
-  } else if ([shape isEqualToString:@"diamond"]) {
-    // 菱形
-    CGFloat midX = (start.x + end.x) / 2;
-    CGFloat midY = (start.y + end.y) / 2;
-    [path moveToPoint:CGPointMake(midX, start.y)];
-    [path addLineToPoint:CGPointMake(end.x, midY)];
-    [path addLineToPoint:CGPointMake(midX, end.y)];
-    [path addLineToPoint:CGPointMake(start.x, midY)];
-    [path closePath];
-  } else if ([shape isEqualToString:@"star"]) {
-    // 五角星
-    CGFloat centerX = (start.x + end.x) / 2;
+    [path addLineToPoint:head2];
 
-
-
-    CGFloat centerY = (start.y + end.y) / 2;
-    CGFloat radius = MIN(ABS(end.x - start.x), ABS(end.y - start.y)) / 2;
-
-    for (int i = 0; i < 5; i++) {
-      CGFloat angle = i * 2 * M_PI / 5 - M_PI / 2; // 从顶部开始
-      CGFloat x = centerX + radius * cos(angle);
-      CGFloat y = centerY + radius * sin(angle);
-
-      if (i == 0) {
-        [path moveToPoint:CGPointMake(x, y)];
-      } else {
-        [path addLineToPoint:CGPointMake(x, y)];
-      }
+    if ([shape isEqualToString:@"double_arrow"]) {
+      // 双向箭头：起点一端反向再画一组，两端对称。
+      CGPoint tail1 = CGPointMake(start.x + arrowLength * (CGFloat)cos(angle - arrowAngle),
+                                  start.y + arrowLength * (CGFloat)sin(angle - arrowAngle));
+      CGPoint tail2 = CGPointMake(start.x + arrowLength * (CGFloat)cos(angle + arrowAngle),
+                                  start.y + arrowLength * (CGFloat)sin(angle + arrowAngle));
+      [path moveToPoint:start];
+      [path addLineToPoint:tail1];
+      [path moveToPoint:start];
+      [path addLineToPoint:tail2];
     }
+  } else if ([shape isEqualToString:@"arc"]) {
+    // 半椭圆弧：与 Android addArc(rect, 180, 180) 同形，开口向下、不闭合。
+    [path addArcWithCenter:CGPointMake(midX, midY)
+                    radius:MAX(w / 2.0, 1.0)
+                startAngle:(CGFloat)M_PI
+                  endAngle:0
+                 clockwise:NO];
+  } else if ([shape isEqualToString:@"curve"]) {
+    CGFloat curveOffset = (CGFloat)fabs(end.y - start.y) * 0.6;
+    [path moveToPoint:start];
+    [path addCurveToPoint:end
+              controlPoint1:CGPointMake(midX, start.y - curveOffset)
+              controlPoint2:CGPointMake(midX, end.y + curveOffset)];
+  } else if ([shape isEqualToString:@"heart"]) {
+    [path moveToPoint:CGPointMake(left + w / 2.0, bottom)];
+    [path addCurveToPoint:CGPointMake(left + w / 2.0, top + h * 0.28)
+              controlPoint1:CGPointMake(left - w * 0.1, top + h * 0.55)
+              controlPoint2:CGPointMake(left + w * 0.22, top - h * 0.12)];
+    [path addCurveToPoint:CGPointMake(left + w / 2.0, bottom)
+              controlPoint1:CGPointMake(right - w * 0.22, top - h * 0.12)
+              controlPoint2:CGPointMake(right + w * 0.1, top + h * 0.55)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"cloud"]) {
+    // 云朵：五段三次贝塞尔围成的闭合轮廓（填充与描边都成立）。
+    [path moveToPoint:CGPointMake(left + w * 0.20, bottom)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.18, top + h * 0.48)
+              controlPoint1:CGPointMake(left + w * 0.02, bottom)
+              controlPoint2:CGPointMake(left, top + h * 0.55)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.46, top + h * 0.28)
+              controlPoint1:CGPointMake(left + w * 0.08, top + h * 0.22)
+              controlPoint2:CGPointMake(left + w * 0.34, top + h * 0.10)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.84, top + h * 0.34)
+              controlPoint1:CGPointMake(left + w * 0.56, top + h * 0.02)
+              controlPoint2:CGPointMake(left + w * 0.86, top + h * 0.06)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.80, bottom)
+              controlPoint1:CGPointMake(right, top + h * 0.40)
+              controlPoint2:CGPointMake(right, top + h * 0.78)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"speech_bubble"]) {
+    // 对话框：圆角气泡 + 左下拖出的尖角（两条闭合轮廓，填充时叠成一个气球）。
+    CGFloat bodyBottom = top + h * 0.72;
+    CGFloat cornerRadius = MIN(w, h * 0.72) * 0.18;
+    [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(left, top, w, h * 0.72)
+                                               cornerRadius:cornerRadius]];
+    [path moveToPoint:CGPointMake(left + w * 0.28, bodyBottom - 1.0)];
+    [path addLineToPoint:CGPointMake(left + w * 0.20, bottom)];
+    [path addLineToPoint:CGPointMake(left + w * 0.48, bodyBottom - 1.0)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"callout"]) {
+    // 标注：直角框 + 右下引线尖角，与对话框（圆角、左侧尖角）形态可区分。
+    CGFloat bodyBottom = top + h * 0.72;
+    [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(left, top, w, h * 0.72)]];
+    [path moveToPoint:CGPointMake(right - w * 0.38, bodyBottom - 1.0)];
+    [path addLineToPoint:CGPointMake(right, bottom)];
+    [path addLineToPoint:CGPointMake(right - w * 0.12, bodyBottom - 1.0)];
     [path closePath];
   } else {
-    // 默认直线
+    // 未知形状：明确告警后回落成直线（与 Android Log.w 一致），不再静默。
+    NSLog(@"[NativePagedNoteView] 未实现的形状 %@，已回落到直线；请检查 JS 形状清单与本方法分支是否同步", shape);
     [path moveToPoint:start];
     [path addLineToPoint:end];
   }
@@ -2762,6 +3093,10 @@ static void ZeroIsleConvertPagePathToScreen(void *info, const CGPathElement *ele
 
   if (config[@"shape"]) {
     self.currentShape = config[@"shape"];
+  }
+  // 填充开关随 toolConfig 下发（JS 字段名 fill），语义对齐 Android 的 shapeFillEnabled。
+  if (config[@"fill"]) {
+    self.shapeFillEnabled = [config[@"fill"] boolValue];
   }
   // 配置（透明度/笔型等）会影响既有笔迹观感，立即重绘
   [self updateAllowedTouchTypes];

@@ -41,6 +41,8 @@
 // "-[__NSDictionaryI dataUsingEncoding:]: unrecognized selector" 崩溃）。
 @property (nonatomic, strong) NSDictionary *toolConfigDictionary;
 @property (nonatomic, strong) NSString *currentShape;
+// 形状填充开关（toolConfig 的 fill）。落笔那一刻的值写进形状条目，重绘按条目还原。
+@property (nonatomic, assign) BOOL shapeFillEnabled;
 
 // 橡皮擦相关
 @property (nonatomic, strong) NSMutableSet *erasedStrokeIds;
@@ -527,6 +529,10 @@ static const CGFloat kUnifiedMaxScale = 4.0;
 
   if (config[@"shape"]) {
     self.currentShape = config[@"shape"];
+  }
+  // 填充开关随 toolConfig 下发（JS 字段名 fill），语义对齐 Android 的 shapeFillEnabled。
+  if (config[@"fill"]) {
+    self.shapeFillEnabled = [config[@"fill"] boolValue];
   }
   [self updateAllowedTouchTypes];
   [self redrawStrokesOnOverlay];
@@ -1473,7 +1479,8 @@ static void ZeroIsleLassoConvert(void *info, const CGPathElement *element)
 
   self.shapePreviewLayer = [CAShapeLayer layer];
   self.shapePreviewLayer.strokeColor = self.currentColor.CGColor;
-  self.shapePreviewLayer.fillColor = nil;
+  // 预览层与落笔样式保持一致：开着填充时拖动过程就该看到实心。
+  self.shapePreviewLayer.fillColor = self.shapeFillEnabled ? self.currentColor.CGColor : nil;
   self.shapePreviewLayer.lineWidth = self.currentStrokeWidth;
   self.shapePreviewLayer.lineCap = kCALineCapRound;
 
@@ -1510,6 +1517,7 @@ static void ZeroIsleLassoConvert(void *info, const CGPathElement *element)
       @"endPoint": NSStringFromCGPoint(self.shapeEndPoint),
       @"color": [self hexFromColor:self.currentColor],
       @"width": @(self.currentStrokeWidth),
+      @"fill": @(self.shapeFillEnabled),
       @"tool": @"shape"
     };
     [self.strokeOrder addObject:shapeId];
@@ -1546,98 +1554,160 @@ static void ZeroIsleLassoConvert(void *info, const CGPathElement *element)
   path.lineCapStyle = kCGLineCapRound;
   path.lineJoinStyle = kCGLineJoinRound;
 
+  // 全部按「起止点包围盒」归一化描述，与 Android NativePagedNoteView.updateShapePath
+  // 的几何逐支对齐（与分页视图同一套）：同一形状在两端必须落在同一位置。
+  CGFloat left = MIN(start.x, end.x);
+  CGFloat right = MAX(start.x, end.x);
+  CGFloat top = MIN(start.y, end.y);
+  CGFloat bottom = MAX(start.y, end.y);
+  CGFloat w = right - left;
+  CGFloat h = bottom - top;
+  CGFloat midX = (start.x + end.x) / 2.0;
+  CGFloat midY = (start.y + end.y) / 2.0;
+
   if ([shape isEqualToString:@"line"]) {
     [path moveToPoint:start];
     [path addLineToPoint:end];
   } else if ([shape isEqualToString:@"rectangle"]) {
-    CGRect rect = CGRectMake(MIN(start.x, end.x), MIN(start.y, end.y),
-                            ABS(end.x - start.x), ABS(end.y - start.y));
-    [path appendPath:[UIBezierPath bezierPathWithRect:rect]];
+    [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(left, top, w, h)]];
+  } else if ([shape isEqualToString:@"rounded_rect"]) {
+    [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(left, top, w, h) cornerRadius:16.0]];
   } else if ([shape isEqualToString:@"circle"]) {
-    CGRect rect = CGRectMake(MIN(start.x, end.x), MIN(start.y, end.y),
-                            ABS(end.x - start.x), ABS(end.y - start.y));
-    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:rect]];
-  } else if ([shape isEqualToString:@"arrow"]) {
-    // 箭头
+    // 圆心＝起点、半径＝起止点距离（与 Android 同一口径）。
+    CGFloat radius = (CGFloat)hypot(end.x - start.x, end.y - start.y);
+    [path appendPath:[UIBezierPath bezierPathWithArcCenter:start
+                                                    radius:radius
+                                                startAngle:0
+                                                  endAngle:(CGFloat)(M_PI * 2.0)
+                                                 clockwise:YES]];
+  } else if ([shape isEqualToString:@"ellipse"]) {
+    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(left, top, w, h)]];
+  } else if ([shape isEqualToString:@"triangle"]) {
+    [path moveToPoint:CGPointMake(midX, top)];
+    [path addLineToPoint:CGPointMake(left, bottom)];
+    [path addLineToPoint:CGPointMake(right, bottom)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"diamond"]) {
+    [path moveToPoint:CGPointMake(midX, top)];
+    [path addLineToPoint:CGPointMake(right, midY)];
+    [path addLineToPoint:CGPointMake(midX, bottom)];
+    [path addLineToPoint:CGPointMake(left, midY)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"star"]) {
+    CGFloat radius = MIN(w, h) / 2.0;
+    for (NSInteger i = 0; i < 5; i++) {
+      CGFloat angle = (CGFloat)(i * 2.0 * M_PI / 5.0 - M_PI / 2.0);
+      CGPoint p = CGPointMake(midX + radius * (CGFloat)cos(angle),
+                              midY + radius * (CGFloat)sin(angle));
+      if (i == 0) { [path moveToPoint:p]; } else { [path addLineToPoint:p]; }
+    }
+    [path closePath];
+  } else if ([shape isEqualToString:@"pentagon"] ||
+             [shape isEqualToString:@"hexagon"] ||
+             [shape isEqualToString:@"polygon"]) {
+    NSInteger sides = [shape isEqualToString:@"pentagon"] ? 5 : 6;
+    CGFloat rx = w / 2.0;
+    CGFloat ry = h / 2.0;
+    for (NSInteger i = 0; i < sides; i++) {
+      CGFloat angle = (CGFloat)(i * 2.0 * M_PI / (CGFloat)sides - M_PI / 2.0);
+      CGPoint p = CGPointMake(midX + rx * (CGFloat)cos(angle),
+                              midY + ry * (CGFloat)sin(angle));
+      if (i == 0) { [path moveToPoint:p]; } else { [path addLineToPoint:p]; }
+    }
+    [path closePath];
+  } else if ([shape isEqualToString:@"parallelogram"]) {
+    CGFloat skew = w * 0.25;
+    [path moveToPoint:CGPointMake(left + skew, top)];
+    [path addLineToPoint:CGPointMake(right, top)];
+    [path addLineToPoint:CGPointMake(right - skew, bottom)];
+    [path addLineToPoint:CGPointMake(left, bottom)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"arrow"] || [shape isEqualToString:@"double_arrow"]) {
     [path moveToPoint:start];
     [path addLineToPoint:end];
 
-    // 计算箭头角度
-    CGFloat angle = atan2(end.y - start.y, end.x - start.x);
+    CGFloat angle = (CGFloat)atan2(end.y - start.y, end.x - start.x);
     CGFloat arrowLength = 15.0;
-    CGFloat arrowAngle = M_PI / 6; // 30度
-
-    CGPoint arrowPoint1 = CGPointMake(
-      end.x - arrowLength * cos(angle - arrowAngle),
-      end.y - arrowLength * sin(angle - arrowAngle)
-    );
-    CGPoint arrowPoint2 = CGPointMake(
-      end.x - arrowLength * cos(angle + arrowAngle),
-      end.y - arrowLength * sin(angle + arrowAngle)
-    );
-
+    CGFloat arrowAngle = (CGFloat)(M_PI / 6.0);
+    CGPoint head1 = CGPointMake(end.x - arrowLength * (CGFloat)cos(angle - arrowAngle),
+                                end.y - arrowLength * (CGFloat)sin(angle - arrowAngle));
+    CGPoint head2 = CGPointMake(end.x - arrowLength * (CGFloat)cos(angle + arrowAngle),
+                                end.y - arrowLength * (CGFloat)sin(angle + arrowAngle));
     [path moveToPoint:end];
-    [path addLineToPoint:arrowPoint1];
+    [path addLineToPoint:head1];
     [path moveToPoint:end];
-    [path addLineToPoint:arrowPoint2];
-  } else if ([shape isEqualToString:@"triangle"]) {
-    // 三角形
-    CGFloat midX = (start.x + end.x) / 2;
-    [path moveToPoint:CGPointMake(midX, start.y)];
-    [path addLineToPoint:CGPointMake(start.x, end.y)];
-    [path addLineToPoint:CGPointMake(end.x, end.y)];
-    [path closePath];
-  } else if ([shape isEqualToString:@"diamond"]) {
-    // 菱形
-    CGFloat midX = (start.x + end.x) / 2;
-    CGFloat midY = (start.y + end.y) / 2;
-    [path moveToPoint:CGPointMake(midX, start.y)];
-    [path addLineToPoint:CGPointMake(end.x, midY)];
-    [path addLineToPoint:CGPointMake(midX, end.y)];
-    [path addLineToPoint:CGPointMake(start.x, midY)];
-    [path closePath];
-  } else if ([shape isEqualToString:@"star"]) {
-    // 五角星
-    CGFloat centerX = (start.x + end.x) / 2;
-    CGFloat centerY = (start.y + end.y) / 2;
-    CGFloat radius = MIN(ABS(end.x - start.x), ABS(end.y - start.y)) / 2;
+    [path addLineToPoint:head2];
 
-    for (int i = 0; i < 5; i++) {
-      CGFloat angle = i * 2 * M_PI / 5 - M_PI / 2; // 从顶部开始
-      CGFloat x = centerX + radius * cos(angle);
-      CGFloat y = centerY + radius * sin(angle);
-
-      if (i == 0) {
-        [path moveToPoint:CGPointMake(x, y)];
-      } else {
-        [path addLineToPoint:CGPointMake(x, y)];
-      }
+    if ([shape isEqualToString:@"double_arrow"]) {
+      // 双向箭头：起点一端反向再画一组，两端对称。
+      CGPoint tail1 = CGPointMake(start.x + arrowLength * (CGFloat)cos(angle - arrowAngle),
+                                  start.y + arrowLength * (CGFloat)sin(angle - arrowAngle));
+      CGPoint tail2 = CGPointMake(start.x + arrowLength * (CGFloat)cos(angle + arrowAngle),
+                                  start.y + arrowLength * (CGFloat)sin(angle + arrowAngle));
+      [path moveToPoint:start];
+      [path addLineToPoint:tail1];
+      [path moveToPoint:start];
+      [path addLineToPoint:tail2];
     }
-    [path closePath];
+  } else if ([shape isEqualToString:@"arc"]) {
+    // 半椭圆弧：与 Android addArc(rect, 180, 180) 同形，开口向下、不闭合。
+    [path addArcWithCenter:CGPointMake(midX, midY)
+                    radius:MAX(w / 2.0, 1.0)
+                startAngle:(CGFloat)M_PI
+                  endAngle:0
+                 clockwise:NO];
+  } else if ([shape isEqualToString:@"curve"]) {
+    CGFloat curveOffset = (CGFloat)fabs(end.y - start.y) * 0.6;
+    [path moveToPoint:start];
+    [path addCurveToPoint:end
+              controlPoint1:CGPointMake(midX, start.y - curveOffset)
+              controlPoint2:CGPointMake(midX, end.y + curveOffset)];
   } else if ([shape isEqualToString:@"heart"]) {
-    // 心形
-    CGFloat centerX = (start.x + end.x) / 2;
-    CGFloat centerY = (start.y + end.y) / 2;
-    CGFloat width = ABS(end.x - start.x) / 2;
-    CGFloat height = ABS(end.y - start.y) / 2;
-
-    // 简化的心形路径
-    [path moveToPoint:CGPointMake(centerX, centerY + height * 0.3)];
-    [path addCurveToPoint:CGPointMake(centerX - width * 0.5, centerY - height * 0.2)
-            controlPoint1:CGPointMake(centerX - width * 0.5, centerY + height * 0.1)
-            controlPoint2:CGPointMake(centerX - width * 0.5, centerY - height * 0.1)];
-    [path addCurveToPoint:CGPointMake(centerX, centerY - height * 0.5)
-            controlPoint1:CGPointMake(centerX - width * 0.5, centerY - height * 0.3)
-            controlPoint2:CGPointMake(centerX - width * 0.2, centerY - height * 0.5)];
-    [path addCurveToPoint:CGPointMake(centerX + width * 0.5, centerY - height * 0.2)
-            controlPoint1:CGPointMake(centerX + width * 0.2, centerY - height * 0.5)
-            controlPoint2:CGPointMake(centerX + width * 0.5, centerY - height * 0.3)];
-    [path addCurveToPoint:CGPointMake(centerX, centerY + height * 0.3)
-            controlPoint1:CGPointMake(centerX + width * 0.5, centerY - height * 0.1)
-            controlPoint2:CGPointMake(centerX + width * 0.5, centerY + height * 0.1)];
+    [path moveToPoint:CGPointMake(left + w / 2.0, bottom)];
+    [path addCurveToPoint:CGPointMake(left + w / 2.0, top + h * 0.28)
+              controlPoint1:CGPointMake(left - w * 0.1, top + h * 0.55)
+              controlPoint2:CGPointMake(left + w * 0.22, top - h * 0.12)];
+    [path addCurveToPoint:CGPointMake(left + w / 2.0, bottom)
+              controlPoint1:CGPointMake(right - w * 0.22, top - h * 0.12)
+              controlPoint2:CGPointMake(right + w * 0.1, top + h * 0.55)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"cloud"]) {
+    // 云朵：五段三次贝塞尔围成的闭合轮廓（填充与描边都成立）。
+    [path moveToPoint:CGPointMake(left + w * 0.20, bottom)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.18, top + h * 0.48)
+              controlPoint1:CGPointMake(left + w * 0.02, bottom)
+              controlPoint2:CGPointMake(left, top + h * 0.55)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.46, top + h * 0.28)
+              controlPoint1:CGPointMake(left + w * 0.08, top + h * 0.22)
+              controlPoint2:CGPointMake(left + w * 0.34, top + h * 0.10)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.84, top + h * 0.34)
+              controlPoint1:CGPointMake(left + w * 0.56, top + h * 0.02)
+              controlPoint2:CGPointMake(left + w * 0.86, top + h * 0.06)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.80, bottom)
+              controlPoint1:CGPointMake(right, top + h * 0.40)
+              controlPoint2:CGPointMake(right, top + h * 0.78)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"speech_bubble"]) {
+    // 对话框：圆角气泡 + 左下拖出的尖角（两条闭合轮廓，填充时叠成一个气球）。
+    CGFloat bodyBottom = top + h * 0.72;
+    CGFloat cornerRadius = MIN(w, h * 0.72) * 0.18;
+    [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(left, top, w, h * 0.72)
+                                               cornerRadius:cornerRadius]];
+    [path moveToPoint:CGPointMake(left + w * 0.28, bodyBottom - 1.0)];
+    [path addLineToPoint:CGPointMake(left + w * 0.20, bottom)];
+    [path addLineToPoint:CGPointMake(left + w * 0.48, bodyBottom - 1.0)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"callout"]) {
+    // 标注：直角框 + 右下引线尖角，与对话框（圆角、左侧尖角）形态可区分。
+    CGFloat bodyBottom = top + h * 0.72;
+    [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(left, top, w, h * 0.72)]];
+    [path moveToPoint:CGPointMake(right - w * 0.38, bodyBottom - 1.0)];
+    [path addLineToPoint:CGPointMake(right, bottom)];
+    [path addLineToPoint:CGPointMake(right - w * 0.12, bodyBottom - 1.0)];
     [path closePath];
   } else {
-    // 默认直线
+    // 未知形状：明确告警后回落成直线（与 Android Log.w 一致），不再静默。
+    NSLog(@"[NativeInfiniteCanvasView] 未实现的形状 %@，已回落到直线；请检查 JS 形状清单与本方法分支是否同步", shape);
     [path moveToPoint:start];
     [path addLineToPoint:end];
   }
@@ -2610,8 +2680,15 @@ static void ZeroIsleLassoConvert(void *info, const CGPathElement *element)
                                                       to:end
                                                shapeName:(strokeDict[@"shape"] ?: @"line")];
       if (shapePath.isEmpty) continue;
+      // 填充记在条目里：切换过开关后，历史形状仍按当时的样子重绘。
+      BOOL filled = strokeDict[@"fill"] != nil ? [strokeDict[@"fill"] boolValue] : self.shapeFillEnabled;
       CGContextAddPath(context, shapePath.CGPath);
-      CGContextStrokePath(context);
+      if (filled) {
+        CGContextSetFillColorWithColor(context, color.CGColor);
+        CGContextDrawPath(context, kCGPathFillStroke);
+      } else {
+        CGContextStrokePath(context);
+      }
       continue;
     }
 

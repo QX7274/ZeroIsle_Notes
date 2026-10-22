@@ -34,6 +34,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import PenSelector from '../toolbar/PenSelector';
 import HandFeelPanel from '../toolbar/HandFeelPanel';
 import ShapeToolSelector, { ShapeTypes } from '../toolbar/ShapeToolSelector';
+import { SHAPE_IDS } from '../../config/shapeCatalog';
 import { PenTypes, handwritingService } from '../../services/handwritingService';
 // 偏好持久化纯逻辑层（清洗 / 加载竞态 / 最近颜色规整）。上提到顶部而不是在组件体内 require：
 // 组件体内的 require 会让 react-hooks 把局部变量当成依赖项，逼出不必要的 eslint-disable。
@@ -160,21 +161,15 @@ const resolvePenTypeFromConfig = (toolConfig) => {
   return PenTypes.FOUNTAIN;
 };
 
-// 形状类型
-const SHAPES = Object.freeze({
-  LINE: 'line',
-  RECTANGLE: 'rectangle',
-  CIRCLE: 'circle',
-  TRIANGLE: 'triangle',
-  DIAMOND: 'diamond', // 菱形
-  PARALLELOGRAM: 'parallelogram', // 平行四边形
-  ELLIPSE: 'ellipse', // 椭圆
-  ARROW: 'arrow',
-  ARC: 'arc', // 弧形
-  STAR: 'star',
-  POLYGON: 'polygon',
-  CURVE: 'curve',
-});
+// 形状类型：从 src/config/shapeCatalog.js 派生，不再本地硬编码第二份清单。
+// 键名是 id 的大写形式（SHAPES.RECTANGLE -> 'rectangle'），下方渲染引用无需改动；
+// 清单增删形状时这里自动跟随，不会出现「选择器有、工具栏没有」的漂移。
+const SHAPES = Object.freeze(
+  SHAPE_IDS.reduce((acc, id) => {
+    acc[id.toUpperCase()] = id;
+    return acc;
+  }, {})
+);
 
 // AI工具类型
 const AI_TOOLS = [
@@ -1075,26 +1070,20 @@ const AllInOneToolbar = ({
   };
 
   /**
-   * 套索选中笔迹的操作条。
+   * 套索选中笔迹的操作条（删除 / 复制 / 移动 / 完成）。
    *
-   * 核实结论（不是猜测）：
-   *  - 原生确实会上报选中结果（SkiaPagedCanvasScreenNative 的 onStrokesSelected ->
-   *    selectedStrokeIds，并且已经通过 toolbarProps 传进本组件），
-   *    但工具栏侧此前没有任何消费方，选中态在 UI 上完全不可见；
-   *  - onLassoSelect / onLassoComplete 是「工具栏 -> 原生」方向的下发通道，
-   *    由 useNativeToolbarBridge 实现并已在父级接线，工具栏内部本就不需要调用它们；
-   *  - 本组件没有任何安全的「删除/复制选中笔迹」命令通道：onToolConfigChange 只承载
-   *    绘图工具配置，bridge 也没有暴露 deleteSelectedStrokes 之类的派发器。
+   * 当前接线状态（三屏均已接通，不是预留）：
+   *  - 原生在套索结束时上报 onStrokesSelected -> selectedStrokeIds，经 toolbarProps
+   *    传进本组件（SkiaPagedCanvasScreenNative / PDFViewerNative /
+   *    FluidInfiniteCanvasScreenNative 三处都接了这一条）；
+   *  - 本操作条把动作 id 回传给 onSelectedStrokesAction，三屏的该回调再分别调用
+   *    useNativeToolbarBridge 暴露的 onDeleteSelectedStrokes / onDuplicateSelectedStrokes /
+   *    onMoveSelectedStrokes / onClearStrokeSelection，由 bridge 派发到原生命令通道；
+   *  - 「移动」在原生的主交互是直接拖拽选中内容实时移动；这里的按钮是按固定步长的
+   *    微移，供无障碍操作与精确对齐使用，按钮提示里已写明两种方式都可用。
    *
-   * 因此按任务要求选择 (b) 诚实降级 + 预留回调，而不是伪造 IPC 命令：
-   *  - 父级传入 onSelectedStrokesAction 时才启用按钮（拥有真实通道的容器才用得上）；
-   *  - 未传入时按钮 disabled 且 hint 写明「当前版本暂不支持」，不给虚假高亮。
-   *
-   * Lead 接线位置：主 return 的根 <View> 内，与 renderPresetSelector() 同级，调用
-   *   {renderSelectedStrokesBar(selectedStrokeIds, onSelectedStrokesAction)}
-   * 并且需要在组件 props 解构里新增
-   *   selectedStrokeIds = [],
-   *   onSelectedStrokesAction,
+   * onSelectedStrokesAction 缺省时按钮仍然 disabled：这不是降级实现，而是给「尚未接线的
+   * 自定义容器」留的安全边界 —— 没有命令通道时不给用户一个点了没反应的按钮。
    */
   const renderSelectedStrokesBar = (strokeIds, strokesActionHandler) => {
     const ids = Array.isArray(strokeIds) ? strokeIds : [];
@@ -1107,6 +1096,13 @@ const AllInOneToolbar = ({
     const actions = [
       { id: 'delete', label: '删除选中笔迹', icon: 'delete-outline' },
       { id: 'duplicate', label: '复制选中笔迹', icon: 'content-copy' },
+      // 移动：原生主交互是拖拽，这里提供按固定步长的微移（无障碍 / 精确对齐用）。
+      {
+        id: 'move',
+        label: '移动选中笔迹',
+        icon: 'cursor-move',
+        enabledHint: '按固定步长向右微移选中笔迹；也可以直接在画布上拖拽选中内容移动',
+      },
       { id: 'done', label: '完成选择', icon: 'check' },
     ];
 
@@ -1144,7 +1140,7 @@ const AllInOneToolbar = ({
             accessibilityLabel={action.label}
             accessibilityHint={
               actionEnabled
-                ? undefined
+                ? action.enabledHint
                 : '当前版本暂不支持，需要由画布容器提供命令通道'
             }
             accessibilityState={{ disabled: !actionEnabled, busy: false }}

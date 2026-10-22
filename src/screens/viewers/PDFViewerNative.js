@@ -9,7 +9,7 @@
  * - 统一手势与绘制管线
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -41,7 +41,7 @@ import { addSnippet } from '../../services/kbSnippetStore';
 import noteService from '../../services/notes/noteService';
 
 // 导入原生工具栏桥接Hook
-import { useNativeToolbarBridge } from '../../hooks/useNativeToolbarBridge';
+import { useNativeToolbarBridge, SELECTED_STROKE_MOVE_STEP } from '../../hooks/useNativeToolbarBridge';
 import PageControl from '../../components/viewer/PageControl';
 import ZoomIndicator from '../../components/common/ZoomIndicator';
 import fileHistoryService from '../../services/fileHistoryService';
@@ -69,11 +69,26 @@ const PDFViewerNative = ({ route, navigation }) => {
   const [showZoomIndicator, setShowZoomIndicator] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [convertedPdfUri, setConvertedPdfUri] = useState(null);
+  // 原生侧 source 是「内联对象」，不 memo 的话父组件每渲染一次都会下发一次同名属性，
+  // 而原生每次都会重新加载 PDF —— 注释是内存里的未保存状态，重载即丢笔迹。
+  // 原生侧另有同路径短路守卫（NativePDFView.m 的 loadedPDFPath），这里再省掉无谓的桥调用。
+  const pdfEffectiveUri = convertedPdfUri || uri;
+  const pdfSource = useMemo(
+    () => ({
+      path: pdfEffectiveUri?.replace('file://', ''),
+      uri: pdfEffectiveUri,
+    }),
+    [pdfEffectiveUri],
+  );
   const [isConverting, setIsConverting] = useState(false);
   const [conversionProgress, setConversionProgress] = useState(0);
   // 最近一次笔迹ID（用于手动触发手写识别）
   const [lastStrokeId, setLastStrokeId] = useState(null);
   const [toolbarHistoryState, setToolbarHistoryState] = useState({ canUndo: false, canRedo: false });
+  // 套索选中的墨迹注释 id（原生 onStrokesSelected 上报），供工具栏的操作条使用。
+  // PDF 此前完全没有这条回路：套索选中后只在本机高亮，JS 拿不到选中集合，
+  // 工具栏的「删除/复制」因此只能显示成「暂不支持」。
+  const [selectedStrokeIds, setSelectedStrokeIds] = useState([]);
 
   const pdfViewRef = useRef(null);
   const zoomIndicatorTimeoutRef = useRef(null);
@@ -109,6 +124,43 @@ const PDFViewerNative = ({ route, navigation }) => {
     historyState: toolbarHistoryState,
     onHistoryStateChange: setToolbarHistoryState,
   });
+
+  /**
+   * 套索选中笔迹的操作（删除/复制/完成）。
+   *
+   * 与分页/无限画布逐字对齐：删除与完成时清空本地选中态，复制时保留
+   * （原生的 replicate 会把选中态转移到副本上，随后会用新的 id 再上报一次）。
+   */
+  const onSelectedStrokesAction = useCallback((actionId, strokeIds) => {
+    const ids = Array.isArray(strokeIds) ? strokeIds : [];
+    if (ids.length === 0) {
+      return;
+    }
+    if (actionId === 'delete') {
+      toolbarPropsBase.onDeleteSelectedStrokes?.(ids);
+      setSelectedStrokeIds([]);
+      return;
+    }
+    if (actionId === 'duplicate') {
+      toolbarPropsBase.onDuplicateSelectedStrokes?.(ids);
+      return;
+    }
+    if (actionId === 'move') {
+      // 主交互是拖拽；这里按固定步长微移，供无障碍与精确对齐使用。
+      toolbarPropsBase.onMoveSelectedStrokes?.(ids, { dx: SELECTED_STROKE_MOVE_STEP, dy: 0 });
+      return;
+    }
+    if (actionId === 'done') {
+      toolbarPropsBase.onClearStrokeSelection?.();
+      setSelectedStrokeIds([]);
+    }
+  }, [toolbarPropsBase]);
+
+  // 原生套索结束时上报选中的墨迹注释 id
+  const handleStrokesSelected = useCallback((event) => {
+    const payload = event?.nativeEvent || {};
+    setSelectedStrokeIds(Array.isArray(payload.strokeIds) ? payload.strokeIds : []);
+  }, []);
 
   const loadPDF = useCallback(async (pdfUri) => {
     try {
@@ -1212,9 +1264,14 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
         }
         title={title || 'PDF 查看器（原生）'}
         showExternalToolbar={true}
+        toolbarMode="pdf"
         toolbarProps={{
           ...toolbarPropsBase,
+          mode: 'pdf',
           currentPage: currentPage,
+          // 套索选中的墨迹注释（原生 onStrokesSelected 上报），供工具栏操作条使用
+          selectedStrokeIds,
+          onSelectedStrokesAction,
           // 提供给工具栏的区域OCR回调（统一触发框选+识别）
           onRequestRegionOCR: async () => {
             try {
@@ -1287,10 +1344,7 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
           <RNNativePDFView
             ref={pdfViewRef}
             style={styles.pdfView}
-            source={{
-              path: (convertedPdfUri || uri)?.replace('file://', ''),
-              uri: convertedPdfUri || uri,
-            }}
+            source={pdfSource}
             initialPage={0}
             currentTool={toolbarPropsBase.currentTool}
             currentColor={toolbarPropsBase.currentColor}
@@ -1303,6 +1357,7 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
             onHistoryStateChange={handleHistoryStateChange}
             onHandwritingRecognized={handleHandwritingRecognized}
             onExportComplete={handleExportComplete}
+            onStrokesSelected={handleStrokesSelected}
             onLayout={(event) => {
               const { width, height } = event.nativeEvent.layout;
               console.log('[PDFViewerNative] 原生组件 onLayout:', width, 'x', height);

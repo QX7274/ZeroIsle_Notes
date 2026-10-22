@@ -25,6 +25,9 @@
 @property (nonatomic, copy) RCTBubblingEventBlock onMetrics;
 @property (nonatomic, copy) RCTBubblingEventBlock onExportComplete;
 @property (nonatomic, copy) RCTBubblingEventBlock onHandwritingRecognized;
+// 套索选中结果。此前 PDF 完全不上报：endSelectionAtPoint:onPage: 算出 selectedAnnotations
+// 后只在本机高亮 3 秒，JS 永远不知道用户选中了什么，工具栏的删除/复制只能是死按钮。
+@property (nonatomic, copy) RCTBubblingEventBlock onStrokesSelected;
 
 
 // PDF 操作
@@ -50,6 +53,15 @@
 // ✅ 导出注释并发送事件
 - (void)emitExportCompleteWithOutputPath:(NSString *)outputPath;
 
+// 协议形态的导出（工具栏 exportAnnotations 走的就是这条）。
+//
+// 参数是 JS 侧序列化好的 **JSON 载荷**（useNativeToolbarBridge.js:674-679 写的是
+// JSON.stringify(optionsPayload || {})），**不是文件路径**。此前 Manager 的 case 7
+// 把它直接转给 exportPDFToPath:，那里会 [NSURL fileURLWithPath:<一整串 JSON>] 再
+// writeToURL: —— 必然失败，于是一个 onExportComplete 都不发：
+// iOS 的 PDF 页上点「导出」就是彻底没反应（Android 侧不受影响）。
+- (void)exportAnnotations:(NSString *)payloadJson;
+
 // MARK: - 命令接口
 //
 // 这些方法此前只在 .m 里实现（clearCurrentPage/addTextAnnotation:/lassoSelect:/
@@ -65,6 +77,17 @@
 - (void)lassoSelect:(NSString *)selectionData;
 - (void)lassoComplete:(NSString *)completionData;
 - (void)addImage:(NSString *)imageUri;
+// 带元数据的版本：meta 的 width/height 决定落图宽高比。
+// 管理器按 JS 协议 addImage(uri, metaJson) 两参下发，必须在这里声明，
+// 否则 dispatch 到的是一个「看不见的选择子」，且参数个数与导出签名对不上。
+- (void)addImage:(NSString *)imageUri metaJson:(NSString *)metaJson;
+
+// 选中墨迹注释的操作（与分页/无限画布同款协议）。
+// strokeIdsJson 是 JSON 数组字符串（JS 的 bridge 统一序列化后下发）。
+- (void)deleteSelectedStrokes:(NSString *)strokeIdsJson;
+- (void)duplicateSelectedStrokes:(NSString *)strokeIdsJson dx:(CGFloat)dx dy:(CGFloat)dy;
+- (void)moveSelectedStrokes:(NSString *)strokeIdsJson dx:(CGFloat)dx dy:(CGFloat)dy;
+- (void)clearStrokeSelection;
 
 // OCR（实现在 NativePDFView.m 的 OCR category 里；
 // Manager 的 recognizeTextInRegion Promise 接口要调用它）

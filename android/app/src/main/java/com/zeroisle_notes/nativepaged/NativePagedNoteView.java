@@ -39,6 +39,7 @@ import android.graphics.RectF;
 
 // ML Kit
 import com.zeroisle_notes.services.AIProcessingService;
+import com.zeroisle_notes.ink.InkCore;
 import com.google.mlkit.vision.common.InputImage;
 
 /**
@@ -87,6 +88,18 @@ public class NativePagedNoteView extends ScrollView {
     // 覆盖层：标尺 / 网格（工具栏下发；此前只改 JS 本地 state，原生完全不知情）
     private boolean showRuler = false;
     private boolean showGrid = false;
+
+    // ===== 契约 4.2 新增键（全部可选，缺失即契约默认值）=====
+    // 本轮生效：pressureEnabled / tiltEnabled（eraserMode 只保存，pixel 分支下一轮做）。
+    // 其余键先读入并保存，避免下一轮再回来改一次 setToolConfig 的解析分支。
+    private boolean pressureEnabled = true;
+    private boolean tiltEnabled = true;
+    private boolean predictionEnabled = true;
+    private String eraserMode = "stroke";
+    private boolean shapeSnapEnabled = false;
+    private long shapeSnapDelayMs = 600L;
+    private boolean magnifierEnabled = false;
+    private float magnifierZoom = 2.0f;
 
     private int currentPage = 0;
     private boolean isAutoAddingPage = false;
@@ -470,6 +483,19 @@ public class NativePagedNoteView extends ScrollView {
         private Paint currentPaint;
         private List<StrokePoint> currentStrokePoints;
 
+        // ===== 变宽笔迹的实时状态（契约 6.4 / 6.5）=====
+        // currentWidths 与 currentStrokePoints 严格等长：每收一个采样点就配一个宽度。
+        private final List<Float> currentWidths = new ArrayList<>();
+        // 逐段 Path 缓存：Canvas 一段只能用一条 Paint 的线宽，变宽只能把曲线切段分别描边。
+        private final List<Path> currentSegments = new ArrayList<>();
+        private float[] currentSegmentValues = new float[0];
+        private int currentSegmentCount = 0;
+        // 低通后的速度：直接拿相邻两点算速度会因为抖动让宽度来回跳。
+        private float filteredVelocity = 0.0f;
+        private long lastSampleTimeMs = 0L;
+        // 一次落笔内参数固定：工具栏随时可能改配置，但不该让画到一半的笔画中途变口径。
+        private InkCore.InkParams strokeParams;
+
         private String currentTouchType = TouchTypeDetectionModule.TOUCH_TYPE_UNKNOWN;
         private boolean isStylusMode = false;
 
@@ -554,13 +580,23 @@ public class NativePagedNoteView extends ScrollView {
                     Paint renderPaint = new Paint(stroke.paint);
                     renderPaint.setDither(true);
                     renderPaint.setFilterBitmap(true);
-                    canvas.drawPath(stroke.path, renderPaint);
+                    if (stroke.widthSegments != null && stroke.widthSegmentValues != null) {
+                        drawSegments(canvas, stroke.widthSegments, stroke.widthSegmentValues,
+                            stroke.widthSegmentValues.length, renderPaint);
+                    } else {
+                        // 没有 widths 的旧记录：仍按 strokeWidth 定宽折线绘制（契约 5.3 硬性回归）
+                        canvas.drawPath(stroke.path, renderPaint);
+                    }
                 }
             }
 
             // 绘制当前笔迹
             if (currentPath != null && currentPaint != null) {
-                canvas.drawPath(currentPath, currentPaint);
+                if (currentSegmentCount > 0) {
+                    drawSegments(canvas, currentSegments, currentSegmentValues, currentSegmentCount, currentPaint);
+                } else {
+                    canvas.drawPath(currentPath, currentPaint);
+                }
             }
 
             // 标尺覆盖层：工具栏「标尺」按钮下发（showRuler），画在最上层
@@ -771,6 +807,8 @@ public class NativePagedNoteView extends ScrollView {
             float rawX = event.getX();
             float rawY = event.getY();
             float pressure = event.getPressure();
+            // AXIS_TILT 弧度：0=笔杆垂直屏幕，PI/2=完全侧躺（契约 4.2 tiltEnabled）
+            float tilt = event.getAxisValue(MotionEvent.AXIS_TILT);
 
             // ✅ 修正坐标：考虑缩放中心点的完整逆变换
             // 获取父容器的缩放中心点（水平居中，垂直从顶部）
@@ -813,10 +851,10 @@ public class NativePagedNoteView extends ScrollView {
                         if ("gesture".equals(interactionMode)) {
                             return false;
                         }
-                        startStroke(x, y, pressure);
+                        startStroke(x, y, pressure, event.getEventTime(), tilt);
                         return true;
                     case MotionEvent.ACTION_MOVE:
-                        continueStroke(x, y, pressure);
+                        continueStroke(x, y, pressure, event.getEventTime(), tilt);
                         return true;
                     case MotionEvent.ACTION_UP:
                         endStroke();
@@ -831,7 +869,7 @@ public class NativePagedNoteView extends ScrollView {
             return false;
         }
 
-        private void startStroke(float x, float y, float pressure) {
+        private void startStroke(float x, float y, float pressure, long eventTime, float tilt) {
             // 请求父View不拦截触摸事件
             getParent().requestDisallowInterceptTouchEvent(true);
 
@@ -848,17 +886,16 @@ public class NativePagedNoteView extends ScrollView {
                 startLaser(x, y);
             } else {
                 // 默认绘图工具
-                startDefaultDrawing(x, y, pressure);
+                startDefaultDrawing(x, y, pressure, eventTime, tilt);
             }
         }
 
-        private void startDefaultDrawing(float x, float y, float pressure) {
+        private void startDefaultDrawing(float x, float y, float pressure, long eventTime, float tilt) {
             currentPath = new Path();
             currentPath.moveTo(x, y);
 
             currentPaint = new Paint();
             currentPaint.setColor(currentColor);
-            currentPaint.setStrokeWidth(effectiveWidth(pressure, 1f));
             currentPaint.setStyle(Paint.Style.STROKE);
             currentPaint.setStrokeCap(Paint.Cap.ROUND);
             currentPaint.setStrokeJoin(Paint.Join.ROUND);
@@ -868,8 +905,21 @@ public class NativePagedNoteView extends ScrollView {
             currentPaint.setAlpha(alphaForTool());
             applyBlendMode(currentPaint);
 
+            // 落笔时锁定参数：整条笔画共用一个口径，中途改配置不会造成宽窄断层
+            strokeParams = buildInkParams();
+
             currentStrokePoints.clear();
+            currentWidths.clear();
+            currentSegments.clear();
+            currentSegmentValues = new float[0];
+            currentSegmentCount = 0;
+            filteredVelocity = 0.0f;
+            lastSampleTimeMs = eventTime;
+
             currentStrokePoints.add(new StrokePoint(x, y, pressure));
+            // 起点没有历史速度，按 0 处理：起笔本来就应该是最粗的一端
+            currentWidths.add(computeWidth(pressure, 0.0f, tilt));
+            currentPaint.setStrokeWidth(currentWidths.get(0));
 
             invalidate();
         }
@@ -895,13 +945,109 @@ public class NativePagedNoteView extends ScrollView {
             return width;
         }
 
-        /** 压感 + 速度共同作用后的实际线宽。 */
-        private float effectiveWidth(float pressure, float velocityFactor) {
-            float base = baseWidthForTool();
-            float p = Math.max(0.05f, Math.min(1f, pressure));
-            float pressureScale = (1f - pressureSensitivity) + pressureSensitivity * p;
-            float velocityScale = 1f - velocitySensitivity * 0.35f * Math.max(0f, Math.min(1f, velocityFactor));
-            return Math.max(0.5f, base * pressureScale * velocityScale);
+        /**
+         * 把 JS 下发的手感配置翻译成 InkCore 参数。
+         *
+         * 工具带来的宽度缩放（highlighter×2 / pencil×0.8 / brush×1.5）已经折进
+         * baseWidthForTool()，所以这里 widthScale 固定为 1，否则会乘两次。
+         */
+        private InkCore.InkParams buildInkParams() {
+            InkCore.InkParams params = InkCore.paramsForProfile(InkCore.profileForTool(currentTool));
+            params.pressureSensitivity = pressureSensitivity;
+            params.velocitySensitivity = velocitySensitivity;
+            params.taperIn = taperIn;
+            params.taperOut = taperOut;
+            params.smoothing = smoothing;
+            params.pressureEnabled = pressureEnabled;
+            params.tiltEnabled = tiltEnabled;
+            params.widthScale = 1.0f;
+            return params;
+        }
+
+        /**
+         * 单点线宽。口径全部交给 InkCore：压感/速度/倾斜相乘后夹在 [0.35*base, 2.2*base]
+         * （契约 6.4），与无限画布算出同一结果；marker 由 InkCore 的 fixedWidth 短路成定宽。
+         */
+        private float computeWidth(float pressure, float velocity, float tilt) {
+            InkCore.InkParams params = strokeParams != null ? strokeParams : buildInkParams();
+            return InkCore.sampleWidth(baseWidthForTool(), pressure, velocity, tilt, params);
+        }
+
+        private void ensureSegmentCapacity(int count) {
+            while (currentSegments.size() < count) {
+                currentSegments.add(new Path());
+            }
+            if (currentSegmentValues.length < count) {
+                currentSegmentValues = new float[count];
+            }
+        }
+
+        /**
+         * 重建当前笔迹的几何：整条 Path（兜底绘制）+ 逐段 Path（变宽带渲染）。
+         *
+         * 每收一个点就整条重建，而不是只追加最后一段：Catmull-Rom 的控制点依赖后一个点，
+         * 只追加会让最后一段停在「用镜像点推算」的临时形状上，抬手瞬间跳一下。
+         * 单笔采样点量级是几百，且 Path 对象全部复用（reset 而非新建），没有额外分配。
+         */
+        private void rebuildCurrentGeometry() {
+            int count = currentStrokePoints.size();
+            if (currentPath == null) {
+                currentPath = new Path();
+            }
+            currentPath.reset();
+            currentSegmentCount = 0;
+            if (count == 0) {
+                return;
+            }
+
+            // 防御：points 与 widths 必须等长，极端情况用末位宽度补齐，避免下标越界
+            while (currentWidths.size() < count) {
+                currentWidths.add(currentWidths.isEmpty()
+                    ? currentStrokeWidth : currentWidths.get(currentWidths.size() - 1));
+            }
+
+            float[] xs = new float[count];
+            float[] ys = new float[count];
+            for (int i = 0; i < count; i++) {
+                StrokePoint point = currentStrokePoints.get(i);
+                xs[i] = point.x;
+                ys[i] = point.y;
+            }
+            currentPath.moveTo(xs[0], ys[0]);
+
+            int segmentCount = count - 1;
+            if (segmentCount <= 0) {
+                return;
+            }
+            ensureSegmentCapacity(segmentCount);
+            float[] controls = new float[4];
+            for (int i = 0; i < segmentCount; i++) {
+                InkCore.catmullRomControls(xs, ys, i, smoothing, controls);
+                currentPath.cubicTo(controls[0], controls[1], controls[2], controls[3], xs[i + 1], ys[i + 1]);
+
+                Path segment = currentSegments.get(i);
+                segment.reset();
+                segment.moveTo(xs[i], ys[i]);
+                segment.cubicTo(controls[0], controls[1], controls[2], controls[3], xs[i + 1], ys[i + 1]);
+                currentSegmentValues[i] = (currentWidths.get(i) + currentWidths.get(i + 1)) * 0.5f;
+            }
+            currentSegmentCount = segmentCount;
+        }
+
+        /** 变宽描边：逐段换线宽单独 drawPath，Round cap 让相邻段接缝自然衔接。 */
+        private void drawSegments(Canvas canvas, List<Path> segments, float[] values, int segmentCount, Paint basePaint) {
+            if (segmentCount <= 0 || values == null) {
+                return;
+            }
+            Paint paint = new Paint(basePaint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeJoin(Paint.Join.ROUND);
+            int limit = Math.min(segmentCount, Math.min(segments.size(), values.length));
+            for (int i = 0; i < limit; i++) {
+                paint.setStrokeWidth(Math.max(0.1f, values[i]));
+                canvas.drawPath(segments.get(i), paint);
+            }
         }
 
         private int alphaForTool() {
@@ -1340,6 +1486,54 @@ public class NativePagedNoteView extends ScrollView {
                                     right + w * 0.1f, top + h * 0.55f,
                                     left + w / 2f, bottom);
                 currentPath.close();
+            } else if ("cloud".equals(currentShape)) {
+                // 云朵：五段三次贝塞尔围成的闭合轮廓，填充与描边都成立。
+                // 全部用归一化坐标（相对起止点包围盒）描述，任意拖动尺寸下都不变形。
+                float left = Math.min(shapeStartX, x);
+                float right = Math.max(shapeStartX, x);
+                float top = Math.min(shapeStartY, y);
+                float bottom = Math.max(shapeStartY, y);
+                float w = right - left;
+                float h = bottom - top;
+                currentPath.moveTo(left + w * 0.20f, bottom);
+                currentPath.cubicTo(left + w * 0.02f, bottom, left, top + h * 0.55f,
+                                    left + w * 0.18f, top + h * 0.48f);
+                currentPath.cubicTo(left + w * 0.08f, top + h * 0.22f, left + w * 0.34f, top + h * 0.10f,
+                                    left + w * 0.46f, top + h * 0.28f);
+                currentPath.cubicTo(left + w * 0.56f, top + h * 0.02f, left + w * 0.86f, top + h * 0.06f,
+                                    left + w * 0.84f, top + h * 0.34f);
+                currentPath.cubicTo(right, top + h * 0.40f, right, top + h * 0.78f,
+                                    left + w * 0.80f, bottom);
+                currentPath.close();
+            } else if ("speech_bubble".equals(currentShape)) {
+                // 对话框：圆角气泡 + 左下拖出的尖角（两条独立闭合轮廓，填充时叠成一个气球）。
+                float left = Math.min(shapeStartX, x);
+                float right = Math.max(shapeStartX, x);
+                float top = Math.min(shapeStartY, y);
+                float bottom = Math.max(shapeStartY, y);
+                float w = right - left;
+                float h = bottom - top;
+                android.graphics.RectF body = new android.graphics.RectF(left, top, right, top + h * 0.72f);
+                float radius = Math.min(w, body.height()) * 0.18f;
+                currentPath.addRoundRect(body, radius, radius, Path.Direction.CW);
+                currentPath.moveTo(left + w * 0.28f, body.bottom - 1f);
+                currentPath.lineTo(left + w * 0.20f, bottom);
+                currentPath.lineTo(left + w * 0.48f, body.bottom - 1f);
+                currentPath.close();
+            } else if ("callout".equals(currentShape)) {
+                // 标注：直角框 + 右下引线尖角，与对话框（圆角、左侧尖角）形态可区分。
+                float left = Math.min(shapeStartX, x);
+                float right = Math.max(shapeStartX, x);
+                float top = Math.min(shapeStartY, y);
+                float bottom = Math.max(shapeStartY, y);
+                float w = right - left;
+                float h = bottom - top;
+                android.graphics.RectF body = new android.graphics.RectF(left, top, right, top + h * 0.72f);
+                currentPath.addRect(body, Path.Direction.CW);
+                currentPath.moveTo(right - w * 0.38f, body.bottom - 1f);
+                currentPath.lineTo(right, bottom);
+                currentPath.lineTo(right - w * 0.12f, body.bottom - 1f);
+                currentPath.close();
             } else {
                 // 未知形状：明确告警后再回落成直线。
                 // 此前是**静默**画直线 —— 用户选「云朵」画出来是条线，且没有任何提示，
@@ -1381,7 +1575,7 @@ public class NativePagedNoteView extends ScrollView {
             invalidate();
         }
 
-        private void continueStroke(float x, float y, float pressure) {
+        private void continueStroke(float x, float y, float pressure, long eventTime, float tilt) {
             if ("eraser".equals(currentTool)) {
                 eraseAt(x, y);
             } else if ("lasso".equals(currentTool) || "select".equals(currentTool)) {
@@ -1392,19 +1586,22 @@ public class NativePagedNoteView extends ScrollView {
                 continueLaser(x, y);
             } else {
                 // 默认绘图
-                if (currentPath != null) {
-                    currentPath.lineTo(x, y);
-                    currentStrokePoints.add(new StrokePoint(x, y, pressure));
-                    // 速度感：用相邻点间距近似笔速，越快笔迹越细
-                    if (currentStrokePoints.size() >= 2) {
-                        StrokePoint prev = currentStrokePoints.get(currentStrokePoints.size() - 2);
-                        float dx = x - prev.x;
-                        float dy = y - prev.y;
-                        float step = (float) Math.sqrt(dx * dx + dy * dy);
-                        float velocityFactor = Math.min(1f, step / 24f);
-                        currentPaint.setStrokeWidth(effectiveWidth(pressure, velocityFactor));
+                if (currentPath != null && !currentStrokePoints.isEmpty()) {
+                    StrokePoint last = currentStrokePoints.get(currentStrokePoints.size() - 1);
+                    // 距离过近的采样点丢弃：否则速度会被算成 0，宽度按「静止」放大，笔迹发胖起疙瘩
+                    if (!InkCore.shouldDropSample(last.x, last.y, x, y)) {
+                        long deltaMs = Math.max(1L, eventTime - lastSampleTimeMs);
+                        float measured = InkCore.velocityOf(x - last.x, y - last.y, deltaMs);
+                        filteredVelocity = InkCore.smoothVelocity(filteredVelocity, measured);
+                        lastSampleTimeMs = eventTime;
+
+                        currentStrokePoints.add(new StrokePoint(x, y, pressure));
+                        currentWidths.add(computeWidth(pressure, filteredVelocity, tilt));
+                        currentPaint.setStrokeWidth(currentWidths.get(currentWidths.size() - 1));
+                        // 折线改 Catmull-Rom 曲线：张力由 smoothing 控制，急转角另由 InkCore 保锐
+                        rebuildCurrentGeometry();
+                        invalidate();
                     }
-                    invalidate();
                 }
             }
         }
@@ -1430,6 +1627,7 @@ public class NativePagedNoteView extends ScrollView {
         private void endDefaultDrawing() {
             if (currentPath != null && currentPaint != null && currentStrokePoints.size() > 1) {
                 StrokeData newStroke = new StrokeData(currentPath, currentPaint, new ArrayList<>(currentStrokePoints));
+                bakeStrokeWidths(newStroke);
                 pageData.strokes.add(newStroke);
                 pushHistoryAction(pageData, new HistoryAction(
                     HistoryAction.Type.ADD_STROKE, newStroke, pageData.strokes.size() - 1));
@@ -1445,8 +1643,43 @@ public class NativePagedNoteView extends ScrollView {
                 currentPath = null;
                 currentPaint = null;
                 currentStrokePoints.clear();
+                currentWidths.clear();
+                currentSegments.clear();
+                currentSegmentValues = new float[0];
+                currentSegmentCount = 0;
+                strokeParams = null;
                 invalidate();
             }
+        }
+
+        /**
+         * 抬笔时按弧长烘焙起收笔收窄，并把逐点宽度固化进笔迹记录。
+         *
+         * 收锋只能在抬手时做：实时阶段还不知道总弧长，边画边收会在笔画中段
+         * 出现一段莫名变细的位置。固化后的 widths 是屏幕点单位的最终宽度，
+         * 渲染直接取用，不再依赖当时的配置（契约 5.1 / 6.5）。
+         */
+        private void bakeStrokeWidths(StrokeData stroke) {
+            int count = Math.min(stroke.points.size(), currentWidths.size());
+            if (count < 2) {
+                return;
+            }
+            float[] widths = new float[count];
+            List<Float> pressures = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                widths[i] = currentWidths.get(i);
+                pressures.add(stroke.points.get(i).pressure);
+            }
+            InkCore.InkParams params = strokeParams != null ? strokeParams : buildInkParams();
+            InkCore.taperWidths(widths, NativePagedNoteView.arcLengthsOf(stroke.points), baseWidthForTool(), params);
+
+            List<Float> widthList = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) {
+                widthList.add(widths[i]);
+            }
+            stroke.widths = widthList;
+            stroke.pressures = pressures;
+            NativePagedNoteView.buildWidthSegments(stroke, smoothing);
         }
     }
 
@@ -1545,6 +1778,20 @@ public class NativePagedNoteView extends ScrollView {
             if (config.has("showGrid")) {
                 this.showGrid = config.optBoolean("showGrid", this.showGrid);
             }
+
+            // ===== 契约 4.2 新增键 =====
+            // 逐键独立判断：opt() 在键缺失时返回 null，由 InkCore 回落默认值，
+            // 因此缺键与非法值都不会影响其余键（历史坑是整份字典替换把未传键清空）。
+            this.pressureEnabled = InkCore.boolOr(config.opt("pressureEnabled"), this.pressureEnabled);
+            this.tiltEnabled = InkCore.boolOr(config.opt("tiltEnabled"), this.tiltEnabled);
+            this.predictionEnabled = InkCore.boolOr(config.opt("predictionEnabled"), this.predictionEnabled);
+            this.shapeSnapEnabled = InkCore.boolOr(config.opt("shapeSnapEnabled"), this.shapeSnapEnabled);
+            this.magnifierEnabled = InkCore.boolOr(config.opt("magnifierEnabled"), this.magnifierEnabled);
+            this.eraserMode = "pixel".equals(config.optString("eraserMode", this.eraserMode)) ? "pixel" : "stroke";
+            this.shapeSnapDelayMs = Math.round(InkCore.clamp(
+                InkCore.numberOr(config.opt("shapeSnapDelayMs"), (float) this.shapeSnapDelayMs), 0.0f, 5000.0f));
+            this.magnifierZoom = InkCore.clamp(
+                InkCore.numberOr(config.opt("magnifierZoom"), this.magnifierZoom), 1.2f, 4.0f);
             // 配置变更后立即重绘：透明度/混合模式会影响已有笔迹的观感
             for (PageView pageView : pageViews) {
                 pageView.invalidate();
@@ -1625,7 +1872,20 @@ public class NativePagedNoteView extends ScrollView {
             if (src == null) continue;
             Path moved = new Path(src.path);
             moved.offset(dx, dy);
-            copies.add(new StrokeData(moved, src.paint, new ArrayList<StrokePoint>()));
+            // 逐点坐标是变宽几何的源头：副本不带平移后的点，复制出来会退化成定宽折线
+            List<StrokePoint> movedPoints = new ArrayList<>(src.points.size());
+            for (StrokePoint point : src.points) {
+                movedPoints.add(new StrokePoint(point.x + dx, point.y + dy, point.pressure));
+            }
+            StrokeData copy = new StrokeData(moved, src.paint, movedPoints);
+            if (src.widths != null) {
+                copy.widths = new ArrayList<>(src.widths);
+            }
+            if (src.pressures != null) {
+                copy.pressures = new ArrayList<>(src.pressures);
+            }
+            buildWidthSegments(copy, smoothing);
+            copies.add(copy);
         }
         if (copies.isEmpty()) return;
 
@@ -1672,6 +1932,16 @@ public class NativePagedNoteView extends ScrollView {
             Path movedPath = new Path(s.path);
             movedPath.offset(dx, dy);
             s.path = movedPath;
+            // 点集是变宽几何的源头：不同步平移会出现「path 走了、绘制的段没走」
+            if (s.points != null) {
+                for (StrokePoint point : s.points) {
+                    point.x += dx;
+                    point.y += dy;
+                }
+            }
+            if (s.widthSegments != null) {
+                buildWidthSegments(s, smoothing);
+            }
             // 文本笔迹的位置是独立字段，必须一并平移，否则文字会留在原地
             if (s instanceof TextStrokeData) {
                 TextStrokeData t = (TextStrokeData) s;
@@ -2273,6 +2543,14 @@ public class NativePagedNoteView extends ScrollView {
     }
 
     public void addImage(String imageUri) {
+        addImage(imageUri, null);
+    }
+
+    /**
+     * 带元数据的版本。JS 下发的是 addImage(uri, metaJson)，meta = {width, height, ...}；
+     * 此前管理器只转 uri，宽高比只能靠解码出的位图去猜。见 NativePagedNoteViewManager case 18。
+     */
+    public void addImage(String imageUri, String metaJson) {
         Log.d(TAG, "添加图片: " + imageUri);
         try {
             if (currentPage < 0 || currentPage >= pageViews.size()) return;
@@ -2293,9 +2571,30 @@ public class NativePagedNoteView extends ScrollView {
             // 以页面宽度60%添加至中心
             float pageW = pageView.getWidth() / scaleFactor;
             float pageH = pageView.getHeight() / scaleFactor;
+            // 元数据优先：有 width/height 就按它算比例，否则退回位图自身尺寸。
+            float metaW = 0f, metaH = 0f;
+            if (metaJson != null && !metaJson.isEmpty()) {
+                try {
+                    org.json.JSONObject meta = new org.json.JSONObject(metaJson);
+                    metaW = (float) meta.optDouble("width", 0d);
+                    metaH = (float) meta.optDouble("height", 0d);
+                } catch (Exception e) {
+                    Log.w(TAG, "addImage: meta 解析失败，退回位图尺寸: " + e.getMessage());
+                }
+            }
+            if (!(metaW > 0f) || !(metaH > 0f)) {
+                metaW = bitmap.getWidth();
+                metaH = bitmap.getHeight();
+            }
             float targetW = pageW * 0.6f;
-            float ratio = (float) bitmap.getHeight() / Math.max(1, bitmap.getWidth());
+            float ratio = metaH / Math.max(1f, metaW);
             float targetH = targetW * ratio;
+            // 超高图片按页高 90% 收口，避免一张竖图把整页顶穿。
+            float maxH = pageH * 0.9f;
+            if (targetH > maxH) {
+                targetH = maxH;
+                targetW = targetH / Math.max(0.0001f, ratio);
+            }
             float x = (pageW - targetW) / 2f;
             float y = (pageH - targetH) / 2f;
             StrokeData imageStroke = Stroke.image(bitmap, x, y, targetW, targetH);
@@ -2412,7 +2711,35 @@ public class NativePagedNoteView extends ScrollView {
                     }
 
                     // 添加笔迹到页面
-                    pageData.strokes.add(new StrokeData(path, paint, points));
+                    // 契约 5.2：widths 可选，且必须与 points 等长；长度对不上就整体忽略，
+                    // 回落定宽渲染——绝不能拿半截数组去逐点描边。
+                    List<Float> importedWidths = null;
+                    org.json.JSONArray widthsArray = strokeObj.optJSONArray("widths");
+                    if (widthsArray != null && widthsArray.length() == points.size()) {
+                        importedWidths = new ArrayList<>();
+                        for (int k = 0; k < widthsArray.length(); k++) {
+                            importedWidths.add((float) widthsArray.optDouble(k, points.get(k).pressure));
+                        }
+                    }
+                    // pressures 若单独下发则以它为准（points[].pressure 是旧契约里的位置）
+                    List<Float> importedPressures = null;
+                    org.json.JSONArray pressuresArray = strokeObj.optJSONArray("pressures");
+                    if (pressuresArray != null && pressuresArray.length() == points.size()) {
+                        importedPressures = new ArrayList<>();
+                        for (int k = 0; k < pressuresArray.length(); k++) {
+                            float value = (float) pressuresArray.optDouble(k, points.get(k).pressure);
+                            points.get(k).pressure = value;
+                            importedPressures.add(value);
+                        }
+                    }
+
+                    StrokeData imported = new StrokeData(path, paint, points);
+                    imported.widths = importedWidths;
+                    imported.pressures = importedPressures;
+                    if (importedWidths != null) {
+                        buildWidthSegments(imported, smoothing);
+                    }
+                    pageData.strokes.add(imported);
                 }
 
                 // 添加页面视图
@@ -2531,6 +2858,23 @@ public class NativePagedNoteView extends ScrollView {
                     }
                     strokeObj.put("points", pointsArray);
                     strokeObj.put("pointCount", stroke.points.size());
+
+                    // 契约 5.2 / 5.3：widths 与 pressures 必须与 points 等长才写；
+                    // 缺失即「旧数据」，对端按 strokeWidth 定宽渲染，所以绝不能写空数组。
+                    if (stroke.widths != null && stroke.widths.size() == stroke.points.size() && !stroke.widths.isEmpty()) {
+                        org.json.JSONArray widthsArray = new org.json.JSONArray();
+                        for (Float width : stroke.widths) {
+                            widthsArray.put(width.doubleValue());
+                        }
+                        strokeObj.put("widths", widthsArray);
+                    }
+                    if (stroke.pressures != null && stroke.pressures.size() == stroke.points.size() && !stroke.pressures.isEmpty()) {
+                        org.json.JSONArray pressuresArray = new org.json.JSONArray();
+                        for (Float pressure : stroke.pressures) {
+                            pressuresArray.put(pressure.doubleValue());
+                        }
+                        strokeObj.put("pressures", pressuresArray);
+                    }
 
                     strokesArray.put(strokeObj);
                 }
@@ -2799,11 +3143,71 @@ public class NativePagedNoteView extends ScrollView {
         }
     }
 
+    /** 逐点累计弧长：末项即整条笔迹总长，供收锋按比例定位。 */
+    static float[] arcLengthsOf(List<StrokePoint> points) {
+        int count = points == null ? 0 : points.size();
+        float[] arc = new float[count];
+        for (int i = 1; i < count; i++) {
+            StrokePoint prev = points.get(i - 1);
+            StrokePoint cur = points.get(i);
+            arc[i] = arc[i - 1] + InkCore.distance(prev.x, prev.y, cur.x, cur.y);
+        }
+        return arc;
+    }
+
+    /**
+     * 由 points + widths 生成逐段 Path（变宽带渲染用）。
+     *
+     * 只在笔迹生成/平移时构建一次，onDraw 不再重算，避免渲染路径上的重复计算。
+     * 没有 widths 的旧记录直接返回，widthSegments 保持 null，渲染回落到定宽折线。
+     */
+    static void buildWidthSegments(StrokeData stroke, float smoothing) {
+        if (stroke == null) {
+            return;
+        }
+        stroke.widthSegments = null;
+        stroke.widthSegmentValues = null;
+        if (stroke.points == null || stroke.widths == null) {
+            return;
+        }
+        int count = Math.min(stroke.points.size(), stroke.widths.size());
+        if (count < 2) {
+            return;
+        }
+        float[] xs = new float[count];
+        float[] ys = new float[count];
+        for (int i = 0; i < count; i++) {
+            StrokePoint point = stroke.points.get(i);
+            xs[i] = point.x;
+            ys[i] = point.y;
+        }
+        List<Path> segments = new ArrayList<>(count - 1);
+        float[] values = new float[count - 1];
+        float[] controls = new float[4];
+        for (int i = 0; i + 1 < count; i++) {
+            InkCore.catmullRomControls(xs, ys, i, smoothing, controls);
+            Path segment = new Path();
+            segment.moveTo(xs[i], ys[i]);
+            segment.cubicTo(controls[0], controls[1], controls[2], controls[3], xs[i + 1], ys[i + 1]);
+            segments.add(segment);
+            // 一段只能一个线宽，取两端均值，接缝两侧都不跳变
+            values[i] = (stroke.widths.get(i) + stroke.widths.get(i + 1)) * 0.5f;
+        }
+        stroke.widthSegments = segments;
+        stroke.widthSegmentValues = values;
+    }
+
     static class StrokeData {
         String id;
         Path path;
         Paint paint;
         List<StrokePoint> points;
+        // 契约 5.1：可选，与 points 等长；null = 旧数据，按 paint 的定宽渲染
+        List<Float> pressures;
+        List<Float> widths;
+        // 逐段几何缓存（buildWidthSegments 填充），null = 定宽笔迹
+        List<Path> widthSegments;
+        float[] widthSegmentValues;
 
         StrokeData(Path path, Paint paint, List<StrokePoint> points) {
             this.id = UUID.randomUUID().toString();

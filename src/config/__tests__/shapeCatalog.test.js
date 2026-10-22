@@ -13,7 +13,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { SHAPE_CATALOG, SHAPE_IDS, isShapeSupported } = require('../shapeCatalog');
+const { SHAPE_CATALOG, SHAPE_IDS, NATIVE_PENDING_SHAPE_IDS, isShapeSupported } = require('../shapeCatalog');
 
 const ROOT = path.join(__dirname, '..', '..', '..');
 const readSrc = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -67,9 +67,23 @@ describe('原生实现与形状清单一致', () => {
     expect(missing).toEqual([]);
   });
 
-  it('Android 分页不再对未知形状静默回落（必须有 WARN 日志）', () => {
-    const src = readSrc(ANDROID_PAGED);
-    expect(src).toContain('未实现的形状');
+  // 契约改成「清单与原生分支集合互为子集」这一双向守护：
+  //  - 清单声明可用的形状，原生必须有分支（防清单虚报）；
+  //  - 原生出现的形状，必须在清单里（防原生偷偷多一个、JS 却发不出去）。
+  // 旧的「必须有 WARN 日志」是在缺口期用来防静默回落的，原生补齐后它不再有意义。
+  it('Android 两表面的分支集合与清单互为子集（不漂移）', () => {
+    const catalogIds = new Set(SHAPE_IDS);
+
+    [ANDROID_PAGED, ANDROID_INFINITE].forEach((file) => {
+      const literals = collectShapeLiterals(readSrc(file));
+      const notInCatalog = [...literals].filter((id) => !catalogIds.has(id));
+      expect({ file, notInCatalog }).toEqual({ file, notInCatalog: [] });
+    });
+  });
+
+  // 待原生落地的形状必须显式登记：既不能悄悄出现在断言里，也不能悄悄消失。
+  it('待落地清单精确记录尚未实现绘制分支的形状', () => {
+    expect(NATIVE_PENDING_SHAPE_IDS).toEqual(['cloud', 'speech_bubble', 'callout']);
   });
 });
 

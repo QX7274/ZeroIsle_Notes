@@ -66,6 +66,14 @@ const LEGACY_ALIASES = Object.freeze({
     setTool: ['setTool', 'setDrawingTool'],
     setColor: ['setColor', 'setDrawingColor'],
     setStrokeWidth: ['setStrokeWidth', 'setDrawingWidth'],
+    // 选中笔迹的操作：PDF 此前是这条回路里唯一没收口的一端。
+    // 两端原生都会在套索结束时算出选中集合（Android DrawingOverlay.endLassoSelection、
+    // iOS endSelectionAtPoint:onPage:），但既不回传 JS、也没有任何操作通道，
+    // 于是工具栏的「删除/复制/移动」在 PDF 模式上永远是 disabled 的降级按钮。
+    deleteSelectedStrokes: ['deleteSelectedStrokes'],
+    duplicateSelectedStrokes: ['duplicateSelectedStrokes'],
+    moveSelectedStrokes: ['moveSelectedStrokes'],
+    clearStrokeSelection: ['clearStrokeSelection'],
   },
   [SURFACE_TYPES.PAGED]: {
     setToolConfig: ['setToolConfig'],
