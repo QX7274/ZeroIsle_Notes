@@ -46,11 +46,12 @@ const STORAGE_KEYS = {
 /**
  * 取色器能力探测。
  *
- * 为什么必须探测而不是按平台写死：ScreenUtils 只有 iOS 原生实现（ios/ScreenUtils.m），
- * Android 的 android/ 下根本没有这个模块。此前按钮无条件渲染，
- * 用户点下去必然走到 catch 并弹出「无法启动取色器」——一个必然失败的按钮。
- * 这里以「原生模块是否真的导出了 pickColor」为唯一判据，
- * 将来 Android 补上模块后无需改前端代码即自动可用。
+ * 为什么必须探测而不是按平台写死：两端现在都有原生实现
+ * （iOS ios/ScreenUtils.m、Android ScreenUtilsModule.java，模块名与方法名一致），
+ * 但模块是否真的注册成功取决于打包与运行环境。此前按钮无条件渲染，
+ * 一旦模块缺失就必然走到 catch 并弹「无法启动取色器」——一个必然失败的按钮。
+ * 这里以「原生模块是否真的导出了 pickColor」为唯一判据：缺失时按钮明确置为不可用，
+ * 补齐后无需改前端代码即自动可用。
  */
 const detectEyedropperCapability = () => {
   const viaBridge = typeof screenUtilsBridge.isPickColorAvailable === 'function'

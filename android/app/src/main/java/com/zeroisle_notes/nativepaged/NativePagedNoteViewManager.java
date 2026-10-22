@@ -195,7 +195,12 @@ public class NativePagedNoteViewManager extends SimpleViewManager<NativePagedNot
                 break;
             case 18: // addImage
                 if (args != null && args.size() > 0) {
-                    root.addImage(args.getString(0));
+                    // 第二个参数是图片元数据 JSON（width/height/fileName/fileSize）。
+                    // 此前只转 uri，元数据在管理器这一层就被丢掉，落图比例只能靠位图去猜。
+                    String imageMetaJson = (args.size() > 1
+                            && args.getType(1) == com.facebook.react.bridge.ReadableType.String)
+                            ? args.getString(1) : null;
+                    root.addImage(args.getString(0), imageMetaJson);
                 }
                 break;
             case 19: // setInteractionMode

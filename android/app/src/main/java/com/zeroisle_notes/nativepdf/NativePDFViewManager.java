@@ -8,6 +8,7 @@ import androidx.annotation.Nullable;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReadableArray;
 import com.facebook.react.bridge.ReadableMap;
+import com.facebook.react.bridge.ReadableType;
 import com.facebook.react.common.MapBuilder;
 import com.facebook.react.uimanager.SimpleViewManager;
 import com.facebook.react.uimanager.ThemedReactContext;
@@ -129,6 +130,18 @@ public class NativePDFViewManager extends SimpleViewManager<NativePDFView> {
             .put("lassoSelect", 14)      // 从11改为14
             .put("lassoComplete", 15)    // 从12改为15
             .put("addImage", 16)         // 新增图片上传
+            // 选中笔迹操作（与分页/无限画布同款协议，PDF 是最后收口的一端）
+            .put("deleteSelectedStrokes", 17)
+            .put("duplicateSelectedStrokes", 18)
+            .put("moveSelectedStrokes", 19)
+            .put("clearStrokeSelection", 20)
+            // 下面三条是 JS 协议里有、PDF 原生此前一条都没有的命令。
+            // 不做降级：resetViewport 有真实语义（回第 1 页 + 恢复 1.0 缩放）；
+            // setInteractionMode / addPage 在 PDF 上无对应能力，只记 WARN，
+            // 不假装成功（否则就是又一个点下去毫无反应的静默失效）。
+            .put("resetViewport", 21)
+            .put("setInteractionMode", 22)
+            .put("addPage", 23)
             .build();
     }
 
@@ -181,7 +194,11 @@ public class NativePDFViewManager extends SimpleViewManager<NativePDFView> {
                 break;
             case 6: // addTextAnnotation
                 if (args != null && args.size() > 0) {
-                    root.addTextAnnotation(args.getString(0));
+                    // 第二个参数是可选的样式 JSON（fontSize/color/bold/italic/underline/alignment）。
+                    // 此前只转第一段文本，样式在桥这一层就被丢掉了。旧调用只传文本时保持兼容。
+                    String textStyleJson = (args.size() > 1 && args.getType(1) == ReadableType.String)
+                        ? args.getString(1) : null;
+                    root.addTextAnnotation(args.getString(0), textStyleJson);
                 }
                 break;
             case 7: // exportPDF
@@ -232,9 +249,48 @@ public class NativePDFViewManager extends SimpleViewManager<NativePDFView> {
                 break;
             case 16: // addImage
                 if (args != null && args.size() > 0) {
-                    root.addImage(args.getString(0));
+                    // 第二个参数是图片元数据 JSON（width/height/fileName/fileSize）。
+                    // 此前只转 uri，元数据在桥这一层被静默丢掉，原生只能按解码出的位图猜尺寸。
+                    String imageMetaJson = (args.size() > 1 && args.getType(1) == ReadableType.String)
+                        ? args.getString(1) : null;
+                    root.addImage(args.getString(0), imageMetaJson);
                 }
                 break;
+            case 17: // deleteSelectedStrokes
+                if (args != null && args.size() > 0) {
+                    root.deleteSelectedStrokes(args.getString(0));
+                }
+                break;
+            case 18: // duplicateSelectedStrokes
+                // dx/dy 可选：JS 只传 ids 时用默认偏移（16,16），否则副本会与原件完全重合
+                if (args != null && args.size() > 0) {
+                    float dx = args.size() > 1 ? (float) args.getDouble(1) : 16f;
+                    float dy = args.size() > 2 ? (float) args.getDouble(2) : 16f;
+                    root.duplicateSelectedStrokes(args.getString(0), dx, dy);
+                }
+                break;
+            case 19: // moveSelectedStrokes
+                if (args != null && args.size() > 0) {
+                    float dx = args.size() > 1 ? (float) args.getDouble(1) : 0f;
+                    float dy = args.size() > 2 ? (float) args.getDouble(2) : 0f;
+                    root.moveSelectedStrokes(args.getString(0), dx, dy);
+                }
+                break;
+            case 20: // clearStrokeSelection
+                root.clearStrokeSelection();
+                break;
+            case 21: // resetViewport（PDF 无无限视口，语义为回到第 1 页并恢复 1.0 缩放）
+                root.resetViewport();
+                break;
+            case 22: // setInteractionMode（PDF 不支持交互模式切换）
+                android.util.Log.w("NativePDFViewManager",
+                    "PDF 不支持交互模式切换: " + (args != null && args.size() > 0 ? args.getString(0) : ""));
+                break;
+            case 23: // addPage（PDF 页数由文档决定）
+                android.util.Log.w("NativePDFViewManager", "PDF 页数由文档决定，不支持新增页面");
+                break;
+            default:
+                android.util.Log.w("NativePDFViewManager", "未处理的命令号: " + commandId);
         }
     }
 
@@ -253,6 +309,7 @@ public class NativePDFViewManager extends SimpleViewManager<NativePDFView> {
             .put("onHandwritingRecognized", MapBuilder.of("registrationName", "onHandwritingRecognized"))
             .put("onExportComplete", MapBuilder.of("registrationName", "onExportComplete"))
             .put("onMetrics", MapBuilder.of("registrationName", "onMetrics"))
+            .put("onStrokesSelected", MapBuilder.of("registrationName", "onStrokesSelected"))
             .build();
     }
 

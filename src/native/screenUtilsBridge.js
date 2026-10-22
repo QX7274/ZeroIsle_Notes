@@ -11,12 +11,12 @@ const { ScreenUtils } = NativeModules;
 /**
  * ScreenUtils 是否真的具备取色能力。
  *
- * 为什么需要显式探测：ScreenUtils 只有 iOS 原生实现（ios/ScreenUtils.m），
- * Android 侧 android/ 下不存在该模块。此前 pickColor 直接解引用
- * NativeModules.ScreenUtils，在 Android 上表现为 TypeError 被 catch 吞掉，
- * 调用方只能看到「取色失败」的弹窗 —— 属于「按钮在、点了必然失败」。
- * 判据只认「模块存在且导出了 pickColor 函数」，因此 Android 将来补上原生模块后
- * 前端无需改动即自动可用（而不是按 Platform.OS 写死）。
+ * 为什么需要显式探测而不是按平台写死：两端现在都有实现
+ * （iOS 的 ios/ScreenUtils.m、Android 的 android/.../ScreenUtilsModule.java，
+ * 模块名与 pickColor 方法名两端一致），但原生模块的可用性仍可能因
+ * 模块未注册成功 / 老版本包 / 未来新增平台而变化。判据只认
+ * 「模块存在且导出了 pickColor 函数」，因此某一端暂时缺失时不会崩，
+ * 补上之后前端也无需改动即自动可用（而不是按 Platform.OS 写死）。
  */
 const isPickColorAvailable = () => !!(ScreenUtils && typeof ScreenUtils.pickColor === 'function');
 

@@ -5,6 +5,7 @@ import androidx.annotation.Nullable;
 
 import com.facebook.react.bridge.ReadableArray;
 import com.facebook.react.bridge.ReadableMap;
+import com.facebook.react.bridge.ReadableType;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.ReactMethod;
 import com.facebook.react.common.MapBuilder;
@@ -141,7 +142,11 @@ public class NativeInfiniteCanvasViewManager extends SimpleViewManager<NativeInf
                 break;
             case 2: // addTextElement
                 if (args != null && args.size() > 0) {
-                    root.addTextElement(args.getString(0));
+                    // 第二个参数是可选的样式 JSON（fontSize/color/bold/italic/underline/alignment）。
+                    // 此前只转第一段文本，样式在桥这一层就被丢掉，面板调好的字号与颜色完全不生效。
+                    String textStyleJson = (args.size() > 1 && args.getType(1) == ReadableType.String)
+                        ? args.getString(1) : null;
+                    root.addTextElement(args.getString(0), textStyleJson);
                 }
                 break;
             case 3: // exportCanvas
@@ -189,7 +194,11 @@ public class NativeInfiniteCanvasViewManager extends SimpleViewManager<NativeInf
                 break;
             case 15: // addImage
                 if (args != null && args.size() > 0) {
-                    root.addImage(args.getString(0));
+                    // 第二个参数是图片元数据 JSON（width/height/fileName/fileSize）。
+                    // 此前只转 uri，元数据被静默丢掉，原生只能按解码出的位图猜宽高比。
+                    String imageMetaJson = (args.size() > 1 && args.getType(1) == ReadableType.String)
+                        ? args.getString(1) : null;
+                    root.addImage(args.getString(0), imageMetaJson);
                 }
                 break;
             case 16: // setInteractionMode

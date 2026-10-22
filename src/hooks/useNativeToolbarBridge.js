@@ -22,8 +22,10 @@ import { recognizeHandwriting } from '../native/recognitionBridge';
 import {
   DEFAULT_HIGHLIGHTER_OPACITY,
   HAND_FEEL_FIELDS,
+  INK_EXTRA_DEFAULTS,
   buildHandFeelPatch,
   normalizeHandFeelState,
+  normalizeInkExtra,
 } from '../components/toolbar/handFeel';
 
 const PROFILE_DEFAULTS = Object.freeze({
@@ -94,7 +96,19 @@ const DEFAULT_TOOL_CONFIG = Object.freeze({
   recognitionDebounceMs: DEFAULT_RECOGNITION_DEBOUNCE_MS,
   palmRejectionEnabled: true,
   fingerMode: 'gesture_only',
+  // 契约 4.2 的 8 个新增键：默认值只在 handFeel.INK_EXTRA_DEFAULTS 写一份，
+  // 这里展开引用而不是手抄第二份，否则两处默认值迟早会漂开。
+  ...INK_EXTRA_DEFAULTS,
 });
+
+/**
+ * 选中笔迹「微移」的固定步长（pt）。
+ *
+ * 三个屏幕（分页 / PDF / 无限画布）都用它，避免各自写一个数字导致同一操作
+ * 在不同画布上位移量不一致。移动的主交互仍是原生拖拽，这个步长只服务于
+ * 无障碍操作与精确对齐。
+ */
+export const SELECTED_STROKE_MOVE_STEP = 12;
 
 const toFiniteNumber = (value, fallback) => {
   const numeric = Number(value);
@@ -163,6 +177,19 @@ export const buildHandwritingToolConfig = (partialConfig = {}, previousConfig = 
     taperIn: clamp(mergedInput.taperIn ?? previousConfig.taperIn ?? profileDefaults.taperIn, 0, 1, profileDefaults.taperIn),
     taperOut: clamp(mergedInput.taperOut ?? previousConfig.taperOut ?? profileDefaults.taperOut, 0, 1, profileDefaults.taperOut),
     smoothing: clamp(mergedInput.smoothing ?? previousConfig.smoothing ?? profileDefaults.smoothing, 0, 1, profileDefaults.smoothing),
+    // 契约 4.2 的开关/枚举键：先按「本次传入 -> 上次配置 -> 契约默认值」取值，再统一归一化
+    // （宽松 bool、枚举白名单、倍率与停顿阈值边界）。这些键与笔型无关——契约只给了一份
+    // 全局默认值，所以不放进 PROFILE_DEFAULTS，避免凭空发明按笔型分叉的默认值。
+    ...normalizeInkExtra({
+      pressureEnabled: mergedInput.pressureEnabled ?? previousConfig.pressureEnabled,
+      tiltEnabled: mergedInput.tiltEnabled ?? previousConfig.tiltEnabled,
+      predictionEnabled: mergedInput.predictionEnabled ?? previousConfig.predictionEnabled,
+      eraserMode: mergedInput.eraserMode ?? previousConfig.eraserMode,
+      shapeSnapEnabled: mergedInput.shapeSnapEnabled ?? previousConfig.shapeSnapEnabled,
+      shapeSnapDelayMs: mergedInput.shapeSnapDelayMs ?? previousConfig.shapeSnapDelayMs,
+      magnifierEnabled: mergedInput.magnifierEnabled ?? previousConfig.magnifierEnabled,
+      magnifierZoom: mergedInput.magnifierZoom ?? previousConfig.magnifierZoom,
+    }),
     recognitionEnabled: mergedInput.recognitionEnabled ?? previousConfig.recognitionEnabled ?? DEFAULT_TOOL_CONFIG.recognitionEnabled,
     recognitionDebounceMs: Math.max(
       0,
@@ -546,7 +573,9 @@ export const useNativeToolbarBridge = (nativeViewRef, viewType, options = {}) =>
   }, [nativeViewRef, viewType]);
 
   const handleMoveSelectedStrokes = useCallback((strokeIds, offset) => {
-    const dx = Number.isFinite(Number(offset?.dx)) ? Number(offset.dx) : 0;
+    // 默认值是「向右一个步长」而不是 0：旧默认 0/0 会让「没传偏移」变成静默空操作，
+    // 调用方以为移动了、画面却纹丝不动。
+    const dx = Number.isFinite(Number(offset?.dx)) ? Number(offset.dx) : SELECTED_STROKE_MOVE_STEP;
     const dy = Number.isFinite(Number(offset?.dy)) ? Number(offset.dy) : 0;
     dispatchCommand(nativeViewRef, viewType, 'moveSelectedStrokes', [serializeStrokeIds(strokeIds), dx, dy]);
   }, [nativeViewRef, viewType]);

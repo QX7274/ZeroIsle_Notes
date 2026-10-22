@@ -49,7 +49,7 @@ import SaveButton from '../../components/common/SaveButton';
 import LoadingIndicator from '../../components/common/LoadingIndicator';
 
 // 导入原生工具栏桥接Hook
-import { useNativeToolbarBridge } from '../../hooks/useNativeToolbarBridge';
+import { useNativeToolbarBridge, SELECTED_STROKE_MOVE_STEP } from '../../hooks/useNativeToolbarBridge';
 import ZoomIndicator from '../../components/common/ZoomIndicator';
 import { useAutoSaveOnExit } from '../../hooks/useAutoSaveOnExit';
 
@@ -777,6 +777,11 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
     }
     if (actionId === 'duplicate') {
       toolbarPropsBase.onDuplicateSelectedStrokes?.(ids);
+      return;
+    }
+    if (actionId === 'move') {
+      // 主交互是拖拽；这里按固定步长微移，供无障碍与精确对齐使用。
+      toolbarPropsBase.onMoveSelectedStrokes?.(ids, { dx: SELECTED_STROKE_MOVE_STEP, dy: 0 });
       return;
     }
     if (actionId === 'done') {

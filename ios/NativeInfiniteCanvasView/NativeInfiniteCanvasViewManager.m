@@ -52,7 +52,7 @@ RCT_EXPORT_VIEW_PROPERTY(onExportComplete, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onReady, RCTDirectEventBlock)
 
 // 添加图片（命令ID: 15）
-RCT_EXPORT_METHOD(addImage:(nonnull NSNumber *)reactTag imageUri:(NSString *)imageUri)
+RCT_EXPORT_METHOD(addImage:(nonnull NSNumber *)reactTag arg0:(NSString *)imageUri arg1:(NSString *)metaJson)
 {
   [self.bridge.uiManager addUIBlock:^(__unused RCTUIManager *uiManager, NSDictionary<NSNumber *, UIView *> *viewRegistry) {
     NativeInfiniteCanvasView *view = (NativeInfiniteCanvasView *)viewRegistry[reactTag];
@@ -60,7 +60,7 @@ RCT_EXPORT_METHOD(addImage:(nonnull NSNumber *)reactTag imageUri:(NSString *)ima
       RCTLogError(@"Cannot find NativeInfiniteCanvasView with tag #%@", reactTag);
       return;
     }
-    [view addImage:imageUri];
+    [view addImage:imageUri metaJson:metaJson];
   }];
 }
 

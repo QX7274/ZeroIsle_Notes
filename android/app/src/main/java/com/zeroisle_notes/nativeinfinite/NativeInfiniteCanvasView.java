@@ -596,7 +596,8 @@ public class NativeInfiniteCanvasView extends View {
         currentPath = new Path();
         currentPaint = new Paint();
         currentPaint.setColor(currentStrokeColor);
-        currentPaint.setStyle(Paint.Style.STROKE);
+        // 填充开关真正生效：此前无论开关如何都固定 STROKE，用户拨「填充」看不到任何变化。
+        currentPaint.setStyle(shapeFillEnabled ? Paint.Style.FILL : Paint.Style.STROKE);
         currentPaint.setStrokeWidth(currentStrokeWidth);
         currentPaint.setAntiAlias(true);
         currentPaint.setStrokeCap(Paint.Cap.ROUND);
@@ -1023,6 +1024,49 @@ public class NativeInfiniteCanvasView extends View {
                                 right + w * 0.1f, top + h * 0.55f,
                                 left + w / 2f, bottom);
             currentPath.close();
+        } else if ("cloud".equals(currentShape)) {
+            // 云朵：五段三次贝塞尔围成的闭合轮廓（几何与 paged 的 cloud 分支一致）
+            float left = Math.min(shapeStartPoint.x, worldPoint.x);
+            float right = Math.max(shapeStartPoint.x, worldPoint.x);
+            float top = Math.min(shapeStartPoint.y, worldPoint.y);
+            float bottom = Math.max(shapeStartPoint.y, worldPoint.y);
+            float w = right - left;
+            float h = bottom - top;
+            currentPath.moveTo(left + w * 0.20f, bottom);
+            currentPath.cubicTo(left + w * 0.02f, bottom, left, top + h * 0.55f, left + w * 0.18f, top + h * 0.48f);
+            currentPath.cubicTo(left + w * 0.08f, top + h * 0.22f, left + w * 0.34f, top + h * 0.10f, left + w * 0.46f, top + h * 0.28f);
+            currentPath.cubicTo(left + w * 0.56f, top + h * 0.02f, left + w * 0.86f, top + h * 0.06f, left + w * 0.84f, top + h * 0.34f);
+            currentPath.cubicTo(right, top + h * 0.40f, right, top + h * 0.78f, left + w * 0.80f, bottom);
+            currentPath.close();
+        } else if ("speech_bubble".equals(currentShape)) {
+            // 对话气泡：圆角矩形身体（上 72%）+ 左下角小尾巴
+            float left = Math.min(shapeStartPoint.x, worldPoint.x);
+            float right = Math.max(shapeStartPoint.x, worldPoint.x);
+            float top = Math.min(shapeStartPoint.y, worldPoint.y);
+            float bottom = Math.max(shapeStartPoint.y, worldPoint.y);
+            float w = right - left;
+            float h = bottom - top;
+            android.graphics.RectF body = new android.graphics.RectF(left, top, right, top + h * 0.72f);
+            float radius = Math.min(w, body.height()) * 0.18f;
+            currentPath.addRoundRect(body, radius, radius, Path.Direction.CW);
+            currentPath.moveTo(left + w * 0.28f, body.bottom - 1f);
+            currentPath.lineTo(left + w * 0.20f, bottom);
+            currentPath.lineTo(left + w * 0.48f, body.bottom - 1f);
+            currentPath.close();
+        } else if ("callout".equals(currentShape)) {
+            // 标注框：直角矩形身体（上 72%）+ 右下角尖角
+            float left = Math.min(shapeStartPoint.x, worldPoint.x);
+            float right = Math.max(shapeStartPoint.x, worldPoint.x);
+            float top = Math.min(shapeStartPoint.y, worldPoint.y);
+            float bottom = Math.max(shapeStartPoint.y, worldPoint.y);
+            float w = right - left;
+            float h = bottom - top;
+            android.graphics.RectF body = new android.graphics.RectF(left, top, right, top + h * 0.72f);
+            currentPath.addRect(body, Path.Direction.CW);
+            currentPath.moveTo(right - w * 0.38f, body.bottom - 1f);
+            currentPath.lineTo(right, bottom);
+            currentPath.lineTo(right - w * 0.12f, body.bottom - 1f);
+            currentPath.close();
         } else {
             // 未知形状：明确告警后再回落成直线（此前是静默回落，用户选了画不出来还查不到原因）
             android.util.Log.w("NativeInfiniteCanvasView",
@@ -1216,6 +1260,8 @@ public class NativeInfiniteCanvasView extends View {
 
     // 形状绘制相关
     private String currentShape = "line";
+    /** 形状填充开关：由 setToolConfig 的 fill 下发，语义与 paged 的 shapeFillEnabled 一致。 */
+    private boolean shapeFillEnabled = false;
     private PointF shapeStartPoint;
     private int currentStrokeColor = Color.BLACK;
 
@@ -1526,6 +1572,15 @@ public class NativeInfiniteCanvasView extends View {
             }
             if (config.has("showGrid")) {
                 this.showGrid = config.optBoolean("showGrid", this.showGrid);
+            }
+            // 形状与填充此前完全没被解析：JS 一直在发 shape/fill，原生只当没看见。
+            // 于是 currentShape 永远停在默认 "line"，updateShapePath 里那 20 个分支全部不可达，
+            // 用户选任何形状都画成一条直线；填充开关同样是假的。
+            if (config.has("shape")) {
+                this.currentShape = config.optString("shape", this.currentShape);
+            }
+            if (config.has("fill")) {
+                this.shapeFillEnabled = config.optBoolean("fill", this.shapeFillEnabled);
             }
             invalidate();
         } catch (org.json.JSONException ex) {
@@ -1897,6 +1952,15 @@ public class NativeInfiniteCanvasView extends View {
     }
 
     public void addImage(String imageUri) {
+        addImage(imageUri, null);
+    }
+
+    /**
+     * 带元数据的版本。JS 下发的是 addImage(uri, metaJson)，
+     * meta = {width, height, fileName, fileSize}；此前管理器只转 uri，
+     * 元数据在这里被静默丢掉，落图比例只能靠解码出来的位图去猜。
+     */
+    public void addImage(String imageUri, String metaJson) {
         Log.d("NativeInfiniteCanvasView", "添加图片: " + imageUri);
         try {
             Bitmap bitmap = null;
@@ -1916,8 +1980,23 @@ public class NativeInfiniteCanvasView extends View {
             }
             // 在视口中心加入图片，尺寸为屏宽的40%（在世界坐标中考虑缩放）
             PointF worldCenter = screenToWorld(getWidth() / 2f, getHeight() / 2f);
+            // 元数据优先：有 width/height 就按它算比例，否则退回位图自身尺寸。
+            float metaW = 0f, metaH = 0f;
+            if (metaJson != null && !metaJson.isEmpty()) {
+                try {
+                    org.json.JSONObject meta = new org.json.JSONObject(metaJson);
+                    metaW = (float) meta.optDouble("width", 0d);
+                    metaH = (float) meta.optDouble("height", 0d);
+                } catch (Exception e) {
+                    Log.w("NativeInfiniteCanvasView", "addImage: meta 解析失败，退回位图尺寸: " + e.getMessage());
+                }
+            }
+            if (!(metaW > 0f) || !(metaH > 0f)) {
+                metaW = bitmap.getWidth();
+                metaH = bitmap.getHeight();
+            }
             float targetW = (getWidth() * 0.4f) / viewportScale;
-            float ratio = (float) bitmap.getHeight() / Math.max(1, bitmap.getWidth());
+            float ratio = metaH / Math.max(1f, metaW);
             float targetH = targetW * ratio;
             float left = worldCenter.x - targetW / 2f;
             float top = worldCenter.y - targetH / 2f;
@@ -1933,25 +2012,101 @@ public class NativeInfiniteCanvasView extends View {
     }
 
     public void addTextElement(String text) {
+        addTextElement(text, null);
+    }
+
+    /**
+     * 带样式的版本。JS 下发的是 addTextElement(text, styleJson)，
+     * style = {fontSize, color, bold, italic, underline, alignment}。
+     * 此前管理器只转第一段文本，字号/颜色/粗斜体/下划线/对齐全部不生效。
+     */
+    public void addTextElement(String text, String styleJson) {
         if (text == null || text.isEmpty()) {
             Log.w("NativeInfiniteCanvasView", "添加的文本为空");
             return;
+        }
+        org.json.JSONObject style = null;
+        if (styleJson != null && !styleJson.isEmpty()) {
+            try {
+                style = new org.json.JSONObject(styleJson);
+            } catch (Exception e) {
+                Log.w("NativeInfiniteCanvasView", "addTextElement: 样式解析失败，使用默认样式: " + e.getMessage());
+            }
         }
 
         try {
             // 在视口中心位置添加文本元素
             // 将屏幕中心点转换为世界坐标
             PointF worldCenter = screenToWorld(getWidth() / 2f, getHeight() / 2f);
-            float textSize = 40f / viewportScale; // 根据缩放调整文本大小
+            float baseSize = style != null ? (float) style.optDouble("fontSize", 40d) : 40f;
+            if (!(baseSize > 0f)) baseSize = 40f;
+            float textSize = baseSize / viewportScale; // 根据缩放调整文本大小
+
+            int textColor = currentColor;
+            if (style != null && style.has("color")) {
+                String colorHex = style.optString("color", null);
+                if (colorHex != null && !colorHex.isEmpty()) {
+                    try {
+                        textColor = android.graphics.Color.parseColor(colorHex);
+                    } catch (Exception e) {
+                        Log.w("NativeInfiniteCanvasView", "addTextElement: 颜色无法解析 " + colorHex);
+                    }
+                }
+            }
+            boolean bold = style != null && style.optBoolean("bold", false);
+            boolean italic = style != null && style.optBoolean("italic", false);
+            boolean underline = style != null && style.optBoolean("underline", false);
+            String alignment = style != null ? style.optString("alignment", "center") : "center";
 
             Paint textPaint = new Paint();
-            textPaint.setColor(currentColor);
+            textPaint.setColor(textColor);
             textPaint.setTextSize(textSize);
             textPaint.setAntiAlias(true);
             textPaint.setStyle(Paint.Style.FILL);
+            textPaint.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT,
+                bold && italic ? android.graphics.Typeface.BOLD_ITALIC
+                    : bold ? android.graphics.Typeface.BOLD
+                    : italic ? android.graphics.Typeface.ITALIC
+                    : android.graphics.Typeface.NORMAL));
+
+            // 多行 + 对齐：以「最宽那一行」作为文本块宽度，块整体居中于视口中心。
+            String[] lines = text.split("\n", -1);
+            float blockWidth = 0f;
+            for (String line : lines) {
+                blockWidth = Math.max(blockWidth, textPaint.measureText(line));
+            }
+            float lineHeight = textSize * 1.25f;
+            Paint.FontMetrics fm = textPaint.getFontMetrics();
+            float blockLeft = worldCenter.x - blockWidth / 2f;
+            float firstBaseline = worldCenter.y - ((lines.length - 1) * lineHeight) / 2f;
 
             Path textPath = new Path();
-            textPaint.getTextPath(text, 0, text.length(), worldCenter.x, worldCenter.y, textPath);
+            for (int i = 0; i < lines.length; i++) {
+                String line = lines[i];
+                if (line.isEmpty()) continue;
+                float lineWidth = textPaint.measureText(line);
+                float drawX;
+                if ("left".equalsIgnoreCase(alignment)) {
+                    drawX = blockLeft;
+                } else if ("right".equalsIgnoreCase(alignment)) {
+                    drawX = blockLeft + blockWidth - lineWidth;
+                } else {
+                    drawX = worldCenter.x - lineWidth / 2f;
+                }
+                float baseline = firstBaseline + i * lineHeight;
+                textPaint.getTextPath(line, 0, line.length(), drawX, baseline, textPath);
+                if (underline) {
+                    Path underlinePath = new Path();
+                    float underlineY = baseline + Math.max(1f, textSize * 0.12f);
+                    underlinePath.addRect(drawX, underlineY, drawX + lineWidth,
+                        underlineY + Math.max(1f, textSize * 0.06f), Path.Direction.CW);
+                    textPath.addPath(underlinePath);
+                }
+            }
+            if (textPath.isEmpty()) {
+                Log.w("NativeInfiniteCanvasView", "addTextElement: 生成的文本路径为空");
+                return;
+            }
 
             StrokeData textStroke = new StrokeData(textPath, textPaint);
             strokes.add(textStroke);

@@ -7,7 +7,7 @@
  * - 手绘风格形状
  */
 
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useCallback, useMemo } from 'react';
 import {
     View,
     StyleSheet,
@@ -22,104 +22,24 @@ import Svg, {
     Circle,
     Polygon,
     Line,
-    G,
-    Defs,
-    Marker,
 } from 'react-native-svg';
 import { Text } from '../common/Typography';
 import { useTheme } from '../../context/ThemeContext';
 import { SPACING, RADIUS } from '../../theme/tokens';
+import { SHAPE_CATALOG, SHAPE_IDS, SHAPE_CATEGORIES, getShapesByCategory } from '../../config/shapeCatalog';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-// 形状类型
-export const ShapeTypes = {
-    // 基础形状
-    RECTANGLE: {
-        id: 'rectangle',
-        name: '矩形',
-        category: 'basic',
-    },
-    ROUNDED_RECT: {
-        id: 'rounded_rect',
-        name: '圆角矩形',
-        category: 'basic',
-    },
-    CIRCLE: {
-        id: 'circle',
-        name: '圆形',
-        category: 'basic',
-    },
-    ELLIPSE: {
-        id: 'ellipse',
-        name: '椭圆',
-        category: 'basic',
-    },
-    TRIANGLE: {
-        id: 'triangle',
-        name: '三角形',
-        category: 'basic',
-    },
-    LINE: {
-        id: 'line',
-        name: '直线',
-        category: 'basic',
-    },
-
-    // 高级形状
-    ARROW: {
-        id: 'arrow',
-        name: '箭头',
-        category: 'advanced',
-    },
-    DOUBLE_ARROW: {
-        id: 'double_arrow',
-        name: '双向箭头',
-        category: 'advanced',
-    },
-    STAR: {
-        id: 'star',
-        name: '星形',
-        category: 'advanced',
-    },
-    PENTAGON: {
-        id: 'pentagon',
-        name: '五边形',
-        category: 'advanced',
-    },
-    HEXAGON: {
-        id: 'hexagon',
-        name: '六边形',
-        category: 'advanced',
-    },
-    DIAMOND: {
-        id: 'diamond',
-        name: '菱形',
-        category: 'advanced',
-    },
-
-    // 特殊形状
-    HEART: {
-        id: 'heart',
-        name: '心形',
-        category: 'special',
-    },
-    CLOUD: {
-        id: 'cloud',
-        name: '云朵',
-        category: 'special',
-    },
-    SPEECH_BUBBLE: {
-        id: 'speech_bubble',
-        name: '对话框',
-        category: 'special',
-    },
-    CALLOUT: {
-        id: 'callout',
-        name: '标注',
-        category: 'special',
-    },
-};
+// 形状类型：从 src/config/shapeCatalog.js 派生，不再本地硬编码第二份清单。
+// 键名沿用历史的大写形式（ShapeTypes.RECTANGLE），值仍是 { id, name, category }，
+// 调用方无需改动；清单增删形状时这里自动跟随。
+export const ShapeTypes = Object.freeze(
+    SHAPE_IDS.reduce((acc, id) => {
+        const entry = SHAPE_CATALOG[id];
+        acc[id.toUpperCase()] = Object.freeze({ id, name: entry.label, category: entry.category });
+        return acc;
+    }, {}),
+);
 
 // 形状预览图标
 const ShapeIcons = {
@@ -300,6 +220,50 @@ const ShapeIcons = {
             />
         </Svg>
     ),
+    parallelogram: ({ color, size, fill }) => (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+            <Polygon
+                points="7,4 22,4 17,20 2,20"
+                stroke={color}
+                strokeWidth="2"
+                fill={fill ? color : 'none'}
+                opacity={fill ? 0.3 : 1}
+            />
+        </Svg>
+    ),
+    polygon: ({ color, size, fill }) => (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+            <Polygon
+                points="12,2 21,7 21,17 12,22 3,17 3,7"
+                stroke={color}
+                strokeWidth="2"
+                fill={fill ? color : 'none'}
+                opacity={fill ? 0.3 : 1}
+            />
+        </Svg>
+    ),
+    arc: ({ color, size }) => (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+            <Path
+                d="M4 18 A9 9 0 0 1 20 18"
+                stroke={color}
+                strokeWidth="2"
+                strokeLinecap="round"
+                fill="none"
+            />
+        </Svg>
+    ),
+    curve: ({ color, size }) => (
+        <Svg width={size} height={size} viewBox="0 0 24 24">
+            <Path
+                d="M4 16 Q12 4 20 14"
+                stroke={color}
+                strokeWidth="2"
+                strokeLinecap="round"
+                fill="none"
+            />
+        </Svg>
+    ),
 };
 
 /**
@@ -318,17 +282,13 @@ const ShapeToolSelector = ({
 }) => {
     const { colors, dark } = useTheme();
 
+    // 分组直接取自唯一清单，标题也由清单提供，避免「清单加了形状、分组列表没跟上」。
     const shapesByCategory = useMemo(() => {
-        const categories = {
-            basic: { title: '基础形状', shapes: [] },
-            advanced: { title: '高级形状', shapes: [] },
-            special: { title: '特殊形状', shapes: [] },
-        };
+        const grouped = getShapesByCategory();
+        const categories = {};
 
-        Object.values(ShapeTypes).forEach(shape => {
-            if (categories[shape.category]) {
-                categories[shape.category].shapes.push(shape);
-            }
+        Object.entries(grouped).forEach(([key, shapes]) => {
+            categories[key] = { title: SHAPE_CATEGORIES[key], shapes };
         });
 
         return categories;

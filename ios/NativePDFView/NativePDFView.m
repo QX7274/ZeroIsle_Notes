@@ -14,6 +14,12 @@
 
 @property (nonatomic, strong) PDFView *pdfView;
 @property (nonatomic, strong) PDFDocument *pdfDocument;
+// 当前已加载的 PDF 绝对路径。用途：避免同一条路径被重复加载 ——
+// 注释是**内存里的未保存状态**，重新 init 一份 PDFDocument 会把用户刚画的笔迹
+// 全丢掉。JSX 里 source={{path, uri}} 是内联对象，父组件每渲染一次就会下发一次
+// 同名属性（工具栏改颜色/改工具/翻页都会触发重渲染），没有这道守卫就会出现
+// 「画几笔 → 点一下颜色 → 笔迹全没了」。
+@property (nonatomic, copy) NSString *loadedPDFPath;
 @property (nonatomic, strong) NSMutableArray<PDFAnnotation *> *inkAnnotations;
 @property (nonatomic, strong) UIBezierPath *currentStrokePath;
 @property (nonatomic, strong) CAShapeLayer *currentStrokeLayer;
@@ -40,8 +46,18 @@
 @property (nonatomic, strong) PDFPage *lassoPage;
 
 // 撤销/重做
+// 存的是 inkAnnotations 的整份快照（NSArray<PDFAnnotation *>），因此任何一次
+// 改动墨迹集合的操作（落笔/橡皮擦/文本/图片/批量删除/复制/平移/清除）只要推一张
+// 快照就能被一次撤销整批还原——这正是「点一次删除、点一次撤销」应有的语义。
 @property (nonatomic, strong) NSMutableArray *undoStack;
 @property (nonatomic, strong) NSMutableArray *redoStack;
+
+// 选中墨迹注释的操作（删除/复制/平移/清除选中）
+- (NSArray<PDFAnnotation *> *)annotationsMatchingIds:(NSArray<NSString *> *)strokeIds;
+- (NSArray *)decodeStrokeIdsJson:(NSString *)strokeIdsJson;
+- (NSString *)strokeIdentifierForAnnotation:(PDFAnnotation *)annotation;
+- (void)applyDelta:(CGPoint)delta toAnnotation:(PDFAnnotation *)annotation;
+- (void)emitStrokesSelected;
 
 // 形状工具
 @property (nonatomic, assign) CGPoint shapeStartPoint;
@@ -674,12 +690,21 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
 
 - (void)loadPDFFromURL:(NSURL *)url
 {
+  // 同一个文件重复下发直接忽略（理由见 loadedPDFPath 的注释）：
+  // 重新加载 = 丢掉全部未保存注释，是用户能直接看到的「笔迹凭空消失」。
+  NSString *incomingPath = url.path;
+  if (self.pdfDocument && incomingPath.length > 0
+      && [incomingPath isEqualToString:self.loadedPDFPath]) {
+    return;
+  }
+
   dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
     PDFDocument *document = [[PDFDocument alloc] initWithURL:url];
 
     dispatch_async(dispatch_get_main_queue(), ^{
       if (document) {
         self.pdfDocument = document;
+        self.loadedPDFPath = url.path;
         self.pdfView.document = document;
 
         // documentView 只有在设置 document 之后才存在，因此滚动监听的
@@ -1045,20 +1070,31 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
                                                     withProperties:nil];
   annotation.color = self.currentStrokeColor;
 
-  // 转换点坐标。/Inklist 在 iOS 上通过 PDFAnnotationKeyInklist 写入，
-  // annotation.inklist 这个属性只存在于 macOS 侧。
-  NSMutableArray *inkPoints = [NSMutableArray array];
-  for (NSValue *pointValue in self.currentStrokePoints) {
-    CGPoint point = [pointValue CGPointValue];
-    [inkPoints addObject:[NSValue valueWithCGPoint:point]];
-  }
-  if (inkPoints.count > 0) {
-    [annotation setValue:@[inkPoints] forAnnotationKey:PDFAnnotationKeyInklist];
-  }
-
   PDFBorder *border = [[PDFBorder alloc] init];
   border.lineWidth = self.activeStrokeWidth > 0 ? self.activeStrokeWidth : self.currentStrokeWidth;
   annotation.border = border;
+
+  // 笔迹路径必须用 PDFKit 官方的 addBezierPath: 写入（路径点位于注释空间）。
+  // 早期写法是把「点数组的数组」直接 setValue:forAnnotationKey:PDFAnnotationKeyInklist，
+  // 那样 PDFKit 内部 +[PDFAnnotationDrawing createCGPathArrayWithBezierPaths:] 拿到的是
+  // NSValue 数组而不是 UIBezierPath，会抛
+  // 「-[__NSArrayM CGPath]: unrecognized selector sent to instance」把整个 App 打崩。
+  annotation.bounds = mediaBox;
+  UIBezierPath *inkPath = [UIBezierPath bezierPath];
+  inkPath.lineWidth = border.lineWidth;
+  inkPath.lineCapStyle = kCGLineCapRound;
+  inkPath.lineJoinStyle = kCGLineJoinRound;
+  for (NSUInteger i = 0; i < self.currentStrokePoints.count; i++) {
+    CGPoint point = [self.currentStrokePoints[i] CGPointValue];
+    if (i == 0) {
+      [inkPath moveToPoint:point];
+    } else {
+      [inkPath addLineToPoint:point];
+    }
+  }
+  if (inkPath.isEmpty == NO) {
+    [annotation addBezierPath:inkPath];
+  }
 
   // ✅ 确保注释正确添加到页面
   [page addAnnotation:annotation];
@@ -1361,9 +1397,13 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
       [self highlightAnnotation:annotation];
     }
     // 保持选中状态，直到用户执行下一步操作
+    // 上报给 JS：工具栏的选中操作条（删除/复制/完成）依赖这条回路，
+    // 此前只在本机高亮 3 秒，JS 完全不知道用户选中了什么。
+    [self emitStrokesSelected];
   } else {
     // 没有选中任何内容，立即清除套索
     [self clearSelection];
+    [self emitStrokesSelected];
   }
 }
 
@@ -1727,7 +1767,30 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   [page addAnnotation:annotation];
   [self.inkAnnotations addObject:annotation];
 
-  return [[NSUUID UUID] UUIDString];
+  NSString *strokeId = [[NSUUID UUID] UUIDString];
+
+  // 标识落在 contents 上，并且写成 JSON 字符串。
+  // 必须与 importAnnotations 的读法一致：importAnnotations 会拿 contents 去
+  // NSJSONSerialization 解析出 strokeId/color/width，若这里塞裸 UUID，
+  // 那一侧就会解析失败并把笔迹整条丢掉 —— 也就是「画完 → 保存 → 再打开，
+  // 墨迹没了」。套索选中操作按 id 匹配注释，也依赖这个字段。
+  NSData *metaData = [NSJSONSerialization dataWithJSONObject:@{
+    @"id": strokeId,
+    @"color": color ?: @"#000000",
+    @"width": @(width),
+  } options:0 error:NULL];
+  if (metaData) {
+    annotation.contents = [[NSString alloc] initWithData:metaData encoding:NSUTF8StringEncoding];
+  }
+
+  // 落笔也要进撤销栈，否则「画一笔 → 橡皮擦/删除 → 撤销」会退到更早的快照，
+  // 连刚画的那一笔一起被吃掉（分页/无限画布都是每笔入栈）。
+  if (self.inkAnnotations.count > 0) {
+    [self.undoStack addObject:[self.inkAnnotations copy]];
+    [self.redoStack removeAllObjects];
+  }
+
+  return strokeId;
 }
 
 - (BOOL)exportPDFToPath:(NSString *)outputPath
@@ -1742,6 +1805,41 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   return ok;
 }
 
+/**
+ * 协议形态的导出（工具栏 exportAnnotations）。
+ *
+ * payloadJson 是 JS 侧的 JSON 载荷，**不是路径**。这里自己挑一个临时文件把当前
+ * PDF 落盘，然后无条件发 onExportComplete（成功时带上真实 outputPath，失败时
+ * 带空串 + success:NO），不再让「写文件失败」把整条回调吞掉。
+ *
+ * 与分页/无限画布的口径一致：**导出首先是「把注释数据交给 JS」，写文件是附带产物**。
+ */
+- (void)exportAnnotations:(NSString *)payloadJson
+{
+  if (!self.pdfDocument) {
+    if (self.onExportComplete) {
+      self.onExportComplete(@{
+        @"outputPath": @"",
+        @"annotationsData": @"",
+        @"success": @NO,
+        @"error": @"PDF 尚未加载",
+      });
+    }
+    return;
+  }
+
+  NSString *outputPath = [NSTemporaryDirectory()
+      stringByAppendingPathComponent:[NSString stringWithFormat:@"zeroisle-pdf-export-%@.pdf",
+                                                                [[NSUUID UUID] UUIDString]]];
+  BOOL ok = [self.pdfDocument writeToURL:[NSURL fileURLWithPath:outputPath]];
+
+  // payload 里可能带 outputPath 之类的提示，但协议上不强制；保留日志便于排查。
+  NSLog(@"[NativePDFView] exportAnnotations 落盘%@: %@",
+        ok ? @"成功" : @"失败", ok ? outputPath : @"(无)");
+
+  [self emitExportCompleteWithOutputPath:(ok ? outputPath : @"")];
+}
+
 // 导出完成事件：序列化所有墨迹注释为 JSON 并发送
 - (void)emitExportCompleteWithOutputPath:(NSString *)outputPath
 {
@@ -1754,10 +1852,18 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
     annotationsData[@"totalPages"] = @(self.pdfDocument.pageCount);
 
     NSMutableArray *pagesArray = [NSMutableArray array];
+    NSMutableArray *pageAnnCounts = [NSMutableArray array];
+    NSMutableArray *pageTypes = [NSMutableArray array];
     for (NSInteger pageIndex = 0; pageIndex < self.pdfDocument.pageCount; pageIndex++) {
       PDFPage *page = [self.pdfDocument pageAtIndex:pageIndex];
       NSArray<PDFAnnotation *> *anns = page.annotations;
       NSMutableArray *strokesArray = [NSMutableArray array];
+      [pageAnnCounts addObject:@(anns.count)];
+      NSMutableArray *types = [NSMutableArray array];
+      for (PDFAnnotation *dbgAnn in anns) {
+        [types addObject:(dbgAnn.type.length > 0 ? dbgAnn.type : @"<nil>")];
+      }
+      [pageTypes addObject:types];
 
       for (PDFAnnotation *ann in anns) {
         if (![ann.type isEqualToString:PDFAnnotationSubtypeInk]) continue;
@@ -1786,7 +1892,11 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
         }
 
         NSMutableDictionary *strokeObj = [NSMutableDictionary dictionary];
-        strokeObj[@"id"] = [[NSUUID UUID] UUIDString];
+        // 导出必须复用这条注释自己的 id（存在 contents 上），不能现生成一个：
+        // 现生成会让「导出 → 再导入」之后 id 全变，套索选中的回调与随后的
+        // 删除/复制/移动按 id 匹配就全部落空（选中态与笔迹对不上）。
+        NSString *exportId = [self strokeIdentifierForAnnotation:ann];
+        strokeObj[@"id"] = exportId.length > 0 ? exportId : [[NSUUID UUID] UUIDString];
         strokeObj[@"toolType"] = self.currentTool ?: @"pen";
         strokeObj[@"color"] = @(argb);
         strokeObj[@"strokeWidth"] = @(width);
@@ -1800,6 +1910,12 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
     }
 
     annotationsData[@"pages"] = pagesArray;
+    // 临时诊断（定位「导出 0 条」用，定位后必须去掉）
+    annotationsData[@"debug"] = @{
+      @"inkAnnotations": @(self.inkAnnotations.count),
+      @"pageAnnCounts": pageAnnCounts,
+      @"pageTypes": pageTypes,
+    };
 
     NSError *err = nil;
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:annotationsData options:0 error:&err];
@@ -2019,18 +2135,34 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
             });
 
             if (points.count > 0) {
-              [bezierPaths addObject:points];
-
-              // 设置注释的 paths：用 iOS 的 PDFAnnotationKeyInklist 常量，
-              // 手写 @"/InkList" 字符串在 PDFKit 的 key 校验下不一定生效
-              if ([annotation respondsToSelector:@selector(setValue:forAnnotationKey:)]) {
-                [annotation setValue:bezierPaths forAnnotationKey:PDFAnnotationKeyInklist];
-              }
+              // 必须用 addBezierPath: 让 PDFKit 自己生成内部 CGPath 数组。
+              // 旧写法把 NSValue 点数组直接塞进 /Inklist，PDFKit 绘制时
+              // +[PDFAnnotationDrawing createCGPathArrayWithBezierPaths:] 会对
+              // NSArray 发 CGPath 消息，整机 SIGABRT 崩溃。
+              [annotation addBezierPath:path];
 
               // 计算边界框
               CGRect bounds = path.bounds;
               bounds = CGRectInset(bounds, -strokeWidth, -strokeWidth);
               annotation.bounds = bounds;
+
+              // 把存档里的 id 落回注释，保持「导入 → 套索 → 删除/复制/移动」这条链路可用。
+              // 与 addStrokeWithPoints 写的是同一种形态：contents 上的 JSON（带 id/color/width），
+              // 于是 strokeIdentifierForAnnotation 与导出都能直接复用；老存档没有 id 时现生成一个，
+              // 保证任何一条导入的笔迹都有稳定标识。
+              NSString *incomingId = strokeData[@"id"];
+              if (![incomingId isKindOfClass:[NSString class]] || incomingId.length == 0) {
+                incomingId = [[NSUUID UUID] UUIDString];
+              }
+              NSData *meta = [NSJSONSerialization dataWithJSONObject:@{
+                @"id": incomingId,
+                @"color": colorInt ?: @0,
+                @"width": @(strokeWidth),
+              } options:0 error:NULL];
+              if (meta) {
+                annotation.contents = [[NSString alloc] initWithData:meta encoding:NSUTF8StringEncoding];
+              }
+              annotation.userName = incomingId;
 
               // 添加到页面
               [page addAnnotation:annotation];
@@ -2367,6 +2499,264 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   [self sendHistoryStateChangeEvent];
 }
 
+#pragma mark - 选中墨迹注释的操作（与分页/无限画布同款协议）
+
+/**
+ * 把 JS 下发的 strokeIds JSON 数组字符串解成 NSString 数组。
+ *
+ * JS 侧 useNativeToolbarBridge 的 serializeStrokeIds 统一发 JSON 字符串；
+ * 这里做一次容错：万一是逗号分隔的旧格式也能认。
+ */
+- (NSArray *)decodeStrokeIdsJson:(NSString *)strokeIdsJson {
+  if (![strokeIdsJson isKindOfClass:[NSString class]] || strokeIdsJson.length == 0) {
+    return @[];
+  }
+  NSData *data = [strokeIdsJson dataUsingEncoding:NSUTF8StringEncoding];
+  id parsed = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+  if ([parsed isKindOfClass:[NSArray class]]) {
+    NSMutableArray *ids = [NSMutableArray array];
+    for (id item in (NSArray *)parsed) {
+      if ([item isKindOfClass:[NSString class]]) {
+        [ids addObject:item];
+      }
+    }
+    return ids;
+  }
+  if ([parsed isKindOfClass:[NSString class]]) {
+    return @[ parsed ];
+  }
+  // 兜底：逗号分隔
+  NSMutableArray *ids = [NSMutableArray array];
+  for (NSString *piece in [strokeIdsJson componentsSeparatedByString:@","]) {
+    NSString *trimmed = [piece stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (trimmed.length > 0) {
+      [ids addObject:trimmed];
+    }
+  }
+  return ids;
+}
+
+/**
+ * 注释的稳定标识。
+ *
+ * PDFKit 的 PDFAnnotation 没有 id 概念，所以「id」只能落在注释本身可持久化的
+ * 属性上：优先走 contents（addStrokeWithPoints 与 importAnnotations 都在写它），
+ * 其次退回 PDFAnnotationKeyName（文本/图片注释用它承载标识）。
+ */
+- (NSString *)strokeIdentifierForAnnotation:(PDFAnnotation *)annotation {
+  id contents = annotation.contents;
+  if ([contents isKindOfClass:[NSString class]] && ((NSString *)contents).length > 0) {
+    return contents;
+  }
+  id name = [annotation valueForAnnotationKey:PDFAnnotationKeyName];
+  if ([name isKindOfClass:[NSString class]] && ((NSString *)name).length > 0) {
+    return name;
+  }
+  return nil;
+}
+
+- (NSArray<PDFAnnotation *> *)annotationsMatchingIds:(NSArray<NSString *> *)strokeIds {
+  if (strokeIds.count == 0) {
+    return @[];
+  }
+  NSSet *wanted = [NSSet setWithArray:strokeIds];
+  NSMutableArray<PDFAnnotation *> *matched = [NSMutableArray array];
+  for (PDFAnnotation *annotation in self.inkAnnotations) {
+    NSString *identifier = [self strokeIdentifierForAnnotation:annotation];
+    if (identifier && [wanted containsObject:identifier]) {
+      [matched addObject:annotation];
+    }
+  }
+  return matched;
+}
+
+/**
+ * PDF 的墨迹注释位置由 /Inklist 里的页面坐标决定，没有 bounds 可直接平移。
+ * 所以平移要逐点改 inklist 再靠 PDFKit 重绘。ZIDeltaInkList 返回是否真的改动了。
+ */
+static BOOL ZIDeltaInkList(PDFAnnotation *annotation, CGPoint delta) {
+  NSArray *inkList = [annotation valueForAnnotationKey:PDFAnnotationKeyInklist];
+  if (![inkList isKindOfClass:[NSArray class]] || [(NSArray *)inkList count] == 0) {
+    return NO;
+  }
+  NSMutableArray *shifted = [NSMutableArray arrayWithCapacity:[(NSArray *)inkList count]];
+  for (id path in (NSArray *)inkList) {
+    NSMutableArray *points = [NSMutableArray array];
+    for (id point in (NSArray *)path) {
+      if ([point isKindOfClass:[NSValue class]]) {
+        CGPoint p = [(NSValue *)point CGPointValue];
+        [points addObject:[NSValue valueWithCGPoint:CGPointMake(p.x + delta.x, p.y + delta.y)]];
+      } else if ([point isKindOfClass:[NSArray class]] && [(NSArray *)point count] >= 2) {
+        CGFloat x = [[(NSArray *)point objectAtIndex:0] doubleValue] + delta.x;
+        CGFloat y = [[(NSArray *)point objectAtIndex:1] doubleValue] + delta.y;
+        [points addObject:@[ @(x), @(y) ]];
+      }
+    }
+    if (points.count > 0) {
+      [shifted addObject:points];
+    }
+  }
+  if (shifted.count == 0) {
+    return NO;
+  }
+  [annotation setValue:shifted forAnnotationKey:PDFAnnotationKeyInklist];
+  return YES;
+}
+
+/**
+ * 原地平移一条注释。
+ *
+ * ink 注释走 inklist 逐点平移；其它类型（图片/自由文本）改 bounds 原点即可。
+ * 平移对 PDFKit 不透明：改完必须重新 addAnnotation 才会重绘。
+ */
+- (void)applyDelta:(CGPoint)delta toAnnotation:(PDFAnnotation *)annotation {
+  if ([annotation.type isEqualToString:PDFAnnotationSubtypeInk]) {
+    if (!ZIDeltaInkList(annotation, delta)) {
+      NSLog(@"[NativePDFView] 平移墨迹失败：inklist 为空或格式未知");
+      return;
+    }
+  } else {
+    CGRect bounds = annotation.bounds;
+    bounds.origin.x += delta.x;
+    bounds.origin.y += delta.y;
+    annotation.bounds = bounds;
+  }
+  PDFPage *page = annotation.page;
+  if (page) {
+    // PDFKit 对已有注释的属性改动不敏感，摘掉再挂回才会重绘
+    [page removeAnnotation:annotation];
+    [page addAnnotation:annotation];
+  }
+}
+
+/**
+ * 删除选中的墨迹注释（命令 17）。
+ *
+ * 与分页/无限画布一致：一次操作推一张快照，因此一次撤销就能整批还原。
+ */
+- (void)deleteSelectedStrokes:(NSString *)strokeIdsJson {
+  NSArray<PDFAnnotation *> *targets = [self annotationsMatchingIds:[self decodeStrokeIdsJson:strokeIdsJson]];
+  if (targets.count == 0) {
+    NSLog(@"[NativePDFView] deleteSelectedStrokes: 未匹配到任何注释");
+    [self sendHistoryStateChangeEvent];
+    return;
+  }
+
+  [self.undoStack addObject:[self.inkAnnotations copy]];
+  [self.redoStack removeAllObjects];
+
+  for (PDFAnnotation *annotation in targets) {
+    [annotation.page removeAnnotation:annotation];
+    [self.inkAnnotations removeObject:annotation];
+    [self.selectedAnnotations removeObject:annotation];
+  }
+
+  [self clearSelection];
+  [self.pdfView setNeedsDisplay];
+  [self sendHistoryStateChangeEvent];
+  NSLog(@"[NativePDFView] 已删除 %lu 条选中墨迹", (unsigned long)targets.count);
+}
+
+/**
+ * 复制选中的墨迹注释（命令 18）。
+ *
+ * 副本的标识必须换新（否则和原件同 id，下一次按 id 操作会同时命中两条），
+ * 并且复制后把选中态转移到副本上——这与分页/无限画布的行为一致，
+ * 用户连续点复制会得到一条条错开的副本。
+ */
+- (void)duplicateSelectedStrokes:(NSString *)strokeIdsJson dx:(CGFloat)dx dy:(CGFloat)dy {
+  NSArray<PDFAnnotation *> *targets = [self annotationsMatchingIds:[self decodeStrokeIdsJson:strokeIdsJson]];
+  if (targets.count == 0) {
+    NSLog(@"[NativePDFView] duplicateSelectedStrokes: 未匹配到任何注释");
+    [self sendHistoryStateChangeEvent];
+    return;
+  }
+
+  [self.undoStack addObject:[self.inkAnnotations copy]];
+  [self.redoStack removeAllObjects];
+
+  NSMutableArray<PDFAnnotation *> *copies = [NSMutableArray array];
+  for (PDFAnnotation *annotation in targets) {
+    PDFAnnotation *copy = [annotation copy];
+    if (!copy) {
+      continue;
+    }
+    if ([copy.type isEqualToString:PDFAnnotationSubtypeInk]) {
+      if (!ZIDeltaInkList(copy, CGPointMake(dx, dy))) {
+        continue;
+      }
+    } else {
+      CGRect bounds = copy.bounds;
+      bounds.origin.x += dx;
+      bounds.origin.y += dy;
+      copy.bounds = bounds;
+    }
+    // 换新标识，避免与原件撞 id
+    NSString *newId = [[NSUUID UUID] UUIDString];
+    copy.contents = newId;
+    [copy setValue:newId forAnnotationKey:PDFAnnotationKeyName];
+
+    PDFPage *page = annotation.page;
+    if (page) {
+      [page addAnnotation:copy];
+    }
+    [self.inkAnnotations addObject:copy];
+    [copies addObject:copy];
+  }
+
+  // 选中态转移到副本上
+  [self.selectedAnnotations removeAllObjects];
+  [self.selectedAnnotations addObjectsFromArray:copies];
+  [self emitStrokesSelected];
+  [self.pdfView setNeedsDisplay];
+  [self sendHistoryStateChangeEvent];
+  NSLog(@"[NativePDFView] 已复制 %lu 条选中墨迹", (unsigned long)copies.count);
+}
+
+/**
+ * 平移选中的墨迹注释（命令 19）。
+ *
+ * 拖动过程中会连续下发，因此这里**不推快照**（否则撤销栈会被每一次移动塞满），
+ * 只清空重做栈表示「产生了新操作」——与分页画布的 moveSelectedStrokes 一致。
+ */
+- (void)moveSelectedStrokes:(NSString *)strokeIdsJson dx:(CGFloat)dx dy:(CGFloat)dy {
+  NSArray<PDFAnnotation *> *targets = [self annotationsMatchingIds:[self decodeStrokeIdsJson:strokeIdsJson]];
+  if (targets.count == 0) {
+    NSLog(@"[NativePDFView] moveSelectedStrokes: 未匹配到任何注释");
+    return;
+  }
+
+  [self.redoStack removeAllObjects];
+
+  for (PDFAnnotation *annotation in targets) {
+    [self applyDelta:CGPointMake(dx, dy) toAnnotation:annotation];
+  }
+
+  [self.pdfView setNeedsDisplay];
+  [self sendHistoryStateChangeEvent];
+}
+
+/** 清除选中态（命令 20）。不动任何注释，只把选中集合清空并同步本机高亮。 */
+- (void)clearStrokeSelection {
+  [self clearSelection];
+  [self.pdfView setNeedsDisplay];
+}
+
+/** 把当前选中集合上报 JS。 */
+- (void)emitStrokesSelected {
+  NSMutableArray *ids = [NSMutableArray array];
+  for (PDFAnnotation *annotation in self.selectedAnnotations) {
+    NSString *identifier = [self strokeIdentifierForAnnotation:annotation];
+    if (identifier) {
+      [ids addObject:identifier];
+    }
+  }
+  NSLog(@"[NativePDFView] 上报选中墨迹 %lu 条", (unsigned long)ids.count);
+  if (self.onStrokesSelected) {
+    self.onStrokesSelected(@{ @"strokeIds": ids, @"count": @(ids.count) });
+  }
+}
+
 // MARK: - 命令通道补齐（Manager 已在用，此前 View 侧根本没有对应实现）
 
 /**
@@ -2559,6 +2949,14 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
  * 于是屏幕显示与 PDF 导出行的是同一条绘制路径，不会出现「能看不能存」。
  */
 - (void)addImage:(NSString *)imageUri {
+  [self addImage:imageUri metaJson:nil];
+}
+
+/**
+ * 带元数据的版本。JS 下发 addImage(uri, metaJson)，meta = {width, height, fileName, fileSize}。
+ * 此前管理器只导出一个参数，第二个参数要么被静默丢掉，要么在 Debug 下直接让整条命令不执行。
+ */
+- (void)addImage:(NSString *)imageUri metaJson:(NSString *)metaJson {
   if (![imageUri isKindOfClass:[NSString class]] || imageUri.length == 0) {
     return;
   }
@@ -2583,8 +2981,25 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   }
 
   CGRect pageBounds = [page boundsForBox:kPDFDisplayBoxMediaBox];
+  // 元数据优先：JS 下发的 width/height 决定宽高比；没带才退回位图自身比例。
+  CGFloat metaW = 0;
+  CGFloat metaH = 0;
+  if ([metaJson isKindOfClass:[NSString class]] && metaJson.length > 0) {
+    NSData *metaData = [metaJson dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *meta = metaData
+        ? [NSJSONSerialization JSONObjectWithData:metaData options:0 error:NULL] : nil;
+    if ([meta isKindOfClass:[NSDictionary class]]) {
+      metaW = [meta[@"width"] doubleValue];
+      metaH = [meta[@"height"] doubleValue];
+    }
+  }
   CGFloat targetW = CGRectGetWidth(pageBounds) * 0.6;
-  CGFloat ratio = image.size.width > 0 ? image.size.height / image.size.width : 1.0;
+  CGFloat ratio = 0.0;
+  if (metaW > 0 && metaH > 0) {
+    ratio = metaH / metaW;
+  } else {
+    ratio = image.size.width > 0 ? image.size.height / image.size.width : 1.0;
+  }
   CGFloat targetH = targetW * ratio;
   CGRect imageBounds = CGRectMake(CGRectGetMidX(pageBounds) - targetW / 2.0,
                                   CGRectGetMidY(pageBounds) - targetH / 2.0,
