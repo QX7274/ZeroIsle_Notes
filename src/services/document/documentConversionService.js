@@ -8,6 +8,9 @@ import RNFS from 'react-native-fs';
 import { Platform } from 'react-native';
 import networkErrorService from '../networkErrorService';
 import { API_URL } from '../../config';
+import realmService from '../database/realmService';
+import { pushNoteSafe } from '../notes/noteUplink';
+import documentConversionClient from './documentConversionClient';
 
 // 导入非阻塞文件处理器
 import nonBlockingFileProcessor from '../../utils/nonBlockingFileProcessor';
@@ -303,131 +306,15 @@ class DocumentConversionService {
 
       const {
         onProgress = null,
-        timeout = this.timeout,
-        method = 'upload',
         signal = null,
+        noteId = null,
       } = options;
 
-      // 检查文件是否存在
-      const fileExists = await RNFS.exists(filePath);
-      if (!fileExists) {
-        throw new Error(`文件不存在: ${filePath}`);
-      }
+      await this._assertConvertibleFile(filePath);
 
-      // 获取文件信息
-      const fileStats = await RNFS.stat(filePath);
       const fileName = filePath.split('/').pop();
       const fileExtension = fileName.split('.').pop().toLowerCase();
 
-      console.log('DocumentConversionService: 文件信息:', {
-        fileName,
-        fileExtension,
-        size: fileStats.size,
-      });
-
-      // 检查文件类型
-      const supportedFormats = ['ppt', 'pptx', 'doc', 'docx'];
-      if (!supportedFormats.includes(fileExtension)) {
-        throw new Error(`不支持的文件格式: ${fileExtension}`);
-      }
-
-      // 使用非阻塞转换器进行分块处理
-      const chunkResult = await this.nonBlockingConverter.convertNonBlocking(filePath, {
-        onProgress,
-        timeout,
-        method,
-        signal,
-        fileName,
-        fileExtension,
-      });
-
-      // 分块处理完成后，执行实际转换
-      if (chunkResult.success) {
-        if (onProgress) {
-          onProgress({
-            stage: 'converting',
-            progress: 60,
-            message: '分块处理完成，开始转换...',
-          });
-        }
-
-        // 根据方法选择转换方式
-        let result;
-        if (method === 'websocket') {
-          result = await this.convertViaWebSocket(filePath, fileName, fileExtension, onProgress);
-        } else if (method === 'base64') {
-          result = await this.convertViaBase64(filePath, fileName, fileExtension, onProgress, signal);
-        } else {
-          result = await this.convertViaUpload(filePath, fileName, fileExtension, onProgress, signal);
-        }
-
-        // 格式化返回结果（统一格式）
-        if (result.success) {
-          return {
-            success: true,
-            pdfBase64: result.pdf_base64,
-            fileInfo: result.file_info || {
-              original_name: fileName,
-              file_type: fileExtension,
-              pages: 1,
-              conversion_method: 'unknown',
-              output_size: 0,
-            },
-            originalFile: filePath,
-            convertedSize: result.file_info?.output_size || 0,
-            conversionMethod: result.file_info?.conversion_method || 'unknown',
-            timestamp: result.timestamp || new Date().toISOString(),
-          };
-        } else {
-          throw new Error(result.error || '转换失败，未返回PDF数据');
-        }
-      } else {
-        throw new Error(chunkResult.error || '分块处理失败');
-      }
-
-    } catch (error) {
-      console.error('DocumentConversionService: 非阻塞转换失败:', error);
-      throw error;
-    }
-  }
-
-  /**
-   * 传统转换方法（保持向后兼容）
-   */
-  async convertToPDFTraditional(filePath, options = {}) {
-    try {
-      console.log('DocumentConversionService: 开始转换文档:', filePath);
-
-      const {
-        onProgress = null,
-        method = 'upload', // 'upload' 或 'base64'
-        signal = null, // AbortController signal
-      } = options;
-
-      // 检查文件是否存在
-      const fileExists = await RNFS.exists(filePath);
-      if (!fileExists) {
-        throw new Error(`文件不存在: ${filePath}`);
-      }
-
-      // 获取文件信息
-      const fileStats = await RNFS.stat(filePath);
-      const fileName = filePath.split('/').pop();
-      const fileExtension = fileName.split('.').pop().toLowerCase();
-
-      console.log('DocumentConversionService: 文件信息:', {
-        fileName,
-        fileExtension,
-        size: fileStats.size,
-      });
-
-      // 检查文件类型
-      const supportedFormats = ['ppt', 'pptx', 'doc', 'docx'];
-      if (!supportedFormats.includes(fileExtension)) {
-        throw new Error(`不支持的文件格式: ${fileExtension}`);
-      }
-
-      // 进度回调
       if (onProgress) {
         onProgress({
           stage: 'preparing',
@@ -436,49 +323,38 @@ class DocumentConversionService {
         });
       }
 
-      let result;
+      const result = await this.convertViaUpload(
+        filePath,
+        fileName,
+        fileExtension,
+        onProgress,
+        signal,
+        noteId,
+      );
 
-      if (method === 'websocket') {
-        // 使用WebSocket方法（实时进度）
-        result = await this.convertViaWebSocket(filePath, fileName, fileExtension, onProgress);
-      } else if (method === 'base64') {
-        // 使用Base64方法
-        result = await this.convertViaBase64(filePath, fileName, fileExtension, onProgress, signal);
-      } else {
-        // 使用文件上传方法
-        result = await this.convertViaUpload(filePath, fileName, fileExtension, onProgress, signal);
-      }
+      return {
+        success: true,
+        pdfPath: result.pdfPath,
+        pdfFileName: result.pdfFileName,
+        attachmentId: result.attachmentId,
+        task: result.task,
+        originalFile: filePath,
+      };
+    } catch (error) {
+      console.error('DocumentConversionService: 非阻塞转换失败:', error);
+      throw error;
+    }
+  }
 
-      if (result.success) {
-        console.log('DocumentConversionService: 转换成功');
-
-        if (onProgress) {
-          onProgress({
-            stage: 'complete',
-            progress: 100,
-            message: '转换完成！',
-          });
-        }
-
-        return {
-          success: true,
-          pdfBase64: result.pdf_base64,
-          fileInfo: result.file_info || {
-            original_name: fileName,
-            file_type: fileExtension,
-            pages: 1,
-            conversion_method: 'unknown',
-            output_size: 0,
-          },
-          originalFile: filePath,
-          convertedSize: result.file_info?.output_size || 0,
-          conversionMethod: result.file_info?.conversion_method || 'unknown',
-          timestamp: result.timestamp || new Date().toISOString(),
-        };
-      } else {
-        throw new Error(result.error || '转换失败');
-      }
-
+  /**
+   * 传统转换方法（保持向后兼容）
+   * 已与 convertToPDFNonBlocking 共用同一条真实后端链路（202 异步任务 + 轮询 + 下载）。
+   */
+  async convertToPDFTraditional(filePath, options = {}) {
+    try {
+      console.log('DocumentConversionService: 开始转换文档:', filePath);
+      const result = await this.convertToPDFNonBlocking(filePath, options);
+      return result;
     } catch (error) {
       // 使用统一的网络错误处理器
       networkErrorService.handleDocumentConversionError(error, {
@@ -491,6 +367,89 @@ class DocumentConversionService {
 
       throw error;
     }
+  }
+
+  /**
+   * 校验文件存在且格式可转换，返回文件基本信息。
+   */
+  async _assertConvertibleFile(filePath) {
+    const fileExists = await RNFS.exists(filePath);
+    if (!fileExists) {
+      throw new Error(`文件不存在: ${filePath}`);
+    }
+
+    const fileStats = await RNFS.stat(filePath);
+    const fileName = filePath.split('/').pop();
+    const fileExtension = fileName.split('.').pop().toLowerCase();
+
+    console.log('DocumentConversionService: 文件信息:', {
+      fileName,
+      fileExtension,
+      size: fileStats.size,
+    });
+
+    const supportedFormats = ['ppt', 'pptx', 'doc', 'docx'];
+    if (!supportedFormats.includes(fileExtension)) {
+      throw new Error(`不支持的文件格式: ${fileExtension}`);
+    }
+
+    return { fileName, fileExtension, fileStats };
+  }
+
+  /**
+   * 解析文件对应的本地笔记 id：显式传入优先；否则从 Realm 按
+   * file_uri / file_path / pdfPath 反查（同时匹配带或不带 file:// 前缀的写法）。
+   */
+  async _resolveLocalNoteId(filePath, explicitNoteId) {
+    if (explicitNoteId !== undefined && explicitNoteId !== null && String(explicitNoteId) !== '') {
+      return String(explicitNoteId);
+    }
+
+    const bare = filePath.startsWith('file://') ? filePath.replace('file://', '') : filePath;
+    const prefixed = bare.startsWith('/') ? `file://${bare}` : bare;
+
+    try {
+      const realm = await realmService.getRealm();
+      const note = realm
+        .objects('Note')
+        .filtered(
+          'file_uri == $0 OR file_path == $0 OR pdfPath == $0 OR file_uri == $1 OR file_path == $1 OR pdfPath == $1',
+          prefixed,
+          bare,
+        )[0];
+      return note ? String(note._id || note.id) : null;
+    } catch (error) {
+      console.warn('DocumentConversionService: 反查本地笔记失败:', error);
+      return null;
+    }
+  }
+
+  /**
+   * 确保服务端存在该笔记，返回服务端 note_id（UUID）。
+   * 转换接口要求 note_id 指向服务端已存在的 Note，因此先上行。
+   * 离线或上行失败都抛出明确错误——文档转换本身就需要联网，不允许静默伪造成功。
+   */
+  async _ensureServerNote(localNoteId) {
+    if (!localNoteId) {
+      throw new Error('缺少 noteId：无法确定该文件对应的笔记，请先保存并同步笔记后再转换');
+    }
+
+    const realm = await realmService.getRealm();
+    const note = realm.objectForPrimaryKey
+      ? realm.objectForPrimaryKey('Note', localNoteId)
+      : null;
+    if (!note) {
+      throw new Error('缺少 noteId：未在本地找到对应的笔记，请先保存并同步后再转换');
+    }
+
+    const pushResult = await pushNoteSafe(note, realm);
+    if (pushResult && pushResult.pushed && pushResult.serverId) {
+      return pushResult.serverId;
+    }
+    if (pushResult && pushResult.reason === 'offline') {
+      throw new Error('文档转换需要联网：当前处于离线状态，请连接网络后重试');
+    }
+    throw new Error('笔记同步到服务器失败，无法进行文档转换，请检查网络后重试');
   }
 
   /**
@@ -601,249 +560,40 @@ class DocumentConversionService {
   }
 
   /**
-   * 通过文件上传方式转换（优化内存管理和错误处理）
+   * 通过文件上传方式转换（真实后端链路：202 异步任务 + 轮询 + 下载）
+   *
+   * 名称保留以兼容旧的调用入口；实际等价于 convertToPDFNonBlocking 的内部链路。
+   * 签名新增可选 noteId（第 6 个参数）：转换接口要求 note_id 指向服务端已存在的笔记。
    */
-  async convertViaUpload(filePath, fileName, fileExtension, onProgress, signal) {
-    let abortController = null;
-    let timeoutId = null;
+  async convertViaUpload(filePath, fileName, fileExtension, onProgress, signal, noteId = null) {
+    console.log('DocumentConversionService: 使用文件上传方式转换');
 
-    try {
-      console.log('DocumentConversionService: 使用文件上传方式转换');
+    const localNoteId = await this._resolveLocalNoteId(filePath, noteId);
+    const serverNoteId = await this._ensureServerNote(localNoteId);
 
-      // 使用传入的signal或创建新的AbortController
-      if (signal) {
-        abortController = { signal };
-      } else {
-        abortController = new AbortController();
-      }
-
-      if (onProgress) {
-        onProgress({
-          stage: 'uploading',
-          progress: 10,
-          message: '正在准备上传...',
-        });
-      }
-
-      // 首先检查后端服务是否可访问
-      try {
-        console.log('DocumentConversionService: 检查后端服务连接...');
-        const healthCheck = await Promise.race([
-          fetch(`${this.baseURL}/health/`, {
-            method: 'GET',
-            timeout: 5000,
-          }),
-          new Promise((_, reject) =>
-            setTimeout(() => reject(new Error('健康检查超时')), 5000)
-          ),
-        ]);
-
-        if (healthCheck && healthCheck.ok) {
-          console.log('DocumentConversionService: 后端服务连接正常');
-        }
-      } catch (healthError) {
-        console.warn('DocumentConversionService: 无法连接到后端服务:', healthError.message);
-        console.warn('DocumentConversionService: 将继续尝试上传，但可能会失败');
-      }
-
-      // 检查文件大小和可用内存
-      const fileStats = await this.getFileStats(filePath);
-
-      // 导入增强内存管理器
-      const enhancedMemoryManager = require('../../utils/enhancedMemoryManager').default;
-
-      // 检查文件是否可以安全处理（支持100MB）
-      const processCheck = await enhancedMemoryManager.canProcessFile(filePath, fileStats.size);
-      if (!processCheck.canProcess) {
-        throw new Error(`${processCheck.reason}。${processCheck.suggestion}`);
-      }
-
-      // 标记文件开始处理
-      enhancedMemoryManager.markFileProcessing(filePath);
-
-      console.log('DocumentConversionService: 文件处理检查通过:', {
-        fileSize: Math.round(fileStats.size / 1024 / 1024) + 'MB',
-        requiredMemory: Math.round(processCheck.requiredMemory / 1024 / 1024) + 'MB',
-        availableMemory: Math.round(processCheck.availableMemory / 1024 / 1024) + 'MB',
-      });
-
-      // 对于大文件（超过10MB），使用内存优化器
-      if (fileStats.size > 10 * 1024 * 1024) {
-        console.log('DocumentConversionService: 检测到大文件，使用内存优化器');
-        const memoryOptimizer = require('../../utils/memoryOptimizer').default;
-
-        // 使用内存优化器进行安全处理
-        await memoryOptimizer.processLargeFileSafely(filePath, {
-          onChunk: async (chunk, index, total) => {
-            if (onProgress) {
-              const progress = Math.round(((index + 1) / total) * 40); // 前40%进度
-              onProgress({
-                progress,
-                message: `处理文件块 ${index + 1}/${total}`,
-                stage: 'chunk_processing',
-              });
-            }
-          },
-          finalize: async (data) => {
-            // 文件处理完成
-            if (onProgress) {
-              onProgress({
-                progress: 40,
-                message: '大文件预处理完成',
-                stage: 'preprocessing_complete',
-              });
-            }
-            return data;
-          },
-        }, {
-          encoding: 'base64', // 使用base64编码读取二进制文件
-          chunkSize: 1024 * 1024, // 1MB块大小
-          onProgress: (progressInfo) => {
-            if (onProgress) {
-              // 调整进度范围：大文件处理占前40%
-              const adjustedProgress = Math.round(progressInfo.percentage * 0.4);
-              onProgress({
-                progress: adjustedProgress,
-                message: `大文件预处理: ${progressInfo.percentage}%`,
-                stage: 'large_file_processing',
-              });
-            }
-          },
-          signal: signal,
-        });
-      }
-
-      // 计算合适的超时时间（基于文件大小）
-      // 基础超时 + 每MB额外10秒
-      const fileSizeMB = fileStats.size / (1024 * 1024);
-      const calculatedTimeout = Math.max(this.timeout, 60000 + (fileSizeMB * 10000));
-      console.log('DocumentConversionService: 计算的超时时间:', calculatedTimeout + 'ms', '文件大小:', fileSizeMB.toFixed(2) + 'MB');
-
-      // 设置超时定时器
-      timeoutId = setTimeout(() => {
-        if (abortController) {
-          abortController.abort();
-        }
-      }, calculatedTimeout);
-
-      if (onProgress) {
-        onProgress({
-          stage: 'uploading',
-          progress: 20,
-          message: '正在上传文件...',
-        });
-      }
-
-      // 创建FormData
-      const formData = new FormData();
-      const fileUri = Platform.OS === 'android' ?
-        (filePath.startsWith('file://') ? filePath : `file://${filePath}`) :
-        filePath;
-
-      console.log('DocumentConversionService: 准备上传文件:', {
-        filePath,
-        fileUri,
-        fileName,
-        fileExtension,
-        mimeType: this.getMimeType(fileExtension),
-      });
-
-      formData.append('file', {
-        uri: fileUri,
-        type: this.getMimeType(fileExtension),
-        name: fileName,
-      });
-
-      // 发送请求
-      // 注意：使用FormData时不要手动设置Content-Type，让fetch自动设置
-      const response = await fetch(`${this.baseURL}/convert/`, {
-        method: 'POST',
-        body: formData,
-        signal: abortController.signal,
-      });
-
-      if (onProgress) {
-        onProgress({
-          stage: 'processing',
-          progress: 60,
-          message: '服务器正在处理...',
-        });
-      }
-
-      if (!response.ok) {
-        let errorMessage = `HTTP ${response.status}`;
-        try {
-          const errorData = await response.json();
-          errorMessage = errorData.error || errorData.message || errorMessage;
-        } catch (e) {
-          // 如果无法解析错误响应，使用默认错误消息
-          console.warn('无法解析错误响应:', e);
-        }
-        throw new Error(errorMessage);
-      }
-
-      const result = await response.json();
-
-      // 检查结果是否成功
-      if (!result.success) {
-        throw new Error(result.error || '转换失败');
-      }
-
-      if (onProgress) {
-        onProgress({
-          stage: 'complete',
-          progress: 100,
-          message: '转换完成！',
-        });
-      }
-
-      // 清除超时定时器
-      clearTimeout(timeoutId);
-
-      return result;
-
-    } catch (error) {
-      // 清除超时定时器
-      if (timeoutId !== null) {
-        clearTimeout(timeoutId);
-      }
-
-      if (error.name === 'AbortError') {
-        console.log('DocumentConversionService: 转换已取消或超时');
-        throw new Error('转换已取消或超时，请检查网络连接和后端服务状态');
-      }
-
-      console.error('DocumentConversionService: 文件上传转换失败:', error);
-      console.error('DocumentConversionService: 错误详情:', {
-        message: error.message,
-        name: error.name,
-        stack: error.stack,
-        baseURL: this.baseURL,
-        fileName,
-        fileExtension,
-      });
-
-      // 提供更详细的错误信息
-      let errorMessage = error.message || '文件上传失败';
-      if (error.message === 'Network request failed') {
-        errorMessage = '网络请求失败，请检查：\n1. 后端服务是否运行在 ' + this.baseURL + '\n2. 网络连接是否正常\n3. 文件是否过大导致超时';
-      }
-
-      throw new Error(errorMessage);
-    } finally {
-      // 清理资源
-      if (abortController && !signal) {
-        abortController = null;
-      }
-
-      // 标记文件处理完成
-      try {
-        const enhancedMemoryManager = require('../../utils/enhancedMemoryManager').default;
-        enhancedMemoryManager.markFileCompleted(filePath);
-      } catch (cleanupError) {
-        console.warn('DocumentConversionService: 清理文件处理状态失败:', cleanupError);
+    // Android 需要 file:// 前缀
+    let uploadUri = filePath;
+    if (Platform.OS === 'android') {
+      if (!uploadUri.startsWith('file://') && !uploadUri.startsWith('content://')) {
+        uploadUri = `file://${uploadUri}`;
       }
     }
+
+    console.log('DocumentConversionService: 上传文档:', {
+      uploadUri,
+      fileName,
+      fileExtension,
+      serverNoteId,
+    });
+
+    return documentConversionClient.convertDocumentToPdf({
+      uploadUri,
+      fileName,
+      mimeType: this.getMimeType(fileExtension),
+      serverNoteId,
+      onProgress,
+      signal,
+    });
   }
 
   /**
@@ -864,74 +614,11 @@ class DocumentConversionService {
   }
 
   /**
-   * 通过Base64方式转换
+   * @deprecated 后端不存在 /convert-base64/ 路径，这里改为复用统一真实链路（上传 + 轮询 + 下载）。
    */
-  async convertViaBase64(filePath, fileName, fileExtension, onProgress) {
-    try {
-      console.log('DocumentConversionService: 使用Base64方式转换');
-
-      if (onProgress) {
-        onProgress({
-          stage: 'reading',
-          progress: 20,
-          message: '正在读取文件...',
-        });
-      }
-
-      // 读取文件为Base64
-      const fileData = await RNFS.readFile(filePath, 'base64');
-
-      if (onProgress) {
-        onProgress({
-          stage: 'uploading',
-          progress: 40,
-          message: '正在发送数据...',
-        });
-      }
-
-      // 发送请求
-      const response = await fetch(`${this.baseURL}/convert-base64/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          file_data: fileData,
-          file_extension: fileExtension,
-          filename: fileName,
-        }),
-        timeout: this.timeout,
-      });
-
-      if (onProgress) {
-        onProgress({
-          stage: 'converting',
-          progress: 70,
-          message: '正在转换文档...',
-        });
-      }
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.error || `HTTP ${response.status}`);
-      }
-
-      const result = await response.json();
-
-      if (onProgress) {
-        onProgress({
-          stage: 'processing',
-          progress: 90,
-          message: '正在处理结果...',
-        });
-      }
-
-      return result;
-
-    } catch (error) {
-      console.error('DocumentConversionService: Base64转换失败:', error);
-      throw error;
-    }
+  async convertViaBase64(filePath, fileName, fileExtension, onProgress, signal, noteId = null) {
+    console.warn('DocumentConversionService: convertViaBase64 已废弃，改走上传转换链路');
+    return this.convertViaUpload(filePath, fileName, fileExtension, onProgress, signal, noteId);
   }
 
   /**

@@ -1,27 +1,50 @@
 /**
- * 非阻塞PPT处理服务
- * 专门处理PPT文件导入，避免UI阻塞
+ * 非阻塞 PPT 处理服务
+ *
+ * 真实链路（与后端契约一致，见 docs/API契约缺陷池.md）：
+ *   1. 校验本地 PPT 文件；
+ *   2. 创建本地笔记并落 Realm（pending 状态）；
+ *   3. pushNoteSafe 上行，拿到服务端 note id（转换接口的 note_id 必须指向服务端已存在笔记）；
+ *   4. POST /api/v1/document-converter/convert/（multipart file + note_id）→ 202 + task_id；
+ *   5. 轮询 status_url 直到 completed，拿到 pdf_url；
+ *   6. 下载 PDF 到本地；
+ *   7. 回写本地笔记（pdfPath / file_uri 指向 PDF、状态 completed），返回 onComplete。
+ *
+ * 重要：离线或后端不可用时**必须**走 onError，绝不再伪造“已保存成功”而实际没有 PDF。
  */
 
-import { Alert, InteractionManager } from 'react-native';
-import notesApi from '../api/notesApi';
+import { InteractionManager, Platform } from 'react-native';
 import RNFS from 'react-native-fs';
-import uiSafeProcessor from './uiSafeProcessor';
 import realmService from '../database/realmService';
+import { pushNoteSafe, toServerNoteId } from '../notes/noteUplink';
 import { withPreviewMetadata } from '../../models/utils/notePreview';
+import { API_URL } from '../../config';
+
+const CONVERT_POLL_INTERVAL_MS = 1500;
+const CONVERT_POLL_MAX_ATTEMPTS = 60; // ≈90s 上限
+
+const PPT_MIME = {
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  ppt: 'application/vnd.ms-powerpoint',
+};
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 class NonBlockingPPTProcessor {
   constructor() {
     this.isProcessing = false;
     this.currentTask = null;
+    // 可注入轮询参数（测试里置 0 避免真实等待）
+    this.pollIntervalMs = CONVERT_POLL_INTERVAL_MS;
+    this.pollMaxAttempts = CONVERT_POLL_MAX_ATTEMPTS;
   }
 
   /**
-   * 非阻塞方式处理PPT导入
+   * 非阻塞方式处理 PPT 导入
    * @param {Object} documentInfo - 文档信息
-   * @param {Function} onProgress - 进度回调
-   * @param {Function} onComplete - 完成回调
-   * @param {Function} onError - 错误回调
+   * @param {Function} onProgress - 进度回调 ({ stage, progress, message })
+   * @param {Function} onComplete - 完成回调 ({ success, data, message })
+   * @param {Function} onError - 错误回调 (Error)
    */
   async processPPTImport(documentInfo, onProgress, onComplete, onError) {
     if (this.isProcessing) {
@@ -35,65 +58,21 @@ class NonBlockingPPTProcessor {
       startTime: Date.now(),
     };
 
-    // 使用InteractionManager确保在交互完成后执行
-    InteractionManager.runAfterInteractions(async () => {
+    const runImport = async () => {
       try {
         console.log('NonBlockingPPTProcessor: 开始处理PPT导入:', documentInfo);
+        const result = await this.runImport(documentInfo, onProgress);
+        this.currentTask.result = result;
 
-        // 阶段1: 准备阶段
         if (onProgress) {
-          onProgress({ stage: 'preparing', progress: 10, message: '准备处理PPT文件...' });
+          onProgress({ stage: 'completed', progress: 100, message: 'PPT转换完成' });
         }
-
-        // 使用requestIdleCallback风格的处理
-        await this.runWhenIdle(async () => {
-          // 阶段2: 文件验证
-          if (onProgress) {
-            onProgress({ stage: 'validating', progress: 20, message: '验证文件完整性...' });
-          }
-
-          const isValid = await this.validatePPTFile(documentInfo);
-          if (!isValid) {
-            throw new Error('PPT文件格式无效或已损坏');
-          }
-        });
-
-        await this.runWhenIdle(async () => {
-          // 阶段3: 创建FormData
-          if (onProgress) {
-            onProgress({ stage: 'formatting', progress: 40, message: '准备上传数据...' });
-          }
-
-          const formData = await this.createFormDataNonBlocking(documentInfo);
-          this.currentTask.formData = formData;
-        });
-
-        await this.runWhenIdle(async () => {
-          // 阶段4: 导入处理
-          if (onProgress) {
-            onProgress({ stage: 'importing', progress: 60, message: '正在导入PPT文件...' });
-          }
-
-          const result = await this.importPPTNonBlocking(this.currentTask.formData, onProgress);
-          this.currentTask.result = result;
-        });
-
-        await this.runWhenIdle(async () => {
-          // 阶段5: 完成
-          if (onProgress) {
-            onProgress({ stage: 'completed', progress: 100, message: 'PPT导入完成' });
-          }
-
-          console.log('NonBlockingPPTProcessor: PPT处理完成:', this.currentTask.result);
-
-          if (onComplete) {
-            onComplete(this.currentTask.result);
-          }
-        });
-
+        console.log('NonBlockingPPTProcessor: PPT处理完成');
+        if (onComplete) {
+          onComplete(result);
+        }
       } catch (error) {
         console.error('NonBlockingPPTProcessor: PPT处理失败:', error);
-
         if (onError) {
           onError(error);
         }
@@ -101,47 +80,298 @@ class NonBlockingPPTProcessor {
         this.isProcessing = false;
         this.currentTask = null;
       }
-    });
+    };
+
+    // 使用 InteractionManager 确保在交互完成后执行，避免阻塞 UI
+    InteractionManager.runAfterInteractions(runImport);
   }
 
   /**
-   * 验证PPT文件
-   * @param {Object} documentInfo - 文档信息
-   * @returns {Promise<boolean>} 是否有效
+   * 真实导入链路（可独立测试）
+   */
+  async runImport(documentInfo, onProgress) {
+    this.reportProgress(onProgress, 'preparing', 10, '准备处理PPT文件...');
+
+    this.reportProgress(onProgress, 'validating', 15, '验证文件完整性...');
+    const isValid = await this.validatePPTFile(documentInfo);
+    if (!isValid) {
+      throw new Error('文件格式错误：PPT文件无效或已损坏，请重新选择');
+    }
+
+    const realm = await this.getRealmSafe();
+    const noteData = this.buildInitialNote(documentInfo);
+
+    // 落库（pending 状态）
+    const savedPlain = await this.persistNote(realm, noteData);
+    console.log('NonBlockingPPTProcessor: 本地笔记已创建:', noteData._id);
+
+    // 上行到服务端，拿到 note id（转换接口要求 note_id 指向服务端已存在笔记）
+    this.reportProgress(onProgress, 'uploading', 25, '正在同步笔记到服务端...');
+    let pushResult;
+    try {
+      pushResult = await pushNoteSafe(savedPlain, realm);
+    } catch (error) {
+      pushResult = { pushed: false, reason: 'error' };
+    }
+    if (!pushResult || !pushResult.pushed) {
+      await this.removeNoteQuietly(realm, noteData._id);
+      throw this.buildNetworkUnavailableError(pushResult && pushResult.reason);
+    }
+    const serverNoteId = pushResult.serverId || toServerNoteId(noteData._id);
+
+    // 上传 + 后端转换 + 轮询 + 下载 PDF
+    let converted;
+    try {
+      converted = await this.convertToPdf({ documentInfo, serverNoteId, onProgress });
+    } catch (error) {
+      // 转换/下载失败：回滚本地刚建的笔记，避免留下“没有 PDF 的假笔记”
+      await this.removeNoteQuietly(realm, noteData._id);
+      throw error;
+    }
+
+    // 回写本地：pdfPath / 文件字段指向 PDF，状态 completed
+    const finalNote = this.buildFinalNote(noteData, converted, serverNoteId);
+    const finalPlain = await this.persistNote(realm, finalNote);
+    console.log('NonBlockingPPTProcessor: 本地笔记已更新为PDF:', finalPlain && finalPlain._id);
+
+    return {
+      success: true,
+      data: finalPlain,
+      message: 'PPT已转换为PDF并导入',
+      isOffline: false,
+    };
+  }
+
+  reportProgress(onProgress, stage, progress, message) {
+    if (onProgress) {
+      onProgress({ stage, progress, message });
+    }
+  }
+
+  /**
+   * 上传文件到后端转换服务（带 note_id），轮询任务，下载 PDF 到本地。
+   * @returns {Promise<{pdfPath:string, pdfFileName:string, task:Object}>}
+   */
+  async convertToPdf({ documentInfo, serverNoteId, onProgress }) {
+    const authHeaders = await this.getAuthHeaders();
+
+    const fileName = documentInfo && documentInfo.name ? documentInfo.name : 'PPT演示文稿.pptx';
+    const originalType = this.getOriginalType(documentInfo, fileName);
+    const mimeType = PPT_MIME[originalType] || PPT_MIME.pptx;
+    const uploadUri = this.resolveUploadUri(documentInfo);
+
+    const uploadFormData = new FormData();
+    uploadFormData.append('file', { uri: uploadUri, type: mimeType, name: fileName });
+    // 后端要求 note_id 指向服务端已存在的 Note（Note.objects.get(id=note_id, user=request.user)）
+    if (serverNoteId) {
+      uploadFormData.append('note_id', serverNoteId);
+    }
+
+    this.reportProgress(onProgress, 'uploading', 30, '正在上传PPT文件到后端...');
+
+    let response;
+    try {
+      response = await fetch(`${API_URL}/api/v1/document-converter/convert/`, {
+        method: 'POST',
+        headers: authHeaders,
+        // 不要手动设置 Content-Type，交给 fetch 生成 multipart boundary
+        body: uploadFormData,
+      });
+    } catch (error) {
+      throw this.buildNetworkUnavailableError('network', error);
+    }
+
+    if (!response.ok) {
+      let errorText = '';
+      try {
+        errorText = await response.text();
+      } catch (e) {
+        errorText = '无法读取错误信息';
+      }
+      throw new Error(`PPT转换失败（后端返回 ${response.status}）：${errorText || '未知错误'}`);
+    }
+
+    let accepted;
+    try {
+      accepted = await response.json();
+    } catch (e) {
+      throw new Error('PPT转换失败：后端响应不是有效的 JSON');
+    }
+    if (!accepted || accepted.success === false) {
+      throw new Error((accepted && (accepted.error || accepted.message)) || 'PPT转换任务提交失败');
+    }
+    const taskId = accepted.task_id;
+    if (!taskId) {
+      throw new Error('PPT转换任务已提交但响应缺少 task_id（接口契约异常）');
+    }
+
+    this.reportProgress(onProgress, 'converting', 45, '后端正在转换PPT为PDF...');
+    const task = await this.pollConversionTask(taskId, accepted.status_url, authHeaders, onProgress);
+
+    if (!task.pdf_url) {
+      throw new Error('PPT转换已完成但响应缺少 pdf_url，无法下载PDF');
+    }
+
+    const pdfFileName = fileName.replace(/\.(docx?|pptx?)$/i, '.pdf');
+    const pdfPath = `${RNFS.DocumentDirectoryPath}/${pdfFileName}`;
+
+    this.reportProgress(onProgress, 'downloading', 90, '正在下载转换后的PDF...');
+
+    let downloadJob;
+    try {
+      downloadJob = RNFS.downloadFile({
+        fromUrl: this.resolveAbsoluteUrl(task.pdf_url),
+        toFile: pdfPath,
+        // 预签名 URL 公开可下载；本地下载模式需要鉴权头
+        headers: task.download_mode === 'presigned' ? {} : authHeaders,
+      });
+    } catch (error) {
+      throw new Error(`下载转换后的PDF失败：${error.message}`);
+    }
+    if (!downloadJob || !downloadJob.promise) {
+      throw new Error('无法启动转换结果下载');
+    }
+    const downloadResult = await downloadJob.promise;
+    if (!downloadResult || (downloadResult.statusCode && downloadResult.statusCode >= 400)) {
+      throw new Error(`下载转换后的PDF失败（statusCode=${downloadResult && downloadResult.statusCode}）`);
+    }
+
+    return { pdfPath, pdfFileName, task };
+  }
+
+  /**
+   * 轮询转换任务，直到 completed（返回任务对象）或 failed/超时（抛错）
+   */
+  async pollConversionTask(taskId, statusUrl, authHeaders, onProgress) {
+    const url =
+      this.resolveAbsoluteUrl(statusUrl) ||
+      `${API_URL}/api/v1/document-converter/status/${taskId}/`;
+
+    for (let attempt = 0; attempt < this.pollMaxAttempts; attempt += 1) {
+      let response;
+      try {
+        response = await fetch(url, { method: 'GET', headers: authHeaders });
+      } catch (error) {
+        throw this.buildNetworkUnavailableError('network', error);
+      }
+
+      if (!response.ok) {
+        let errorText = '';
+        try {
+          errorText = await response.text();
+        } catch (e) {
+          errorText = '无法读取错误信息';
+        }
+        throw new Error(`查询PPT转换状态失败（${response.status}）：${errorText || '未知错误'}`);
+      }
+
+      const payload = await response.json();
+      if (!payload || payload.success === false) {
+        throw new Error(
+          (payload && (payload.error || payload.message)) || 'PPT转换状态查询失败',
+        );
+      }
+
+      // 后端返回 { success, data: task }；兼容直接返回 task 的情况
+      const task = payload.data || payload;
+      const status = task && task.status;
+
+      if (status === 'completed') {
+        return task;
+      }
+      if (status === 'failed') {
+        throw new Error(task.error_message || task.error || 'PPT转换任务失败');
+      }
+
+      if (onProgress) {
+        const pct = Math.min(85, 50 + (attempt + 1) * 2);
+        onProgress({ stage: 'converting', progress: pct, message: '后端正在转换PPT为PDF...' });
+      }
+
+      if (attempt < this.pollMaxAttempts - 1) {
+        await sleep(this.pollIntervalMs);
+      }
+    }
+
+    throw new Error(`PPT转换超时（已轮询 ${this.pollMaxAttempts} 次仍未完成）`);
+  }
+
+  async getAuthHeaders() {
+    try {
+      const tokenService = require('../auth/tokenService').default;
+      const tokenData = await tokenService.getAccessToken();
+      const token = tokenData && (tokenData.token || tokenData.access_token);
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    } catch (error) {
+      console.warn('NonBlockingPPTProcessor: 获取鉴权令牌失败，转换请求将不带 Authorization');
+      return {};
+    }
+  }
+
+  resolveAbsoluteUrl(maybeRelative) {
+    if (!maybeRelative) {
+      return maybeRelative;
+    }
+    if (/^https?:\/\//i.test(maybeRelative)) {
+      return maybeRelative;
+    }
+    return `${API_URL}${maybeRelative.startsWith('/') ? '' : '/'}${maybeRelative}`;
+  }
+
+  resolveUploadUri(documentInfo) {
+    let uri = (documentInfo && (documentInfo.localPath || documentInfo.uri)) || '';
+    if (
+      Platform.OS === 'android' &&
+      uri &&
+      !uri.startsWith('file://') &&
+      !uri.startsWith('content://')
+    ) {
+      uri = `file://${uri}`;
+    }
+    return uri;
+  }
+
+  getOriginalType(documentInfo, fileName) {
+    const name = (fileName || (documentInfo && documentInfo.name) || '').toLowerCase();
+    if (/\.pptx$/.test(name)) {
+      return 'pptx';
+    }
+    if (/\.ppt$/.test(name)) {
+      return 'ppt';
+    }
+    return 'pptx';
+  }
+
+  buildNetworkUnavailableError(reason, cause) {
+    const error = new Error(
+      '服务暂时不可用：无法连接后端服务完成PPT转换，请检查网络或稍后重试。',
+    );
+    error.code = reason || 'network_unavailable';
+    if (cause) {
+      error.cause = cause;
+    }
+    return error;
+  }
+
+  /**
+   * 验证 PPT 文件是否存在且非空
    */
   async validatePPTFile(documentInfo) {
     try {
-
-      // 检查文件是否存在
-      const filePath = documentInfo.localPath || documentInfo.uri.replace('file://', '');
+      const filePath = documentInfo.localPath || (documentInfo.uri || '').replace('file://', '');
+      if (!filePath) {
+        return false;
+      }
       const exists = await RNFS.exists(filePath);
-
       if (!exists) {
         console.error('NonBlockingPPTProcessor: PPT文件不存在:', filePath);
         return false;
       }
-
-      // 检查文件大小
       const stats = await RNFS.stat(filePath);
-      if (stats.size === 0) {
+      if (!stats || stats.size === 0) {
         console.error('NonBlockingPPTProcessor: PPT文件为空');
         return false;
       }
-
-      // 检查文件扩展名
-      const fileName = documentInfo.name || '';
-      const isValidExtension = /\.(ppt|pptx)$/i.test(fileName);
-
-      if (!isValidExtension) {
-        console.warn('NonBlockingPPTProcessor: PPT文件扩展名可能不正确:', fileName);
-      }
-
-      console.log('NonBlockingPPTProcessor: PPT文件验证通过:', {
-        path: filePath,
-        size: stats.size,
-        name: fileName,
-      });
-
       return true;
     } catch (error) {
       console.error('NonBlockingPPTProcessor: PPT文件验证失败:', error);
@@ -150,335 +380,146 @@ class NonBlockingPPTProcessor {
   }
 
   /**
-   * 非阻塞方式创建FormData
-   * @param {Object} documentInfo - 文档信息
-   * @returns {Promise<FormData>} FormData对象
+   * 构造初始（pending）本地笔记。仅写 realmModels.NoteSchema 白名单字段。
    */
-  async createFormDataNonBlocking(documentInfo) {
-    // 让出控制权
-    await this.yieldControl(10);
+  buildInitialNote(documentInfo) {
+    const now = new Date();
+    const _id = realmService.createObjectId();
+    const originalName = (documentInfo && documentInfo.name) || 'PPT演示文稿.pptx';
+    const originalType = this.getOriginalType(documentInfo, originalName);
+    const originalUri = (documentInfo && (documentInfo.localPath || documentInfo.uri)) || '';
+    const title = originalName.replace(/\.(ppt|pptx)$/i, '') || 'PPT演示文稿';
 
-    const formData = new FormData();
-    formData.append('type', 'ppt');
-    formData.append('file', {
-      uri: documentInfo.localPath || documentInfo.uri,
-      name: documentInfo.name,
-      type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    });
-
-    console.log('NonBlockingPPTProcessor: FormData创建完成');
-    return formData;
-  }
-
-  /**
-   * 非阻塞方式导入PPT
-   * @param {FormData} formData - 表单数据
-   * @param {Function} onProgress - 进度回调
-   * @returns {Promise<Object>} 导入结果
-   */
-  async importPPTNonBlocking(formData, onProgress) {
-    try {
-      console.log('NonBlockingPPTProcessor: 开始PPT导入');
-
-      // 步骤1: 提取FormData信息
-      if (onProgress) {
-        onProgress({ stage: 'processing', progress: 75, message: '解析文件信息...' });
-      }
-      await this.yieldControl(10);
-
-      const fileInfo = await this.extractFormDataInfo(formData);
-      console.log('NonBlockingPPTProcessor: 文件信息提取完成:', fileInfo.fileName);
-
-      // 步骤2: 创建笔记对象
-      if (onProgress) {
-        onProgress({ stage: 'processing', progress: 80, message: '创建笔记对象...' });
-      }
-      await this.yieldControl(10);
-
-      const noteData = await this.createNoteData(fileInfo);
-      console.log('NonBlockingPPTProcessor: 笔记对象创建完成');
-
-      // 步骤3: 保存到离线存储
-      if (onProgress) {
-        onProgress({ stage: 'processing', progress: 85, message: '保存到本地存储...' });
-      }
-      await this.yieldControl(10);
-
-      const savedNote = await this.saveNoteNonBlocking(noteData, onProgress);
-      console.log('NonBlockingPPTProcessor: 笔记保存完成:', savedNote._id);
-
-      // 步骤4: 准备返回结果
-      if (onProgress) {
-        onProgress({ stage: 'processing', progress: 97, message: '准备返回结果...' });
-      }
-      await this.yieldControl(10);
-
-      const result = {
-        success: true,
-        data: {
-          ...savedNote,
-          message: `导入${fileInfo.fileType}成功`,
-          note_id: savedNote._id,
-          _id: savedNote._id,
-          id: savedNote._id,
-          isOffline: true,
-        },
-        isOffline: true,
-      };
-
-      console.log('NonBlockingPPTProcessor: PPT导入完成');
-      return result;
-
-    } catch (error) {
-      console.error('NonBlockingPPTProcessor: PPT导入失败:', error);
-      console.error('NonBlockingPPTProcessor: 错误详情:', error.stack);
-      throw error;
-    }
-  }
-
-  /**
-   * 提取FormData信息
-   * @param {FormData} formData - 表单数据
-   * @returns {Promise<Object>} 文件信息
-   */
-  async extractFormDataInfo(formData) {
-    await this.yieldControl(10);
-
-    let fileType = 'ppt';
-    let fileObj = null;
-    let fileName = '';
-
-    // 从FormData中提取信息
-    if (formData._parts) {
-      for (const [key, value] of formData._parts) {
-        if (key === 'type') {
-          fileType = value;
-        } else if (key === 'file') {
-          fileObj = value;
-          fileName = value.name || 'PPT文档';
-        }
-      }
-    }
+    const metadata = {
+      originalType,
+      originalName,
+      requiresConversion: true,
+      conversionStatus: 'pending',
+      lastOpenedPage: 1,
+      lastOpenedTime: now.toISOString(),
+    };
 
     return {
-      fileType,
-      fileObj,
-      fileName,
-      fileUri: fileObj?.uri || '',
-    };
-  }
-
-  /**
-   * 创建笔记数据
-   * @param {Object} fileInfo - 文件信息
-   * @returns {Promise<Object>} 笔记数据
-   */
-  async createNoteData(fileInfo) {
-    await this.yieldControl(10);
-
-    const noteId = realmService.createObjectId();
-    const now = new Date().toISOString();
-
-    // 从文件名中提取标题
-    const title = fileInfo.fileName ?
-      fileInfo.fileName.replace(/\.(ppt|pptx)$/i, '') :
-      'PPT演示文稿';
-
-    // 检查是否需要在线转换
-    const requiresOnlineConversion = this.checkIfRequiresOnlineConversion(fileInfo);
-
-    // 验证文件
-    const validationResult = await this.validateFileBeforeSave(fileInfo);
-
-    const noteData = {
-      _id: noteId,
-      id: noteId,
-      title: title,
-      content: `导入的${fileInfo.fileType}文件: ${fileInfo.fileName}`,
+      _id,
+      id: _id,
+      title,
+      content: `导入的${originalType}文件: ${originalName}`,
       created_at: now,
       updated_at: now,
+      updatedAt: now,
+      is_deleted: false,
       is_synced: false,
-      type: fileInfo.fileType, // 保持原始类型，不强制转换为PDF
-      file_type: fileInfo.fileType,
-      file_name: fileInfo.fileName,
-      file_uri: fileInfo.fileUri,
-      uri: fileInfo.fileUri,
-      path: fileInfo.fileUri,
-      file_path: fileInfo.fileUri,
-      url: fileInfo.fileUri,
-      imported: true,
-      is_offline: true,
-      // 添加转换状态标记
-      requires_online_conversion: requiresOnlineConversion,
-      conversion_status: requiresOnlineConversion ? 'pending' : 'not_needed',
-      // 添加验证结果
-      validation_result: validationResult,
-      metadata: JSON.stringify({
-        pdfPath: null,
-        imagePath: null,
-        fileSize: validationResult.fileSize || null,
-        pageCount: null,
-        lastOpenedPage: 1,
-        lastOpenedTime: now,
-        originalType: fileInfo.fileType,
-        requiresConversion: requiresOnlineConversion,
-        validationPassed: validationResult.valid,
-      }),
+      type: originalType,
+      file_type: originalType,
+      file_name: originalName,
+      file_uri: originalUri,
+      uri: originalUri,
+      path: originalUri,
+      file_path: originalUri,
+      url: originalUri,
+      metadata: JSON.stringify(metadata),
+    };
+  }
+
+  /**
+   * 构造最终（completed）本地笔记：PDF 字段指向转换结果。
+   */
+  buildFinalNote(noteData, converted, serverNoteId) {
+    const now = new Date();
+    let metadata = {};
+    try {
+      metadata = JSON.parse((noteData && noteData.metadata) || '{}') || {};
+    } catch (e) {
+      metadata = {};
+    }
+    metadata = {
+      ...metadata,
+      conversionStatus: 'completed',
+      convertedTo: 'pdf',
+      serverNoteId,
+      pdfPath: converted.pdfPath,
+      convertedAt: now.toISOString(),
     };
 
-    return noteData;
-  }
+    const finalNote = {
+      ...noteData,
+      type: 'pdf',
+      file_type: 'pdf',
+      file_name: converted.pdfFileName,
+      file_uri: converted.pdfPath,
+      uri: converted.pdfPath,
+      path: converted.pdfPath,
+      file_path: converted.pdfPath,
+      url: converted.pdfPath,
+      pdfPath: converted.pdfPath,
+      updated_at: now,
+      updatedAt: now,
+      is_synced: true,
+      metadata: JSON.stringify(metadata),
+    };
 
-  /**
-   * 检查是否需要在线转换
-   * @param {Object} fileInfo - 文件信息
-   * @returns {boolean} 是否需要在线转换
-   */
-  checkIfRequiresOnlineConversion(fileInfo) {
-    // 在离线状态下，PPT/Word文档需要在线转换才能生成PDF
-    // 这里可以根据网络状态或其他条件来判断
-    return true; // 暂时总是返回true，表示需要在线转换
-  }
-
-  /**
-   * 保存前验证文件
-   * @param {Object} fileInfo - 文件信息
-   * @returns {Promise<Object>} 验证结果
-   */
-  async validateFileBeforeSave(fileInfo) {
-    try {
-      // 动态导入文件验证服务
-      const fileValidationService = require('../files/fileValidationService').default;
-
-      // 获取实际的文件路径
-      const filePath = fileInfo.fileUri?.replace('file://', '') || fileInfo.fileUri;
-
-      if (!filePath) {
-        return {
-          valid: false,
-          error: 'NO_FILE_PATH',
-          message: '文件路径不存在',
-        };
-      }
-
-      // 验证文件
-      const validationResult = await fileValidationService.validateFile(filePath, fileInfo.fileType);
-
-      console.log('NonBlockingPPTProcessor: 文件验证结果:', validationResult);
-      return validationResult;
-
-    } catch (error) {
-      console.error('NonBlockingPPTProcessor: 文件验证失败:', error);
-      return {
-        valid: false,
-        error: 'VALIDATION_ERROR',
-        message: `验证失败: ${error.message}`,
-      };
+    const task = converted.task || {};
+    const totalPages = task.page_count || task.total_pages || task.pdf_total_pages;
+    if (typeof totalPages === 'number' && totalPages > 0) {
+      finalNote.pdfTotalPages = totalPages;
     }
+    return finalNote;
+  }
+
+  async getRealmSafe() {
+    await realmService.initialize();
+    return realmService.getRealm();
   }
 
   /**
-   * 非阻塞方式保存笔记
-   * @param {Object} noteData - 笔记数据
-   * @param {Function} onProgress - 进度回调
-   * @returns {Promise<Object>} 保存的笔记
+   * 写入（upsert）Note 记录，5s 超时保护。
    */
-  async saveNoteNonBlocking(noteData, onProgress) {
-    try {
-      if (onProgress) {
-        onProgress({ stage: 'processing', progress: 87, message: '准备保存笔记...' });
-      }
-
-      console.log('NonBlockingPPTProcessor: 开始保存笔记, ID:', noteData._id);
-
-      // 确保realmService已初始化
-      await realmService.initialize();
-      console.log('NonBlockingPPTProcessor: realmService初始化完成');
-
-      if (onProgress) {
-        onProgress({ stage: 'processing', progress: 89, message: '获取数据库实例...' });
-      }
-
-      // 获取realm实例
-      const realm = await realmService.getRealm();
-      console.log('NonBlockingPPTProcessor: 获取realm实例成功');
-
-      if (onProgress) {
-        onProgress({ stage: 'processing', progress: 91, message: '写入数据库...' });
-      }
-
-      // 执行数据库写入，使用较短的超时来避免阻塞
-      let result;
-      await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          reject(new Error('数据库写入超时'));
-        }, 5000); // 5秒内必须完成写入
-
-        try {
-          realm.write(() => {
-            // 使用'modified'模式：如果Note已存在则更新，不存在则创建
-            result = realm.create('Note', withPreviewMetadata(noteData), 'modified');
-            console.log('NonBlockingPPTProcessor: 数据库写入完成');
-          });
-          clearTimeout(timeout);
-          resolve();
-        } catch (error) {
-          clearTimeout(timeout);
-          reject(error);
-        }
-      });
-
-      if (onProgress) {
-        onProgress({ stage: 'processing', progress: 95, message: '保存完成' });
-      }
-
-      // 转换为普通对象
-      const savedNote = result ? realmService.realmObjectToPlain(result) : noteData;
-      console.log('NonBlockingPPTProcessor: 笔记保存成功:', savedNote._id);
-
-      return savedNote;
-
-    } catch (error) {
-      console.error('NonBlockingPPTProcessor: 保存笔记失败:', error);
-      console.error('NonBlockingPPTProcessor: 错误详情:', error.stack);
-      throw error;
-    }
-  }
-
-  /**
-   * 在空闲时运行任务
-   * @param {Function} task - 要执行的任务
-   */
-  async runWhenIdle(task) {
-    return new Promise((resolve, reject) => {
-      // 使用requestIdleCallback的概念，在主线程空闲时执行
-      const runTask = async () => {
-        try {
-          await task();
-          resolve();
-        } catch (error) {
-          reject(error);
-        }
-      };
-
-      // 使用MessageChannel来模拟requestIdleCallback
-      if (typeof globalThis.MessageChannel !== 'undefined') {
-        const channel = new globalThis.MessageChannel();
-        channel.port2.onmessage = () => runTask();
-        channel.port1.postMessage(null);
-      } else {
-        // 回退到setTimeout
-        setTimeout(runTask, 0);
+  async persistNote(realm, noteData) {
+    const payload = withPreviewMetadata(noteData);
+    let created;
+    await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('数据库写入超时')), 5000);
+      try {
+        realm.write(() => {
+          created = realm.create('Note', payload, 'modified');
+        });
+        clearTimeout(timeout);
+        resolve();
+      } catch (error) {
+        clearTimeout(timeout);
+        reject(error);
       }
     });
+    return created ? realmService.realmObjectToPlain(created) : payload;
+  }
+
+  async removeNoteQuietly(realm, id) {
+    if (!id) {
+      return;
+    }
+    try {
+      if (realm && typeof realm.objectForPrimaryKey === 'function' && typeof realm.delete === 'function') {
+        const obj = realm.objectForPrimaryKey('Note', id);
+        if (obj) {
+          realm.write(() => {
+            realm.delete(obj);
+          });
+        }
+        return;
+      }
+      if (realmService && typeof realmService.deleteById === 'function') {
+        await realmService.deleteById('Note', id);
+      }
+    } catch (error) {
+      console.warn('NonBlockingPPTProcessor: 回滚本地笔记失败:', error && error.message);
+    }
   }
 
   /**
-   * 让出控制权，避免阻塞UI
-   * @param {number} delay - 延迟时间（毫秒）
+   * 让出控制权，避免阻塞UI（保留兼容）
    */
   async yieldControl(delay = 16) {
-    return new Promise(resolve => {
+    return new Promise((resolve) => {
       setTimeout(resolve, delay);
     });
   }
@@ -496,7 +537,6 @@ class NonBlockingPPTProcessor {
 
   /**
    * 获取当前处理状态
-   * @returns {Object} 处理状态信息
    */
   getCurrentStatus() {
     return {
@@ -510,4 +550,5 @@ class NonBlockingPPTProcessor {
 // 创建单例实例
 const nonBlockingPPTProcessor = new NonBlockingPPTProcessor();
 
+export { NonBlockingPPTProcessor };
 export default nonBlockingPPTProcessor;

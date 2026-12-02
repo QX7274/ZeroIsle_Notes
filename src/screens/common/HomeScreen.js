@@ -2070,10 +2070,14 @@ Week 4: □□□□□□□
           setShowProcessingProgress(false);
 
           // 根据错误类型提供不同的用户反馈
-          if (error.message && error.message.includes('服务暂时不可用')) {
+          if (
+            error.message &&
+            (error.message.includes('服务暂时不可用') ||
+              error.message.includes('无法连接后端'))
+          ) {
             Alert.alert(
-              '离线模式',
-              'PPT文档已保存，但需要网络连接才能转换为PDF格式。\n\n您可以在有网络时重新打开此文档进行转换。',
+              '需要联网',
+              'PPT 导入需要连接后端服务将演示文稿转换为 PDF，当前无法连接。\n\n请检查网络或后端服务后重试，本次未导入任何文件。',
               [
                 { text: '确定', style: 'default' },
                 { text: '重新导入', onPress: () => importPPT() },

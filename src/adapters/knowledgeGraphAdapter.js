@@ -3,12 +3,15 @@
  * 用于在前端和后端模型之间进行转换
  */
 
-import { KnowledgeGraph, KnowledgeNode, KnowledgeEdge } from '../models';
 import realmService from '../services/database/realmService';
 import tokenService from '../services/auth/tokenService';
 import { logService } from '../utils/logService';
 import { offlineSyncService } from '../services/offline/offlineSyncService';
 import { SearchIndex } from '../models';
+import { API_URL } from '../config';
+
+// RN 的 fetch 不支持相对路径；后端统一挂载在 /api/v1/knowledge-graph/
+const KG_BASE = `${API_URL}/api/v1/knowledge-graph`;
 
 /**
  * 将后端知识图谱模型转换为前端知识图谱对象
@@ -460,7 +463,7 @@ export const addEdge = async (graphId, edgeData) => {
  */
 export const createBuildTask = async (params) => {
   try {
-    const response = await fetch('/api/knowledge-graph/task/build/', {
+    const response = await fetch(`${KG_BASE}/task/build/`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -484,7 +487,7 @@ export const createBuildTask = async (params) => {
  */
 export const getTaskStatus = async (taskId) => {
   try {
-    const response = await fetch(`/api/knowledge-graph/task/${taskId}/status/`, {
+    const response = await fetch(`${KG_BASE}/task/${taskId}/status/`, {
       method: 'GET',
       headers: {
         'Authorization': `Bearer ${(await tokenService.getAccessToken())?.token || ''}`,
@@ -507,7 +510,7 @@ export const getTaskStatus = async (taskId) => {
 export const listTasks = async (params = {}) => {
   try {
     const queryString = new URLSearchParams(params).toString();
-    const response = await fetch(`/api/knowledge-graph/task/list/?${queryString}`, {
+    const response = await fetch(`${KG_BASE}/task/list/?${queryString}`, {
       method: 'GET',
       headers: {
         'Authorization': `Bearer ${(await tokenService.getAccessToken())?.token || ''}`,
@@ -538,7 +541,7 @@ export const getGraphNodes = async (params = {}) => {
   if (typeof params.threshold !== 'undefined') {query.set('threshold', String(params.threshold));}
   if (typeof params.hide_isolated !== 'undefined') {query.set('hide_isolated', String(params.hide_isolated));}
 
-  const url = `/api/knowledge-graph/graph/nodes/?${query.toString()}`;
+  const url = `${KG_BASE}/graph/nodes/?${query.toString()}`;
   const tokenData = await tokenService.getAccessToken();
   const token = tokenData ? tokenData.token : null;
 
@@ -555,7 +558,7 @@ export const getGraphNodes = async (params = {}) => {
  * @param {number} topK 数量
  */
 export const suggestEdges = async (nodeId, topK = 10) => {
-  const url = `/api/knowledge-graph/auto/suggest-edges/?node_id=${encodeURIComponent(nodeId)}&top_k=${topK}`;
+  const url = `${KG_BASE}/auto/suggest-edges/?node_id=${encodeURIComponent(nodeId)}&top_k=${topK}`;
   const tokenData = await tokenService.getAccessToken();
   const token = tokenData ? tokenData.token : null;
 
@@ -571,7 +574,7 @@ export const suggestEdges = async (nodeId, topK = 10) => {
  * @param {Array} edges 边数组
  */
 export const acceptSuggestions = async (edges) => {
-  const res = await fetch('/api/knowledge-graph/auto/accept-suggestions/', {
+  const res = await fetch(`${KG_BASE}/auto/accept-suggestions/`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -590,7 +593,7 @@ export const acceptSuggestions = async (edges) => {
  * @param {Array} edges 边数组
  */
 export const ignoreSuggestions = async (edges) => {
-  const res = await fetch('/api/knowledge-graph/auto/ignore-suggestions/', {
+  const res = await fetch(`${KG_BASE}/auto/ignore-suggestions/`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',

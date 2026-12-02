@@ -129,6 +129,20 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 
 契约门禁：不可达 **12 → 0**（仅余 1 条基线内 `ROOT_ONLY /ai-assistant/`，是 `BASE + 'analyze-image/'` 组合前缀的误报）。
 
+## 第六轮已修复（运行时真实入口）
+
+前五轮保证"路径能 resolve"，但页面里仍有绕开 API 层、直接消费旧返回结构的入口，实际功能失效：
+
+| 项 | 处置 |
+|---|---|
+| `PDFViewerNative` 文档转换 | 新增 `src/services/document/documentConversionClient.js` 真实链路（multipart `file`+`note_id` → 202 `task_id/status_url` → 轮询 → `pdf_url` 下载到 `RNFS.DocumentDirectoryPath`）。`documentConversionService.convertToPDFNonBlocking` 改返回 `pdfPath`，并负责「本地笔记落库 → `pushNoteSafe` 上行 → 取 server id」；查看器删除 `pdfBase64` + base64 落盘分支 |
+| `nonBlockingPPTProcessor` PPT 导入 | 删除 `success:true + isOffline:true` 伪成功；改为真实 落库 → 上行 → convert → 轮询 → 下载 → 回写 `pdfPath`；只写 Realm 白名单字段，转换状态放 `metadata`；离线/失败一律 `onError` |
+| `HomeScreen` PPT 失败提示 | 由「已保存，需要网络」改为「需要联网，本次未导入任何文件」，避免误导 |
+| `knowledgeGraphAdapter` | 7 处裸相对 `fetch('/api/knowledge-graph/...')` 改为 `${API_URL}/api/v1/knowledge-graph/...`（RN fetch 不支持相对路径），知识图谱构建/建议边的接受与忽略恢复可用 |
+| 测试 | 新增 `knowledgeGraphAdapter.urls.test.js`(3)、`documentConversionClient.test.js`(5)、重写 `documentConversionService.test.js`(6)、`nonBlockingPPTProcessor.test.js`(6) |
+
+全量 Jest：**118 套件 / 1086 用例通过**；契约门禁仍为 `miss=0`。
+
 ## 当前基线（0 miss + 1 root_only）
 
 - `miss` / `double` / `slash` 均为 **0**；`root_only` 只剩 `/ai-assistant/`（组合前缀，非真实调用）。

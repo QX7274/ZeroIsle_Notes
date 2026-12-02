@@ -510,68 +510,60 @@ const PDFViewerNative = ({ route, navigation }) => {
 
       console.log('[PDFViewerNative] 开始转换文件:', uri);
 
-      // 动态导入转换服务和文件系统
+      // 动态导入转换服务（真实链路：上行笔记 → 202 任务 → 轮询 → 下载 PDF）
       const documentConversionService = require('../../services/document/documentConversionService').default;
-      const RNFS = require('react-native-fs');
 
-      // 执行转换
       const result = await documentConversionService.convertToPDFNonBlocking(uri, {
+        noteId,
         onProgress: (progress) => {
           console.log('[PDFViewerNative] 转换进度:', progress);
           setConversionProgress(progress.progress || 0);
         },
       });
 
-      if (result && result.success && result.pdfBase64) {
-        console.log('[PDFViewerNative] 转换成功，保存PDF文件');
-
-        // 生成PDF文件路径
-        const fileName = title || 'converted_document';
-        const pdfFileName = `${fileName}_${Date.now()}.pdf`;
-        const pdfPath = `${RNFS.DocumentDirectoryPath}/${pdfFileName}`;
-
-        // 将Base64数据保存为文件
-        await RNFS.writeFile(pdfPath, result.pdfBase64, 'base64');
-        console.log('[PDFViewerNative] PDF文件已保存:', pdfPath);
-
-        // 更新数据库中的PDF路径
-        if (noteId) {
-          const realm = await getWritableRealmOrThrow();
-          await realm.write(() => {
-            const note = realm.objectForPrimaryKey('Note', noteId);
-            if (note) {
-              // 更新pdfPath
-              note.pdfPath = pdfPath;
-
-              // 更新metadata
-              let metadata = {};
-              try {
-                metadata = note.metadata ? JSON.parse(note.metadata) : {};
-              } catch (e) {
-                console.warn('[PDFViewerNative] 解析metadata失败:', e);
-              }
-
-              metadata.pdfPath = pdfPath;
-              metadata.requiresConversion = false;
-              metadata.conversionStatus = 'completed';
-              metadata.conversionTime = new Date().toISOString();
-              metadata.pageCount = result.fileInfo?.pages || null;
-
-              note.metadata = JSON.stringify(metadata);
-              note.updated_at = new Date().toISOString();
-
-              console.log('[PDFViewerNative] 数据库已更新PDF路径');
-            }
-          });
-        }
-
-        // 加载转换后的PDF
-        setConvertedPdfUri(pdfPath);
-        setIsConverting(false);
-        loadPDF(pdfPath);
-      } else {
-        throw new Error(result?.error || '转换失败，未返回PDF数据');
+      if (!result || !result.success || !result.pdfPath) {
+        throw new Error('转换失败，未返回PDF文件路径');
       }
+
+      const pdfPath = result.pdfPath;
+      console.log('[PDFViewerNative] 转换成功，PDF已就绪:', pdfPath);
+
+      // 更新数据库中的PDF路径
+      if (noteId) {
+        const realm = await getWritableRealmOrThrow();
+        await realm.write(() => {
+          const note = realm.objectForPrimaryKey('Note', noteId);
+          if (note) {
+            // 更新pdfPath
+            note.pdfPath = pdfPath;
+
+            // 更新metadata
+            let metadata = {};
+            try {
+              metadata = note.metadata ? JSON.parse(note.metadata) : {};
+            } catch (e) {
+              console.warn('[PDFViewerNative] 解析metadata失败:', e);
+            }
+
+            metadata.pdfPath = pdfPath;
+            metadata.requiresConversion = false;
+            metadata.conversionStatus = 'completed';
+            metadata.conversionTime = new Date().toISOString();
+            metadata.pageCount =
+              result.task?.page_count ?? result.task?.total_pages ?? metadata.pageCount ?? null;
+
+            note.metadata = JSON.stringify(metadata);
+            note.updated_at = new Date().toISOString();
+
+            console.log('[PDFViewerNative] 数据库已更新PDF路径');
+          }
+        });
+      }
+
+      // 加载转换后的PDF
+      setConvertedPdfUri(pdfPath);
+      setIsConverting(false);
+      loadPDF(pdfPath);
     } catch (error) {
       console.error('[PDFViewerNative] 转换失败:', error);
       setIsConverting(false);
@@ -583,7 +575,7 @@ const PDFViewerNative = ({ route, navigation }) => {
         originalFile: uri,
       });
     }
-  }, [getWritableRealmOrThrow, loadPDF, noteId, title, uri]);
+  }, [getWritableRealmOrThrow, loadPDF, noteId, uri]);
 
   // 原生组件事件处理
   const handleReady = useCallback(async (event) => {
