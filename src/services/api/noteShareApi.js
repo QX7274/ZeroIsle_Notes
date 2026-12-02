@@ -1,76 +1,174 @@
 /**
- * 笔记分享API服务
- * 提供笔记分享相关的API调用
+ * 笔记分享 API 服务
+ *
+ * 真实后端契约（backend/notes/urls.py:32 → backend/notes/views/share.py）：
+ *   list     GET    /notes/shares/?note_id=<serverId>   （share.py:44 读 note_id）
+ *   create   POST   /notes/shares/                       （body {note: serverId, share_type, ...}）
+ *   detail   GET    /notes/shares/{id}/
+ *   update   PATCH  /notes/shares/{id}/
+ *   delete   DELETE /notes/shares/{id}/
+ *   revoke   POST   /notes/shares/{id}/revoke/
+ *
+ * 序列化字段见 backend/notes/serializers/share.py:11-29：
+ *   note(UUID)、share_type('link'|'email'|'user')、share_to、password、
+ *   is_password_protected、expires_at、max_view_count。
+ *
+ * 服务端「按笔记 id」同样使用 UUID（Note.id 是 UUIDField），本地笔记 id 是 Mongo
+ * ObjectId 十六进制串，故入参先经 noteUplink.toServerNoteId 确定性派生；已是 UUID 原样使用。
+ *
+ * 后端不存在的 reset-link / share-stats / access-logs 一律显式 reject，不硬编假路径。
  */
 
-import { axiosInstance } from '../config';
+import apiClient from './apiClient';
+import { toServerNoteId } from '../notes/noteUplink';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 本地笔记 id → 服务端 UUID；已是 UUID 则原样返回。 */
+const resolveNoteId = noteId => {
+  if (noteId === undefined || noteId === null || noteId === '') {
+    return noteId;
+  }
+  const value = String(noteId);
+  return UUID_RE.test(value) ? value : toServerNoteId(value);
+};
+
+// 兼容旧前端的 access_type → 后端 share_type（share.py:97 / share.py:18 只有 link|email|user）。
+const ACCESS_TYPE_TO_SHARE_TYPE = {
+  link: 'link',
+  public: 'link',
+  password: 'link',
+  specific_users: 'user',
+  email: 'email',
+  user: 'user',
+};
+
+const unsupported = (feature) =>
+  Promise.reject(new Error(`后端暂不支持${feature}（见 docs/API契约缺陷池.md）`));
 
 /**
  * 获取笔记的分享列表
- * @param {string} noteId - 笔记ID
- * @returns {Promise} - 返回分享列表
+ * GET /notes/shares/?note_id=<serverId>
+ * @param {string} noteId - 笔记ID（本地 ObjectId 或服务端 UUID）
+ * @returns {Promise}
  */
 export const getNoteShares = (noteId) => {
-  return axiosInstance.get(`/api/notes/${noteId}/shares/`);
+  return apiClient.get('/notes/shares/', {
+    params: { note_id: resolveNoteId(noteId) },
+  });
 };
 
 /**
  * 创建笔记分享
- * @param {Object} shareData - 分享数据
- * @param {string} shareData.note_id - 笔记ID
- * @param {string} shareData.access_type - 访问类型 (public|link|password|specific_users)
- * @param {boolean} shareData.is_editable - 是否可编辑
- * @param {string} [shareData.password] - 访问密码 (access_type为password时必填)
- * @param {Array} [shareData.allowed_users_emails] - 允许访问的用户邮箱列表 (access_type为specific_users时必填)
- * @param {string} [shareData.expires_at] - 过期时间 (ISO格式日期字符串)
- * @returns {Promise} - 返回创建的分享
+ * POST /notes/shares/
+ * @param {Object} shareData
+ * @param {string} [shareData.note]      - 服务端/本地笔记ID（新字段）
+ * @param {string} [shareData.note_id]   - 旧字段，等价 note
+ * @param {'link'|'email'|'user'} [shareData.share_type] - 后端字段
+ * @param {string} [shareData.access_type] - 旧字段，自动映射到 share_type
+ * @param {string} [shareData.share_to]
+ * @param {string} [shareData.password]
+ * @param {boolean} [shareData.is_password_protected]
+ * @param {string} [shareData.expires_at]
+ * @param {number} [shareData.max_view_count]
+ * @returns {Promise}
  */
-export const createNoteShare = (shareData) => {
-  return axiosInstance.post('/api/notes/shares/', shareData);
-};
+export const createNoteShare = (shareData = {}) => {
+  const rawNote = shareData.note || shareData.note_id;
+  if (!rawNote) {
+    return Promise.reject(new Error('创建分享缺少 note/note_id'));
+  }
 
-/**
- * 删除笔记分享
- * @param {string} shareId - 分享ID
- * @returns {Promise} - 返回删除结果
- */
-export const deleteNoteShare = (shareId) => {
-  return axiosInstance.delete(`/api/notes/shares/${shareId}/`);
-};
+  const shareType =
+    shareData.share_type ||
+    ACCESS_TYPE_TO_SHARE_TYPE[shareData.access_type] ||
+    'link';
 
-/**
- * 重置分享链接
- * @param {string} shareId - 分享ID
- * @returns {Promise} - 返回更新后的分享
- */
-export const resetShareLink = (shareId) => {
-  return axiosInstance.post(`/api/notes/shares/${shareId}/reset-link/`);
+  const body = {
+    note: resolveNoteId(rawNote),
+    share_type: shareType,
+  };
+
+  const shareTo =
+    shareData.share_to ||
+    (Array.isArray(shareData.allowed_users_emails)
+      ? shareData.allowed_users_emails.join(',')
+      : undefined);
+  if (shareTo) {
+    body.share_to = shareTo;
+  }
+
+  if (shareData.password) {
+    body.password = shareData.password;
+    body.is_password_protected = true;
+  } else if (shareData.is_password_protected !== undefined) {
+    body.is_password_protected = shareData.is_password_protected;
+  }
+
+  if (shareData.expires_at) {
+    body.expires_at = shareData.expires_at;
+  }
+  if (shareData.max_view_count !== undefined) {
+    body.max_view_count = shareData.max_view_count;
+  }
+
+  return apiClient.post('/notes/shares/', body);
 };
 
 /**
  * 更新分享设置
- * @param {string} shareId - 分享ID
- * @param {Object} updateData - 更新数据
- * @returns {Promise} - 返回更新后的分享
+ * PATCH /notes/shares/{id}/
+ * @param {string} shareId
+ * @param {Object} updateData
+ * @returns {Promise}
  */
-export const updateNoteShare = (shareId, updateData) => {
-  return axiosInstance.patch(`/api/notes/shares/${shareId}/`, updateData);
+export const updateNoteShare = (shareId, updateData = {}) => {
+  const body = { ...updateData };
+  if (body.access_type && !body.share_type) {
+    body.share_type = ACCESS_TYPE_TO_SHARE_TYPE[body.access_type] || body.share_type;
+  }
+  delete body.access_type;
+  if (body.note_id && !body.note) {
+    body.note = resolveNoteId(body.note_id);
+  }
+  delete body.note_id;
+  return apiClient.patch(`/notes/shares/${shareId}/`, body);
 };
 
 /**
- * 获取分享统计
- * @param {string} noteId - 笔记ID
- * @returns {Promise} - 返回分享统计
+ * 删除笔记分享
+ * DELETE /notes/shares/{id}/
+ * @param {string} shareId
+ * @returns {Promise}
  */
-export const getNoteShareStats = (noteId) => {
-  return axiosInstance.get(`/api/notes/${noteId}/share-stats/`);
+export const deleteNoteShare = (shareId) => {
+  return apiClient.delete(`/notes/shares/${shareId}/`);
 };
 
 /**
- * 获取分享访问记录
- * @param {string} shareId - 分享ID
- * @returns {Promise} - 返回访问记录
+ * 撤销分享（后端 revoke action）
+ * POST /notes/shares/{id}/revoke/
+ * @param {string} shareId
+ * @returns {Promise}
  */
-export const getShareAccessLogs = (shareId) => {
-  return axiosInstance.get(`/api/notes/shares/${shareId}/access-logs/`);
+export const revokeNoteShare = (shareId) => {
+  return apiClient.post(`/notes/shares/${shareId}/revoke/`);
 };
+
+/**
+ * 重置分享链接 —— 后端无此端点（无 reset-link action）。
+ * @returns {Promise<never>}
+ */
+export const resetShareLink = () => unsupported('重置分享链接');
+
+/**
+ * 获取分享统计 —— 后端无此端点（无 share-stats action）。
+ * @returns {Promise<never>}
+ */
+export const getNoteShareStats = () => unsupported('分享统计');
+
+/**
+ * 获取分享访问记录 —— 后端无此端点（无 access-logs action）。
+ * @returns {Promise<never>}
+ */
+export const getShareAccessLogs = () => unsupported('分享访问记录');

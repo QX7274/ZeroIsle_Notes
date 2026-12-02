@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 from datetime import datetime, timezone
-from bson import ObjectId
+import uuid
 import os
 
 # 模拟环境变量
@@ -32,7 +32,7 @@ class SyncServiceTests(unittest.TestCase):
         user_id = "test_user_id"
         notes_data = [
             {
-                "id": str(ObjectId()),
+                "id": str(uuid.uuid4()),
                 "title": "Test Note",
                 "content": "Content",
                 "client_updated_at": datetime.now(timezone.utc).isoformat()

@@ -115,21 +115,26 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 
 契约门禁：不可达 **20 → 12**。
 
-## 剩余 12 条（11 miss + 1 router 根；均为后端缺失或依赖笔记上行同步）
+## 第五轮已修复（认证 / 文件 / 上传 / 版本 / 分享 / 文档导入）
 
-| 分组 | 端点 | 处置建议 |
-|---|---|---|
-| 笔记 | `NOTES.FAVORITE` | 后端 `RealmNoteViewSet` 增 `@action(detail=True) favorite`，或下线收藏入口 |
-| 笔记 | `fileApi /files/*`（list/detail/download/upload）、`/notes/{id}/files/` | 后端只有分片上传；建议 fileApi 直接改用 `chunkedUploadService`，删除不存在的单次接口 |
-| 笔记 | Word/PPT 导入、版本历史/分享 | **依赖笔记上行同步**（本地 Realm 笔记从未推到服务端，`document_converter` 要求 `note_id` 且 `Note.objects.get` 会 404）。需先做 sync 上行 |
-| 搜索 | `SEARCH.TAGS` 降级 | 后端补 tags 搜索或接受关键词降级 |
-| 社区 | `/community/activity/`、`/community/users/{id}/posts/`、`/community/users/recommended/`、`/notes/{id}/share/` | 后端补路由（activity/recommended）或改走 `/personal-activity/*`；分享改用 `/notes/shares/` |
-| AI | `/ai/text/{classify,entities,keywords,sentiment,summary}`、`/ai/translate`、`/ai/detect-language` | 客户端改指向 `/ai-assistant/{summarize,analyze-sentiment,translate,process}/`（需按后端 body 契约）；无等价的 detect-language 建议后端补 |
-| 代码 | `/code/languages/`、`/code/snippets/from-note/{id}/` | 后端补，或客户端改用 `/code/snippets/by_language/` |
-| 语音 | `/notes/{id}/append/`、`/voice-recognition/transcriptions/{id}/create-note/` | 后端补，或客户端用 `PATCH /notes/notes/{id}` + `/transcriptions/{id}/process/` |
-| 同步 | `/sync/status/` | 后端 `sync/urls.py` 增只读 status 视图 |
-| 认证 | `/auth/email/verify/`、`/auth/password/verify-reset-code/`、`/auth/unbind/{qq,wechat}/` | 后端补，或对齐到 `/auth/send-email-verification/`、`/auth/third-party/{id}/unbind/` |
-| 上传服务 | `uploadService` 的 `/upload`、`/{collection}/{id}/upload` | 疑似遗留死代码；确认无调用后删除 |
+| 项 | 处置 |
+|---|---|
+| 认证 4 条 | 删除不存在的 `VERIFY_EMAIL` / `VERIFY_RESET_CODE` / `UNBIND_{QQ,WECHAT}`；`verifyResetCode` 显式抛错（重置码随 `POST /auth/password/reset/` 一次性校验）；解绑改 `DELETE /auth/third-party/{id}/unbind/`，无 bindingId 时抛错 |
+| `fileApi` | 无运行时消费者（仅 `src/services/api/index.js` 再导出）→ 改为 DEPRECATED 桩，方法一律 reject 并指向 `src/services/files/chunkedUploadService.js` |
+| `uploadService` / `UploadButton` | 无任何页面渲染 → 废弃桩，移除 `/upload` 与 `/{collection}/{id}/upload` 两个不存在路径 |
+| 版本历史 | `noteVersionApi` 把本地笔记 id 经 `toServerNoteId` 映射为服务端 UUID；compare/restore 的版本自身 id 不映射 |
+| 分享 | `noteShareApi` 改走真实 `/notes/shares/`：list `?note_id=`、create `{note, share_type, ...}`、`revoke/`；`reset-link`/`share-stats`/`access-logs` 后端不存在 → 显式 reject |
+| Word/PPT 导入 | 先本地落库 + `pushNoteSafe` 上行取 server id，`FormData` 带 `file` + `note_id` POST `/document-converter/convert/`；按 202 返回的 `task_id`/`status_url` 轮询，完成后用 `pdf_url` 下载；不再读取不存在的 `pdf_base64` |
+| 测试 | 新增 `noteVersionApi.test.js`、`noteShareApi.test.js`、`fileApi.test.js`、`uploadService.deprecated.test.js`、`authMissingCapabilities.test.js`、`notesApi.importUplink.test.js` |
 
-> 结账口径：`python -X utf8 scripts/api_contract.py` 的 `miss+double+slash+root_only` 应等于基线条数（当前 29）。
-> 每清一项，运行 `--update-baseline` 收缩。
+契约门禁：不可达 **12 → 0**（仅余 1 条基线内 `ROOT_ONLY /ai-assistant/`，是 `BASE + 'analyze-image/'` 组合前缀的误报）。
+
+## 当前基线（0 miss + 1 root_only）
+
+- `miss` / `double` / `slash` 均为 **0**；`root_only` 只剩 `/ai-assistant/`（组合前缀，非真实调用）。
+- 后端确实没有的能力（分享统计/重置链接/访问日志、独立验证码校验、推荐用户/动态流等）已在客户端**显式抛错**，不再硬编假路径；是否补后端需产品决策。
+- `fileApi` / `uploadService` 为废弃桩，保留导出避免破坏既有 import。
+- Word/PPT 导入依赖笔记已上行（`noteUplink.pushNoteSafe`）；历史本地笔记需首次上行时生成 `server_id`。
+
+> 结账口径：`python -X utf8 scripts/api_contract.py` 的 `miss+double+slash` 必须为 0，`root_only` 只允许 `AI_ASSISTANT.BASE` 这一条误报。
+> 新增真实端点后运行 `--update-baseline` 收缩。

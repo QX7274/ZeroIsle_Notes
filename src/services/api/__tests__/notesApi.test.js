@@ -160,7 +160,7 @@ describe('notesApi P0 contracts', () => {
     const result = await notesApi.uploadImage(editorForm, 'note-1');
 
     expect(apiClient.post).toHaveBeenCalledWith(
-      '/api/v1/notes/attachments',
+      '/notes/attachments/',
       expect.objectContaining({
         _parts: [
           ['file', expect.objectContaining({ uri: 'file:///tmp/note-image.png' })],

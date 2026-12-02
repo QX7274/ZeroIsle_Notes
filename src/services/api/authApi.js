@@ -556,25 +556,13 @@ export const sendResetCode = async (data) => {
  * @param {object} data - 包含email/phone和code的对象
  * @returns {Promise} - 验证结果
  */
-export const verifyResetCode = async (data) => {
-  try {
-    console.log('验证密码重置验证码请求数据:', data);
-
-    const response = await instance.post(API_ENDPOINTS.AUTH.VERIFY_RESET_CODE, {
-      ...data,
-      type: 'reset_password',
-    });
-
-    console.log('验证密码重置验证码响应数据:', response.data);
-
-    return {
-      success: true,
-      data: response.data,
-    };
-  } catch (error) {
-    console.error('验证密码重置验证码失败:', error);
-    throw error;
-  }
+export const verifyResetCode = async () => {
+  // 后端不提供独立的"验证密码重置验证码"接口；验证码在 POST /auth/password/reset/
+  // 重置密码时由 PasswordResetSerializer 一次性校验。这里显式抛错，避免把调用映射到
+  // 会让用户误以为验证成功的接口（例如 /auth/verification-code/ 实际会重新发送验证码）。
+  throw new Error(
+    '后端不支持独立的密码重置验证码校验接口，请把验证码随重置密码一并提交（POST /auth/password/reset/）'
+  );
 };
 
 /**
@@ -967,66 +955,42 @@ export const bindQQ = async (code, token = null) => {
 
 /**
  * 解绑微信
- * @param {string} token - 访问令牌（可选）
+ * 后端只提供按绑定记录主键的解绑：DELETE /auth/third-party/{pk}/unbind/，
+ * 不存在无参的"解绑当前微信"接口，故此处显式抛错而不是伪造成功。
+ * @param {string|number} bindingId - 第三方绑定记录 id（真实接口必需）
  * @returns {Promise} - 解绑结果
  */
-export const unbindWechat = async (token = null) => {
-  try {
-    console.log('解绑微信请求');
-
-    // 准备请求配置
-    const config = {};
-    if (token) {
-      config.headers = {
-        Authorization: `Bearer ${token}`,
-      };
-    }
-
-    // 发送请求
-    const response = await instance.post(API_ENDPOINTS.AUTH.UNBIND_WECHAT, {}, config);
-
-    console.log('解绑微信响应数据:', response.data);
-
+export const unbindWechat = async (bindingId) => {
+  if (bindingId) {
+    const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
     return {
       success: true,
       data: response.data,
     };
-  } catch (error) {
-    console.error('解绑微信失败:', error);
-    throw error;
   }
+  throw new Error(
+    '解绑微信需要第三方绑定记录 id（DELETE /auth/third-party/{id}/unbind/），当前无此参数，已拒绝调用'
+  );
 };
 
 /**
  * 解绑QQ
- * @param {string} token - 访问令牌（可选）
+ * 后端只提供按绑定记录主键的解绑：DELETE /auth/third-party/{pk}/unbind/，
+ * 不存在无参的"解绑当前QQ"接口，故无 id 时显式抛错。
+ * @param {string|number} bindingId - 第三方绑定记录 id（真实接口必需）
  * @returns {Promise} - 解绑结果
  */
-export const unbindQQ = async (token = null) => {
-  try {
-    console.log('解绑QQ请求');
-
-    // 准备请求配置
-    const config = {};
-    if (token) {
-      config.headers = {
-        Authorization: `Bearer ${token}`,
-      };
-    }
-
-    // 发送请求
-    const response = await instance.post(API_ENDPOINTS.AUTH.UNBIND_QQ, {}, config);
-
-    console.log('解绑QQ响应数据:', response.data);
-
+export const unbindQQ = async (bindingId) => {
+  if (bindingId) {
+    const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
     return {
       success: true,
       data: response.data,
     };
-  } catch (error) {
-    console.error('解绑QQ失败:', error);
-    throw error;
   }
+  throw new Error(
+    '解绑QQ需要第三方绑定记录 id（DELETE /auth/third-party/{id}/unbind/），当前无此参数，已拒绝调用'
+  );
 };
 
 /**
@@ -1057,6 +1021,7 @@ const authApi = {
   updateProfile,
   changePassword,
   resetPassword,
+  verifyResetCode,
   sendVerificationCode,
   loginWithCode,
   wechatLogin,

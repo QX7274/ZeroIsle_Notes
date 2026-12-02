@@ -46,7 +46,7 @@
 | GAP-LIST-UI-001 | P0 | DONE | 移动端/核心笔记 | 首页列表消费轻量 summary（不含 content/pages/strokeData）并在需要时按 id 延迟加载正文 | 2026-09-29 Mac + 模拟器 | `notePreview` 写入侧打标（createNote/updateNote/saveOfflineNote/importNote）、`toNoteSummary` 增加 previewText/hasPages/hasStrokeData、`NOTE_SUMMARY_FIELDS` 补 19 个小标量字段、HomeScreen `loadNotesListPayload` 优先 summary 并自动回退、正文按 id 延迟加载、存量回填入口 + 未打标自愈；设备链路 `3/3 未打标 → 回填 3 条 → 自动重载 → `使用轻量 summary 列表，条数: 3`，点击可进 `screen.pagedCanvas`（`.local/android-evidence/round68_*.{xml,png}`）；`jest src/screens/common src/services/notes` 41 tests | Windows 平板真机补同链路证据；直写 Realm 入口打标见 `RISK-LIST-UNTAGGED-001` |
 | GAP-PERF-GATE-001 | P1 | DONE | 移动端/验证 | 把「10 万条下每页只物化一页」固化为可持续回归门禁 | 2026-09-29 Mac | `src/tests/perf/listMaterializationBudget.test.js`：34 例覆盖 Note 六个入口、AIChat、MindMap/InfiniteCanvas/KnowledgeGraph、SearchIndex、realmService 与 12 个同构 find*ByUser 入口，全部用确定性 materialized 断言；含历史写法 `100000` 对照用例守护灵敏度；`src/tests/perf/README.md` 记录基线表与真机量化步骤 | 在 Windows 平板执行 README 第 5 节的真机 P95/FPS/Heap 采集并回填 |
 
-| GAP-API-CONTRACT-001 | P0 | IN_PROGRESS | 前端/后端 | 客户端端点必须能在服务端 resolve，禁止 catch 后伪造成功 | 本轮 | 新增 `scripts/api_contract.py` + `backend/tests/test_api_contract.py`（棘轮，基线 36 条）；已修 constants/api.js 全表、notes/reminders 双段前缀、搜索/KG 缺失键、document-converter 路径、userApi 登录路径等；见 `docs/API契约缺陷池.md` | 按大功能逐块清基线（笔记→搜索→提醒→AI→社区），并为后端缺失的 favorite/tags-search/community activity 等补接口或下线入口 |
+| GAP-API-CONTRACT-001 | P0 | DONE | 前端/后端 | 客户端端点必须能在服务端 resolve，禁止 catch 后伪造成功 | 本轮 | `scripts/api_contract.py` + `backend/tests/test_api_contract.py`（棘轮）；基线 36 → 0（仅剩 1 条 `root_only` 误报）：constants/api.js 全表、notes/reminders 双段前缀、搜索/KG/AI/社区/版本/分享、favorite、sync status、文档转换 note_id、auth 4 条与 fileApi/upload 死代码均已处置；见 `docs/API契约缺陷池.md` | — |
 
 ## 3. 已完成里程碑（保留最少）
 | GAP ID | 状态 | 结论 | 提交 |

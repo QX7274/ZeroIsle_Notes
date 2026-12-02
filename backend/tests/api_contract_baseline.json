@@ -1,14 +1,3 @@
 [
-  "src/config/api.js::/ai-assistant/",
-  "src/config/api.js::/auth/email/verify/",
-  "src/config/api.js::/auth/password/verify-reset-code/",
-  "src/config/api.js::/auth/unbind/qq/",
-  "src/config/api.js::/auth/unbind/wechat/",
-  "src/services/api/fileApi.js::/files/",
-  "src/services/api/fileApi.js::/files/${id}/",
-  "src/services/api/fileApi.js::/files/${id}/download/",
-  "src/services/api/fileApi.js::/files/upload/",
-  "src/services/api/fileApi.js::/notes/${noteId}/files/",
-  "src/services/upload/uploadService.js::/${item.collection}/${item.recordId}/upload",
-  "src/services/upload/uploadService.js::/upload"
+  "src/config/api.js::/ai-assistant/"
 ]

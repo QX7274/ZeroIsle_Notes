@@ -382,6 +382,168 @@ const getAllNotesSummaries = async ({ skip, limit } = {}) => {
   }
 };
 
+// ===== 文档转换（Word/PPT → PDF）辅助 =====
+// 后端 convert 为异步任务：POST 返回 202 + task_id/status_url，需轮询 status 拿到 pdf_url。
+const CONVERT_POLL_INTERVAL_MS = 1500;
+const CONVERT_POLL_MAX_ATTEMPTS = 60; // ≈90s 上限
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 转换/状态/下载接口都要求鉴权，这里尽力取到 Bearer token（取不到则不阻断，交由后端返回 401）
+const getAuthHeaders = async () => {
+  try {
+    const tokenService = require('../auth/tokenService').default;
+    const tokenData = await tokenService.getAccessToken();
+    const token = tokenData && (tokenData.token || tokenData.access_token);
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch (error) {
+    console.warn('获取鉴权令牌失败，转换请求将不带 Authorization:', error && error.message);
+    return {};
+  }
+};
+
+const resolveAbsoluteUrl = (maybeRelative) => {
+  if (!maybeRelative) {
+    return maybeRelative;
+  }
+  if (/^https?:\/\//i.test(maybeRelative)) {
+    return maybeRelative;
+  }
+  return `${API_URL}${maybeRelative.startsWith('/') ? '' : '/'}${maybeRelative}`;
+};
+
+const isNetworkFailure = (error) => {
+  const message = (error && error.message) || '';
+  return message.includes('Network request failed') || message.includes('Failed to fetch');
+};
+
+const buildNetworkFailureError = () => {
+  return new Error(
+    '无法连接到后端服务，请检查：\n\n' +
+      `1. 后端是否运行在: ${API_URL}\n` +
+      '2. 手机/平板是否与电脑在同一网络\n' +
+      '3. 防火墙是否阻止了连接\n' +
+      '4. 文件是否可以正常访问',
+  );
+};
+
+// 轮询转换任务，直到 completed（返回任务对象）或 failed/超时（抛错）
+const pollConversionTask = async (taskId, statusUrl, authHeaders) => {
+  const url =
+    resolveAbsoluteUrl(statusUrl) ||
+    `${API_URL}/api/v1/document-converter/status/${taskId}/`;
+
+  for (let attempt = 0; attempt < CONVERT_POLL_MAX_ATTEMPTS; attempt += 1) {
+    const response = await fetch(url, { method: 'GET', headers: authHeaders });
+    if (!response.ok) {
+      let errorText = '';
+      try {
+        errorText = await response.text();
+      } catch (e) {
+        errorText = '无法读取错误信息';
+      }
+      throw new Error(`查询转换任务状态失败 (${response.status}): ${errorText}`);
+    }
+
+    const payload = await response.json();
+    if (!payload || payload.success === false) {
+      throw new Error(
+        (payload && (payload.error || payload.message)) || '转换任务状态查询失败',
+      );
+    }
+
+    // 后端返回 { success, data: task }；兼容直接返回 task 的情况
+    const task = payload.data || payload;
+    const status = task && task.status;
+
+    if (status === 'completed') {
+      return task;
+    }
+    if (status === 'failed') {
+      throw new Error(
+        task.error_message || task.error || '文档转换任务失败',
+      );
+    }
+
+    if (attempt < CONVERT_POLL_MAX_ATTEMPTS - 1) {
+      await sleep(CONVERT_POLL_INTERVAL_MS);
+    }
+  }
+
+  throw new Error(`文档转换超时（已轮询 ${CONVERT_POLL_MAX_ATTEMPTS} 次仍未完成）`);
+};
+
+// 上传文件到后端转换服务（带 note_id），轮询任务，下载 PDF 到本地。
+const convertDocumentToPdf = async ({ uploadUri, fileName, mimeType, serverNoteId }) => {
+  const authHeaders = await getAuthHeaders();
+
+  const uploadFormData = new FormData();
+  uploadFormData.append('file', { uri: uploadUri, type: mimeType, name: fileName });
+  // 后端要求 note_id 指向服务端已存在的 Note（Note.objects.get(id=note_id, user=request.user)）
+  if (serverNoteId) {
+    uploadFormData.append('note_id', serverNoteId);
+  }
+
+  const response = await fetch(`${API_URL}/api/v1/document-converter/convert/`, {
+    method: 'POST',
+    headers: authHeaders,
+    // 不要手动设置 Content-Type，交给 fetch 生成 multipart boundary
+    body: uploadFormData,
+  });
+
+  if (!response.ok) {
+    let errorText = '';
+    try {
+      errorText = await response.text();
+    } catch (e) {
+      errorText = '无法读取错误信息';
+    }
+    throw new Error(`后端转换失败 (${response.status}): ${errorText}`);
+  }
+
+  const accepted = await response.json();
+  if (!accepted || accepted.success === false) {
+    throw new Error((accepted && accepted.error) || '文档转换任务提交失败');
+  }
+
+  const taskId = accepted.task_id;
+  if (!taskId) {
+    throw new Error('转换任务已提交但响应缺少 task_id（契约异常，见 docs/API契约缺陷池.md）');
+  }
+
+  const task = await pollConversionTask(taskId, accepted.status_url, authHeaders);
+
+  if (!task.pdf_url) {
+    throw new Error(
+      '转换任务已完成但响应缺少 pdf_url，无法下载结果（见 docs/API契约缺陷池.md）',
+    );
+  }
+
+  const pdfFileName = fileName.replace(/\.(docx?|pptx?)$/i, '.pdf');
+  const pdfPath = `${RNFS.DocumentDirectoryPath}/${pdfFileName}`;
+
+  const downloadJob = RNFS.downloadFile({
+    fromUrl: resolveAbsoluteUrl(task.pdf_url),
+    toFile: pdfPath,
+    // 预签名 URL 公开可下载；本地下载模式需要鉴权头
+    headers: task.download_mode === 'presigned' ? {} : authHeaders,
+  });
+  if (!downloadJob || !downloadJob.promise) {
+    throw new Error('无法启动转换结果下载');
+  }
+  const downloadResult = await downloadJob.promise;
+  if (
+    !downloadResult ||
+    (downloadResult.statusCode && downloadResult.statusCode >= 400)
+  ) {
+    throw new Error(
+      `下载转换后的PDF失败 (statusCode=${downloadResult && downloadResult.statusCode})`,
+    );
+  }
+
+  return { pdfPath, pdfFileName, task };
+};
+
 /**
  * 导入笔记
  * @param {FormData} formData - 包含文件的表单数据
@@ -482,90 +644,96 @@ const importNote = async (formData) => {
     let originalFileTypeForPPT = null;
     let originalFileNameForPPT = null;
 
-    // ✅ 处理Word文档：上传到后端转换为PDF
+    // 永久本地 ID（PDF/普通文件在此后创建；Word/PPT 需提前落库上行，见下）
+    let noteId;
+    // 服务端笔记 UUID：转换接口要求 note_id 指向服务端已存在的笔记
+    let serverNoteId = null;
+
+    // ✅ Word/PPT：先落库并上行到服务端，取得 server_id 作为转换接口的 note_id
+    if (
+      fileType === 'word' || fileType === 'doc' || fileType === 'docx' ||
+      fileType === 'ppt' || fileType === 'pptx'
+    ) {
+      try {
+        const realm = await realmService.getRealm();
+        const existingNote = realm
+          .objects('Note')
+          .filtered('pdfPath == $0 OR file_uri == $0 OR file_path == $0', fileUri)[0];
+
+        if (existingNote) {
+          noteId = existingNote._id;
+          if (existingNote.is_deleted) {
+            realm.write(() => {
+              existingNote.is_deleted = false;
+              existingNote.deleted_at = null;
+              existingNote.updated_at = new Date();
+            });
+          }
+        } else {
+          noteId = realmService.createObjectId();
+          realm.write(() => {
+            realm.create('Note', withPreviewMetadata({
+              _id: noteId,
+              title: formData.title || fileName || '未命名文件',
+              type: fileType,
+              file_type: fileType,
+              file_uri: fileUri,
+              file_path: fileUri,
+              file_name: fileName,
+              pdfPath: null,
+              created_at: new Date(),
+              updated_at: new Date(),
+            }), 'modified');
+          });
+        }
+
+        const noteForUpload =
+          (realm.objectForPrimaryKey && realm.objectForPrimaryKey('Note', noteId)) ||
+          { _id: noteId, title: formData.title || fileName || '未命名文件', content: '' };
+        const pushResult = await pushNoteSafe(noteForUpload, realm);
+        serverNoteId = (pushResult && pushResult.serverId) || toServerNoteId(noteId);
+        console.log(
+          '[notesApi] 文档转换前已落库并上行 -> 本地ID:', noteId,
+          '服务端ID:', serverNoteId,
+          '上行结果:', pushResult && (pushResult.pushed ? 'pushed' : pushResult.reason),
+        );
+      } catch (prepError) {
+        console.error('❌ [notesApi] 文档转换前落库/上行失败:', prepError);
+        throw prepError;
+      }
+    }
+
+    // ✅ 处理Word文档：上传到后端转换为PDF（异步任务：202 + 轮询 + 下载）
     if (fileType === 'word' || fileType === 'doc' || fileType === 'docx') {
       console.log('📄 检测到Word文档，上传到后端转换为PDF...');
 
       try {
-        const { API_URL } = require('../../config');
-        const RNFS = require('react-native-fs');
         const { Platform } = require('react-native');
-
-        console.log('🔄 上传Word文档到后端转换服务...');
-        console.log('📁 原始文件URI:', fileUri);
 
         // 确保Android平台使用正确的文件URI格式
         let uploadUri = fileUri;
         if (Platform.OS === 'android') {
-          // Android平台需要使用file://协议
           if (!uploadUri.startsWith('file://') && !uploadUri.startsWith('content://')) {
             uploadUri = `file://${uploadUri}`;
           }
         }
-        console.log('📤 上传URI:', uploadUri);
+        console.log('📤 上传URI:', uploadUri, 'note_id:', serverNoteId);
 
-        // 创建FormData上传到后端
-        const uploadFormData = new FormData();
-        uploadFormData.append('file', {
-          uri: uploadUri,
-          type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-          name: fileName,
+        const result = await convertDocumentToPdf({
+          uploadUri,
+          fileName,
+          mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          serverNoteId,
         });
-
-        // 调用后端转换API
-        const apiEndpoint = `${API_URL}/api/v1/document-converter/convert/`;
-        console.log('📡 Word API端点:', apiEndpoint);
-        console.log('📦 上传文件信息:', {
-          name: fileName,
-          uri: uploadUri,
-          type: 'docx',
-        });
-
-        // 注意：不要手动设置Content-Type，让fetch自动处理multipart boundary
-        const response = await fetch(apiEndpoint, {
-          method: 'POST',
-          body: uploadFormData,
-          // 移除Content-Type header，让fetch自动设置boundary
-        });
-
-        console.log('📬 Word响应状态:', response.status, response.statusText);
-
-        if (!response.ok) {
-          let errorText = '';
-          try {
-            errorText = await response.text();
-          } catch (e) {
-            errorText = '无法读取错误信息';
-          }
-          console.error('❌ 后端返回错误:', errorText);
-          throw new Error(`后端转换失败 (${response.status}): ${errorText}`);
-        }
-
-        const conversionResult = await response.json();
-
-        if (!conversionResult.success) {
-          throw new Error(conversionResult.error || 'Word转PDF失败');
-        }
-
-        console.log('✅ Word文档转换成功，页数:', conversionResult.file_info?.pages);
-
-        // 保存转换后的PDF到本地
-        const pdfFileName = fileName.replace(/\.(doc|docx)$/i, '.pdf');
-        const pdfPath = `${RNFS.DocumentDirectoryPath}/${pdfFileName}`;
-
-        // 将base64保存为文件
-        await RNFS.writeFile(pdfPath, conversionResult.pdf_base64, 'base64');
-
-        console.log('💾 PDF已保存到:', pdfPath);
 
         // 保存原始文件类型（用于样式显示）
         originalFileTypeForWord = fileType; // 保存'word'
         originalFileNameForWord = originalFileName; // 使用最开始保存的原始文件名
 
         // 更新fileUri为PDF路径（用于PDF查看器）
-        fileUri = pdfPath;
+        fileUri = result.pdfPath;
         fileType = 'pdf'; // 内部使用PDF查看器
-        fileName = pdfFileName;
+        fileName = result.pdfFileName;
 
         // 标记这是一个转换后的文档，保留原始类型信息
         isConvertedDocument = true;
@@ -577,121 +745,51 @@ const importNote = async (formData) => {
           originalType: originalFileTypeForWord,
           originalName: originalFileNameForWord,
         });
-
       } catch (conversionError) {
         console.error('❌ Word转PDF失败:', conversionError);
         console.error('❌ 错误堆栈:', conversionError.stack);
 
-        // 检查是否是网络连接问题
-        if (conversionError.message.includes('Network request failed') ||
-            conversionError.message.includes('Failed to fetch')) {
-
-          // 提供更详细的诊断信息
-          console.error('🔍 网络诊断:');
-          console.error('  - API_URL:', API_URL);
-          console.error('  - 文件URI:', fileUri);
-          console.error('  - 文件名:', fileName);
-          console.error('  - 文件大小:', fileObj?.size || '未知');
-
-          throw new Error(
-            '无法连接到后端服务，请检查：\n\n' +
-            `1. 后端是否运行在: ${API_URL}\n` +
-            '2. 手机/平板是否与电脑在同一网络\n' +
-            '3. 防火墙是否阻止了连接\n' +
-            '4. 文件是否可以正常访问'
-          );
+        if (isNetworkFailure(conversionError)) {
+          throw buildNetworkFailureError();
         }
 
         throw new Error(`Word文档转换失败: ${conversionError.message}`);
       }
     }
 
-    // ✅ 处理PPT文档：上传到后端转换为PDF
+    // ✅ 处理PPT文档：上传到后端转换为PDF（异步任务：202 + 轮询 + 下载）
     if (fileType === 'ppt' || fileType === 'pptx') {
       console.log('📊 检测到PPT文档，上传到后端转换为PDF...');
 
       try {
-        const { API_URL } = require('../../config');
-        const RNFS = require('react-native-fs');
         const { Platform } = require('react-native');
-
-        console.log('🔄 上传PPT文档到后端转换服务...');
-        console.log('📁 原始文件URI:', fileUri);
 
         // 确保Android平台使用正确的文件URI格式
         let uploadUri = fileUri;
         if (Platform.OS === 'android') {
-          // Android平台需要使用file://协议
           if (!uploadUri.startsWith('file://') && !uploadUri.startsWith('content://')) {
             uploadUri = `file://${uploadUri}`;
           }
         }
-        console.log('📤 上传URI:', uploadUri);
+        console.log('📤 上传URI:', uploadUri, 'note_id:', serverNoteId);
 
-        // 创建FormData上传到后端
-        const uploadFormData = new FormData();
-        uploadFormData.append('file', {
-          uri: uploadUri,
-          type: fileType === 'pptx'
+        const result = await convertDocumentToPdf({
+          uploadUri,
+          fileName,
+          mimeType: fileType === 'pptx'
             ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
             : 'application/vnd.ms-powerpoint',
-          name: fileName,
+          serverNoteId,
         });
-
-        // 调用后端转换API
-        const apiEndpoint = `${API_URL}/api/v1/document-converter/convert/`;
-        console.log('📡 PPT API端点:', apiEndpoint);
-        console.log('📦 上传文件信息:', {
-          name: fileName,
-          uri: uploadUri,
-          type: fileType,
-        });
-
-        // 注意：不要手动设置Content-Type，让fetch自动处理multipart boundary
-        const response = await fetch(apiEndpoint, {
-          method: 'POST',
-          body: uploadFormData,
-          // 移除Content-Type header，让fetch自动设置boundary
-        });
-
-        console.log('📬 PPT响应状态:', response.status, response.statusText);
-
-        if (!response.ok) {
-          let errorText = '';
-          try {
-            errorText = await response.text();
-          } catch (e) {
-            errorText = '无法读取错误信息';
-          }
-          console.error('❌ 后端返回错误:', errorText);
-          throw new Error(`后端转换失败 (${response.status}): ${errorText}`);
-        }
-
-        const conversionResult = await response.json();
-
-        if (!conversionResult.success) {
-          throw new Error(conversionResult.error || 'PPT转PDF失败');
-        }
-
-        console.log('✅ PPT文档转换成功，页数:', conversionResult.file_info?.pages);
-
-        // 保存转换后的PDF到本地
-        const pdfFileName = fileName.replace(/\.(ppt|pptx)$/i, '.pdf');
-        const pdfPath = `${RNFS.DocumentDirectoryPath}/${pdfFileName}`;
-
-        // 将base64保存为文件
-        await RNFS.writeFile(pdfPath, conversionResult.pdf_base64, 'base64');
-
-        console.log('💾 PDF已保存到:', pdfPath);
 
         // 保存原始文件类型（用于样式显示）
         originalFileTypeForPPT = fileType; // 保存'ppt'或'pptx'
         originalFileNameForPPT = originalFileName; // 使用最开始保存的原始文件名
 
         // 更新fileUri为PDF路径（用于PDF查看器）
-        fileUri = pdfPath;
+        fileUri = result.pdfPath;
         fileType = 'pdf'; // 内部使用PDF查看器
-        fileName = pdfFileName;
+        fileName = result.pdfFileName;
 
         // 标记这是一个转换后的文档，保留原始类型信息
         isConvertedDocument = true;
@@ -703,29 +801,12 @@ const importNote = async (formData) => {
           originalType: originalFileTypeForPPT,
           originalName: originalFileNameForPPT,
         });
-
       } catch (conversionError) {
         console.error('❌ PPT转PDF失败:', conversionError);
         console.error('❌ 错误堆栈:', conversionError.stack);
 
-        // 检查是否是网络连接问题
-        if (conversionError.message.includes('Network request failed') ||
-            conversionError.message.includes('Failed to fetch')) {
-
-          // 提供更详细的诊断信息
-          console.error('🔍 网络诊断:');
-          console.error('  - API_URL:', API_URL);
-          console.error('  - 文件URI:', fileUri);
-          console.error('  - 文件名:', fileName);
-          console.error('  - 文件大小:', fileObj?.size || '未知');
-
-          throw new Error(
-            '无法连接到后端服务，请检查：\n\n' +
-            `1. 后端是否运行在: ${API_URL}\n` +
-            '2. 手机/平板是否与电脑在同一网络\n' +
-            '3. 防火墙是否阻止了连接\n' +
-            '4. 文件是否可以正常访问'
-          );
+        if (isNetworkFailure(conversionError)) {
+          throw buildNetworkFailureError();
         }
 
         throw new Error(`PPT文档转换失败: ${conversionError.message}`);
@@ -735,7 +816,7 @@ const importNote = async (formData) => {
     // ✅ 立即在数据库中创建或查找 Note 记录，获取永久 ID
     console.log('📌 [notesApi] 开始创建/查找永久 Note 记录，文件URI:', fileUri);
 
-    let noteId;
+    if (!noteId) {
     try {
       const realmService = require('../database/realmService').default;
       const realm = await realmService.getRealm();
@@ -782,6 +863,7 @@ const importNote = async (formData) => {
     } catch (error) {
       console.error('❌ [notesApi] 创建/查找 Note 失败，禁止生成临时ID:', error);
       throw error;
+    }
     }
 
     // 创建metadata对象（填充文件大小与PDF页数）

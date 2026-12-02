@@ -330,18 +330,21 @@ const userApi = {
 
   /**
    * 解绑微信
+   * 后端只提供按绑定记录主键的解绑：DELETE /auth/third-party/{pk}/unbind/。
+   * @param {string|number} bindingId - 第三方绑定记录 id（真实接口必需）
    * @returns {Promise} - 解绑结果
    */
-  unbindWechat: async () => {
-    try {
-      const response = await instance.post(API_ENDPOINTS.AUTH.UNBIND_WECHAT);
+  unbindWechat: async (bindingId) => {
+    if (bindingId) {
+      const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
       return {
         success: true,
         data: response.data,
       };
-    } catch (error) {
-      throw error;
     }
+    throw new Error(
+      '解绑微信需要第三方绑定记录 id（DELETE /auth/third-party/{id}/unbind/），当前无此参数，已拒绝调用'
+    );
   },
 
   /**
@@ -363,18 +366,21 @@ const userApi = {
 
   /**
    * 解绑QQ
+   * 后端只提供按绑定记录主键的解绑：DELETE /auth/third-party/{pk}/unbind/。
+   * @param {string|number} bindingId - 第三方绑定记录 id（真实接口必需）
    * @returns {Promise} - 解绑结果
    */
-  unbindQQ: async () => {
-    try {
-      const response = await instance.post(API_ENDPOINTS.AUTH.UNBIND_QQ);
+  unbindQQ: async (bindingId) => {
+    if (bindingId) {
+      const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
       return {
         success: true,
         data: response.data,
       };
-    } catch (error) {
-      throw error;
     }
+    throw new Error(
+      '解绑QQ需要第三方绑定记录 id（DELETE /auth/third-party/{id}/unbind/），当前无此参数，已拒绝调用'
+    );
   },
 };
 

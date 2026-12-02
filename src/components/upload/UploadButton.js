@@ -2,6 +2,9 @@
  * 上传按钮组件
  * 提供数据上传功能的UI组件
  * Refactored with Design Tokens
+ *
+ * DEPRECATED / 未被使用：本组件没有被任何 screen 或 navigation 渲染（死代码），
+ * 且其依赖的 uploadService 已改为废弃抛错桩。保留仅为历史引用；不要在新功能中使用。
  */
 
 import React, { useState, useEffect } from 'react';

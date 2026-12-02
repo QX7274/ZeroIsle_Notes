@@ -22,7 +22,7 @@ system Python or a repo `.venv`. Always pass `-X utf8`.
 export PATH=/opt/anaconda3/envs/ZeroIsle/bin:$PATH
 
 # main backend — MUST run from repo root (pytest.ini pins backend.settings.testing + pythonpath).
-python -X utf8 -m pytest -q                    # 21 passed, 2 skipped (~13s)
+python -X utf8 -m pytest -q                    # only backend/tests (fast gate)
 python -X utf8 -m pytest -q backend/notes/tests # per-app suites live here, not under backend/tests
 ```
 
@@ -31,6 +31,9 @@ python -X utf8 -m pytest -q backend/notes/tests # per-app suites live here, not 
   `UnicodeDecodeError` (24 collection errors, 380 collected). The root `pytest.ini` is what makes the root run work.
 - Root `pytest.ini` `testpaths = backend/tests`, so a bare root run only covers ~23 tests. Module suites under
   `backend/<app>/tests/` must be named explicitly (`backend/notes/tests`, `backend/users/tests`, `backend/sync/tests`).
+- Do **not** combine `backend/tests/test_enhanced_search.py` with other suites in one pytest invocation: its
+  `setUp` calls `mongoengine.disconnect_all()` and reconnects to db `test_db`, so later tests see the wrong database
+  (notes tag/serializer tests then fail with missing data). Run it separately, or that file last.
 
 ```bash
 # admin backoffice — MUST run inside admin_system/backend (own pytest.ini, admin_backend.settings)
@@ -122,12 +125,12 @@ Gate (do this after any endpoint/service change):
 python -X utf8 scripts/api_contract.py                                  # resolve every client path
 python -X utf8 -m pytest -q backend/tests/test_api_contract.py          # ratchet vs baseline
 ```
-Known gaps live in `backend/tests/api_contract_baseline.json` (currently 12) — adding unreachable endpoints
-fails the test; fix paths, then `--update-baseline` to shrink it. Full defect ledger: `docs/API契约缺陷池.md`.
+Known gaps live in `backend/tests/api_contract_baseline.json` (currently 0 miss + 1 `root_only` false positive)
+— adding unreachable endpoints fails the test; fix paths, then `--update-baseline` to shrink it. Full defect ledger: `docs/API契约缺陷池.md`.
 
 When auditing "is this feature real?": a green unit test that asserts a URL string proves nothing. Fallbacks
-that `catch` and return `{success:true}` (e.g. `tagApi`, `fileApi` local-adapter fallback) hide 404s/500s —
-treat those as broken, not working.
+that `catch` and return `{success:true}` hide 404s/500s. `tagApi` now rethrows whenever online and only falls
+back to the local adapter offline; treat any remaining unconditional local-success fallback as broken.
 
 ## Admin system caveats (read before touching it)
 

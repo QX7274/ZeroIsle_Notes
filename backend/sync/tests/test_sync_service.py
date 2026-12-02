@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import MagicMock, patch
 from datetime import timedelta
+import uuid
 
-from bson import ObjectId
 from django.utils import timezone
 
 # Mock Django settings
@@ -47,7 +47,7 @@ class SyncServiceTests(unittest.TestCase):
         """Test syncing new documents from the client."""
         client_docs = [
             {
-                '_id': 'client_new_1',
+                '_id': str(uuid.uuid4()),
                 'title': 'new doc 1',
                 'client_updated_at': timezone.now().isoformat(),
             },
@@ -67,12 +67,12 @@ class SyncServiceTests(unittest.TestCase):
         # 当前实现统一走 UpdateOne(..., upsert=True)（新文档即 upsert 插入）
         self.assertEqual(operations[0].__class__.__name__, 'UpdateOne')
         self.assertTrue(getattr(operations[0], '_upsert', False), '新文档应通过 upsert 写入')
-        self.assertEqual(operations[0]._filter['user_id'], 'test_user')
+        self.assertEqual(operations[0]._filter['user'], 'test_user')
         self.assertEqual(result['data']['details'][0]['decision'], 'upsert')
 
     def test_sync_documents_conflict_resolution_server_wins(self):
         """Test conflict resolution with 'server' strategy (client changes are rejected)."""
-        doc_id = ObjectId()
+        doc_id = uuid.uuid4()
         server_time = timezone.now()
         client_time = server_time - timedelta(hours=1)  # Client is older
 
@@ -103,7 +103,7 @@ class SyncServiceTests(unittest.TestCase):
 
     def test_sync_documents_conflict_resolution_client_wins(self):
         """Test conflict resolution with 'client' strategy (client changes are forced)."""
-        doc_id = ObjectId()
+        doc_id = uuid.uuid4()
         server_time = timezone.now()
         client_time = server_time - timedelta(hours=1)
 
@@ -136,7 +136,7 @@ class SyncServiceTests(unittest.TestCase):
 
     def test_sync_documents_conflict_resolution_latest_wins(self):
         """Test conflict resolution where the latest timestamp wins."""
-        doc_id = ObjectId()
+        doc_id = uuid.uuid4()
         server_time = timezone.now()
         client_time = server_time + timedelta(hours=1)  # Client is newer
 
@@ -168,7 +168,7 @@ class SyncServiceTests(unittest.TestCase):
 
     def test_sync_deleted_docs(self):
         """Test that documents marked for deletion are removed."""
-        doc_id_to_delete = ObjectId()
+        doc_id_to_delete = uuid.uuid4()
         deleted_docs = [{'_id': str(doc_id_to_delete), '_operation': 'delete'}]
 
         self._set_bulk_result(deleted=1)
@@ -181,7 +181,7 @@ class SyncServiceTests(unittest.TestCase):
         operations = self.mock_collection.bulk_write.call_args[0][0]
         self.assertEqual(len(operations), 1)
         self.assertEqual(operations[0].__class__.__name__, 'DeleteOne')
-        self.assertEqual(operations[0]._filter, {'_id': doc_id_to_delete, 'user_id': 'test_user'})
+        self.assertEqual(operations[0]._filter, {'_id': doc_id_to_delete, 'user': 'test_user'})
         self.assertEqual(result['data']['details'][0]['status'], 'deleted')
 
 

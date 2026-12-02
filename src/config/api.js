@@ -41,16 +41,18 @@ export const API_ENDPOINTS = {
     PROFILE: '/auth/profile/',
     CHANGE_PASSWORD: '/auth/password/change/',
     RESET_PASSWORD: '/auth/password/reset/',
-    VERIFY_RESET_CODE: '/auth/password/verify-reset-code/',
-    VERIFY_EMAIL: '/auth/email/verify/',
+    // 契约门禁说明（以下 4 个后端并不存在，已删除常量，调用方改为显式报错）：
+    // 1) 密码重置没有"独立验证验证码"接口：验证码在 POST /auth/password/reset/
+    //    时由 PasswordResetSerializer 一次性校验，故移除 VERIFY_RESET_CODE。
+    // 2) 后端没有"邮箱验证"接口（VERIFY_EMAIL 原本也无人调用），已移除。
+    // 3) 第三方解绑只提供按绑定记录主键的 DELETE /auth/third-party/{pk}/unbind/，
+    //    原先无参的 UNBIND_WECHAT/UNBIND_QQ 后端不存在，已移除；调用方需传绑定记录 id。
     // 当前后端正式口径：发送验证码接口为 /auth/verification-code/
     SEND_VERIFICATION_CODE: '/auth/verification-code/',
     BIND_EMAIL: '/auth/bind/email/',
     BIND_PHONE: '/auth/bind/phone/',
     BIND_WECHAT: '/auth/bind/wechat/',
     BIND_QQ: '/auth/bind/qq/',
-    UNBIND_WECHAT: '/auth/unbind/wechat/',
-    UNBIND_QQ: '/auth/unbind/qq/',
   },
 
   // 笔记相关（后端挂载 api/v1/notes/，DRF router 资源名也是 notes → /notes/notes/）

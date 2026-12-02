@@ -1,7 +1,24 @@
 // Note Version API (JS)
 // Provides list, compare, restore, auto-save endpoints wrappers
+//
+// 注意（真实契约）：后端 NoteVersionViewSet 按**服务端笔记 id（UUID）**查（见
+// backend/notes/views/version.py:63/108/179/200），而 RN 本地笔记 id 是 Mongo ObjectId
+// 十六进制串。故所有「按笔记」的方法先把入参经 noteUplink.toServerNoteId 确定性派生
+// 服务端 UUID；若入参本身已是 UUID 则原样使用。版本自身 id（compare/restore）不映射。
 
 import apiClient from './apiClient';
+import { toServerNoteId } from '../notes/noteUplink';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** 本地笔记 id → 服务端 UUID；已是 UUID 则原样返回。 */
+const resolveNoteId = noteId => {
+  if (noteId === undefined || noteId === null || noteId === '') {
+    return noteId;
+  }
+  const value = String(noteId);
+  return UUID_RE.test(value) ? value : toServerNoteId(value);
+};
 
 const normalizePage = (resp) => {
   // DRF pagination shape: { count, next, previous, results }
@@ -31,7 +48,7 @@ const wrapError = (e) => {
 export async function getVersions(noteId, { page = 1, pageSize = 20, signal } = {}) {
   try {
     const res = await apiClient.get('/notes/versions/', {
-      params: { note_id: noteId, page, page_size: pageSize },
+      params: { note_id: resolveNoteId(noteId), page, page_size: pageSize },
       signal,
     });
     return normalizePage(res);
@@ -42,6 +59,7 @@ export async function getVersions(noteId, { page = 1, pageSize = 20, signal } = 
 
 export async function compareVersions(fromId, toId, { signal } = {}) {
   try {
+    // fromId/toId 是版本自身 id，不是笔记 id，无需映射。
     const res = await apiClient.get('/notes/versions/compare/', {
       params: { from_id: fromId, to_id: toId },
       signal,
@@ -54,6 +72,7 @@ export async function compareVersions(fromId, toId, { signal } = {}) {
 
 export async function restoreVersion(versionId, { signal } = {}) {
   try {
+    // versionId 是版本自身 id，不是笔记 id，无需映射。
     const res = await apiClient.post(`/notes/versions/${versionId}/restore/`, null, { signal });
     return res; // restored_to_version
   } catch (e) {
@@ -64,7 +83,7 @@ export async function restoreVersion(versionId, { signal } = {}) {
 export async function getLatestAutoSave(noteId, { signal } = {}) {
   try {
     const res = await apiClient.get('/notes/versions/auto_save/', {
-      params: { note_id: noteId },
+      params: { note_id: resolveNoteId(noteId) },
       signal,
     });
     return res;
@@ -78,7 +97,11 @@ export async function getLatestAutoSave(noteId, { signal } = {}) {
 
 export async function createAutoSave({ note, title, content }, { signal } = {}) {
   try {
-    const res = await apiClient.post('/notes/versions/create_auto_save/', { note, title, content }, { signal });
+    const res = await apiClient.post(
+      '/notes/versions/create_auto_save/',
+      { note: resolveNoteId(note), title, content },
+      { signal },
+    );
     return res;
   } catch (e) {
     throw wrapError(e);

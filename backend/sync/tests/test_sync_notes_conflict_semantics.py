@@ -17,8 +17,8 @@ sync_notes 冲突计数语义（RISK-BE-009）单元测试
 from datetime import timedelta
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
+import uuid
 
-from bson import ObjectId
 from django.utils import timezone
 
 from ..services import sync_service as sync_service_module
@@ -51,7 +51,7 @@ class SyncNotesConflictSemanticsTests(TestCase):
 
     def _sync(self, strategy, client_offset_seconds=0):
         """构造「服务端 updated_at = now、客户端 updated_at = now + offset」的单条同步。"""
-        doc_id = ObjectId()
+        doc_id = uuid.uuid4()
         server_time = timezone.now()
         client_time = server_time + timedelta(seconds=client_offset_seconds)
 
@@ -159,7 +159,7 @@ class SyncNotesConflictSemanticsTests(TestCase):
     # ---------- 矩阵：删除类同步 => 0 ----------
 
     def test_delete_operation_counts_no_conflict_and_marks_applied(self):
-        doc_id = ObjectId()
+        doc_id = uuid.uuid4()
         self.collection.find.return_value = [{'_id': doc_id, 'updated_at': timezone.now()}]
         self._set_bulk_result(deleted=1)
 
@@ -185,8 +185,8 @@ class SyncNotesConflictSemanticsTests(TestCase):
     # ---------- details 判别能力 ----------
 
     def test_details_distinguish_resolved_divergence_from_unapplied_change(self):
-        resolved_id = ObjectId()
-        ignored_id = ObjectId()
+        resolved_id = uuid.uuid4()
+        ignored_id = uuid.uuid4()
         server_time = timezone.now()
 
         client_docs = [
@@ -222,10 +222,10 @@ class SyncNotesConflictSemanticsTests(TestCase):
         self.assertEqual(ignored['reason'], 'client_change_not_applied')
 
     def test_every_detail_entry_exposes_conflict_and_diverged_flags(self):
-        processed_id = ObjectId()
-        ignored_id = ObjectId()
-        delete_id = ObjectId()
-        failed_id = ObjectId()
+        processed_id = uuid.uuid4()
+        ignored_id = uuid.uuid4()
+        delete_id = uuid.uuid4()
+        failed_id = uuid.uuid4()
         server_time = timezone.now()
 
         client_docs = [

@@ -9,6 +9,7 @@
 
 import logging
 import json
+import uuid
 from datetime import datetime
 from django.utils import timezone
 from django.conf import settings
@@ -39,21 +40,62 @@ class SyncService:
     @staticmethod
     def _normalize_id(id_value):
         """
-        规范化ID为ObjectId
+        规范化笔记 ID 为 UUID 字符串。
 
-        Args:
-            id_value: ID值（可能是字符串或ObjectId）
+        背景：notes 的文档模型（backend/notes/mongodb_models/note.py:17）主键是
+        ``id = UUIDField(primary_key=True)``，集合 ``notes``，用户字段是
+        ``user = ReferenceField(User)``。因此笔记 ID 必须是 UUID，不能是 ObjectId。
 
-        Returns:
-            ObjectId: 规范化的ObjectId
+        约定：
+        - 合法 UUID（uuid.UUID 或可解析的字符串）→ 返回规范化的字符串；
+        - 无法解析 → 返回 None（**绝不随机生成新 ID**，否则会产生孤儿/错配文档）。
+          由调用方（sync_notes）把 None 记为 failed 并写明原因。
+
+        注意：本方法仅用于 notes；reminders/settings 等资源的 id 可能是 ObjectId，
+        它们各自直接使用 ``ObjectId(...)``，不经过本方法，故不受影响。
         """
-        if isinstance(id_value, ObjectId):
-            return id_value
+        if id_value is None:
+            return None
+        if isinstance(id_value, uuid.UUID):
+            return str(id_value)
         try:
-            return ObjectId(id_value)
-        except Exception:
-            # 如果无法转换，生成新的ObjectId
-            return ObjectId()
+            return str(uuid.UUID(str(id_value)))
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    @staticmethod
+    def _resolve_note_owner(user_id):
+        """把传入的 ``user_id`` 解析为 notes.user 可用的引用值。
+
+        ``notes.user`` 是 ReferenceField(User)，存的是 MongoUser 的 ``_id``（UUIDField，
+        默认 binary=True）。生产调用方（sync/views.py）传入的是 Django user id
+        （Django User.id 也是 UUID，但与 MongoUser 的 id 不同），两者靠
+        ``MongoUser.django_user_id`` 关联，因此这里做一次解析：
+
+        1. 按 ``django_user_id`` 找到对应 MongoUser → 使用它的 ``id``（UUID）；
+        2. 找不到映射时，若传入值本身是合法 UUID，则视为已是 MongoUser id 直接使用；
+        3. 都不是则原样返回（保持 mock/旧调用语义，不静默抛错）。
+
+        返回值用于 ``find({'user': <owner>})`` 与写入 ``note['user'] = owner``。
+        python/mongomock 的 uuid 标准表示下使用 uuid.UUID 才能与 mongoengine 落库的
+        Binary(UUID) 引用匹配（字符串无法匹配）。
+        """
+        raw = str(user_id)
+        try:
+            # 延迟导入，避免模块导入期拉起 mongoengine 模型
+            from users.mongodb_models import User as MongoUser
+
+            mongo_user = MongoUser.objects(django_user_id=raw).first()
+            if mongo_user is not None:
+                return mongo_user.id
+        except Exception as e:  # pragma: no cover - 解析失败时降级
+            logger.warning(f"解析用户 {raw} 对应的 MongoUser 失败: {e}")
+
+        try:
+            return uuid.UUID(raw)
+        except (ValueError, TypeError, AttributeError):
+            return user_id
+
 
     @staticmethod
     def _get_server_timestamp():
@@ -85,21 +127,37 @@ class SyncService:
             bulk_operations = []
             server_timestamp = SyncService._get_server_timestamp()
 
-            # 1. 批量获取服务器端笔记状态
-            note_ids_to_check = [SyncService._normalize_id(n.get('_id') or n.get('id')) for n in notes_data if (n.get('_id') or n.get('id'))]
-            server_notes = {str(n['_id']): n for n in notes_collection.find({'_id': {'$in': note_ids_to_check}, 'user_id': user_id})}
+            # notes.user 引用的是 MongoUser（UUIDField），不是 Django user id，也不是
+            # 历史遗留的 pymongo ``user_id`` 字段。先解析出用于查询/写入的 owner 引用值。
+            owner = SyncService._resolve_note_owner(user_id)
+
+            # 1. 批量获取服务器端笔记状态（仅用合法 UUID 的 id 参与查询）
+            note_ids_to_check = []
+            for n in notes_data:
+                raw_id = n.get('_id') or n.get('id')
+                normalized = SyncService._normalize_id(raw_id) if raw_id else None
+                if normalized is not None:
+                    note_ids_to_check.append(uuid.UUID(normalized))
+            server_notes = {str(n['_id']): n for n in notes_collection.find({'_id': {'$in': note_ids_to_check}, 'user': owner})}
 
             for note in notes_data:
                 try:
-                    note_id_str = note.get('_id') or note.get('id')
-                    note_id = SyncService._normalize_id(note_id_str) if note_id_str else ObjectId()
-                    note_id_str = str(note_id)
-                    note['user_id'] = user_id
+                    raw_id = note.get('_id') or note.get('id')
+                    note_id_str = SyncService._normalize_id(raw_id) if raw_id else None
+                    if note_id_str is None:
+                        # 无法解析为 UUID 的 id（例如 'client_new_1'、ObjectId 等）：
+                        # 记为 failed，绝不随机生成新 ID / 写入新文档。
+                        raise ValueError(f"无效的笔记ID: {raw_id!r}（笔记ID必须是合法 UUID）")
+                    note_id = uuid.UUID(note_id_str)
+
+                    # 使用模型实际字段 user，清理历史遗留的 user_id 字段
+                    note.pop('user_id', None)
+                    note['user'] = owner
                     operation = note.get('_operation', 'update')
 
                     if operation == 'delete':
                         # 删除类同步：本地删除按既有契约直接采纳（不参与冲突决策），因此不计 conflict
-                        bulk_operations.append(DeleteOne({'_id': note_id, 'user_id': user_id}))
+                        bulk_operations.append(DeleteOne({'_id': note_id, 'user': owner}))
                         results['details'].append({
                             'id': note_id_str,
                             'status': 'deleted',
@@ -109,9 +167,10 @@ class SyncService:
                         })
                         continue
 
-                    # 移除元数据
+                    # 移除元数据（_id/id 不放进 $set，避免修改不可变字段 _id）
                     client_updated_at_str = note.pop('client_updated_at', None)
                     note.pop('_operation', None); note.pop('updated_at', None); note.pop('created_at', None)
+                    note.pop('_id', None); note.pop('id', None)
 
                     server_note = server_notes.get(note_id_str)
                     decision = 'proceed'
@@ -152,7 +211,7 @@ class SyncService:
                         '$currentDate': {'updated_at': True},
                         '$setOnInsert': {'created_at': server_timestamp}
                     }
-                    bulk_operations.append(UpdateOne({'_id': note_id, 'user_id': user_id}, update_data, upsert=True))
+                    bulk_operations.append(UpdateOne({'_id': note_id, 'user': owner}, update_data, upsert=True))
                     detail = {
                         'id': note_id_str,
                         'status': 'processed',
@@ -170,7 +229,7 @@ class SyncService:
                     results['failed'] += 1
                     # details 统一带 diverged/conflict 判别字段，便于调用方区分四类结果
                     results['details'].append({
-                        'id': note.get('_id', 'unknown'),
+                        'id': raw_id if raw_id is not None else 'unknown',
                         'status': 'failed',
                         'error': str(e),
                         'diverged': False,
@@ -211,14 +270,16 @@ class SyncService:
                 mongodb_service.initialize()
 
             notes_collection = mongodb_service.db.notes
-            query = {'user_id': user_id}
+            owner = SyncService._resolve_note_owner(user_id)
+            query = {'user': owner}
             sort_order = [('updated_at', 1), ('_id', 1)]  # 升序排序
 
             if cursor:
                 try:
-                    last_updated_at_iso, last_id_str = cursor.split('_')
+                    last_updated_at_iso, last_id_str = cursor.split('_', 1)
                     last_updated_at = datetime.fromisoformat(last_updated_at_iso.replace('Z', '+00:00'))
-                    last_id = ObjectId(last_id_str)
+                    # 笔记 id 是 UUID（不是 ObjectId），游标里的 id 用 UUID 解析
+                    last_id = uuid.UUID(last_id_str)
                     query['$or'] = [
                         {'updated_at': {'$gt': last_updated_at}},
                         {
@@ -236,10 +297,12 @@ class SyncService:
                 last_note = notes[-1]
                 next_cursor = f"{last_note['updated_at'].isoformat()}_{str(last_note['_id'])}"
 
-            # 转换ObjectId和datetime为字符串以进行序列化
+            # 转换 UUID / ObjectId / datetime 为字符串以进行序列化
             for note in notes:
-                if '_id' in note and isinstance(note['_id'], ObjectId):
+                if isinstance(note.get('_id'), (uuid.UUID, ObjectId)):
                     note['_id'] = str(note['_id'])
+                if isinstance(note.get('user'), uuid.UUID):
+                    note['user'] = str(note['user'])
                 for field in ['created_at', 'updated_at']:
                     if field in note and isinstance(note[field], datetime):
                         note[field] = note[field].isoformat()
