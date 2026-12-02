@@ -10,6 +10,7 @@ import {
   resolveLocalOwnerId,
 } from '../offline/getNotes';
 import networkErrorService from '../networkErrorService';
+import { networkService } from '../network/networkService';
 import { pushNoteSafe, deleteNoteOnServer, toServerNoteId } from '../notes/noteUplink';
 import RNFS from 'react-native-fs';
 import RNBlobUtil from 'react-native-blob-util';
@@ -285,13 +286,6 @@ const findBackupByVersionId = (backups, versionId) => {
   }
   return null;
 };
-
-const isOfflineUploadError = (error) => Boolean(
-  error?.isOfflineError ||
-  error?.isNetworkError ||
-  error?.code === 'ERR_NETWORK' ||
-  error?.code === 'ECONNABORTED'
-);
 
 const getFormPart = (formData, names) => {
   const parts = Array.isArray(formData?._parts) ? formData._parts : [];
@@ -1341,36 +1335,48 @@ const notesApi = {
   uploadImage: async (imageData, noteId = null) => {
     const image = getFormPart(imageData, ['image', 'file']) || imageData?.image || imageData;
     const resolvedNoteId = noteId || getFormPart(imageData, ['note_id', 'note']);
-    const localUri = image?.uri || image?.fileCopyUri || image?.path || null;
 
     if (!image || !resolvedNoteId) {
       throw new Error('上传图片需要有效的图片文件和笔记ID');
     }
 
+    if (!networkService.isOnline()) {
+      throw new Error('图片上传需要联网，请连接网络后重试');
+    }
+
+    // 后端 attachment 视图按服务端笔记 UUID 查找（backend/notes/views/attachment.py:104）
+    // 本地 id 必须先上行或使用已回写的 metadata.server_id，否则在线也会 404。
+    const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    let serverNoteId = String(resolvedNoteId);
+    if (!UUID_PATTERN.test(serverNoteId)) {
+      const realm = await realmService.getRealm();
+      const note = await getNoteFromRealm(realm, resolvedNoteId);
+      if (!note) {
+        throw new Error('找不到要上传图片的笔记，请先保存笔记');
+      }
+
+      serverNoteId = (note.metadata && note.metadata.server_id) || '';
+      if (!serverNoteId) {
+        const pushed = await pushNoteSafe(note, realm);
+        if (!pushed.pushed) {
+          throw new Error(
+            pushed.reason === 'offline'
+              ? '图片上传需要联网（笔记尚未同步）'
+              : '笔记同步失败，无法上传图片，请稍后重试'
+          );
+        }
+        serverNoteId = pushed.serverId;
+      }
+    }
+
     const payload = new FormData();
     payload.append('file', image);
-    payload.append('note', String(resolvedNoteId));
+    payload.append('note', String(serverNoteId));
 
-    try {
-      const response = await instance.post(API_ENDPOINTS.NOTES.ATTACHMENTS, payload, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      return normalizeAttachmentResponse(response);
-    } catch (error) {
-      if (isOfflineUploadError(error) && localUri) {
-        return {
-          success: true,
-          url: localUri,
-          isOffline: true,
-          attachment: {
-            note: String(resolvedNoteId),
-            file: localUri,
-            isOffline: true,
-          },
-        };
-      }
-      throw error;
-    }
+    const response = await instance.post(API_ENDPOINTS.NOTES.ATTACHMENTS, payload, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return normalizeAttachmentResponse(response);
   },
   autoSaveNote: async (id, noteData = {}) => {
     const realm = await realmService.getRealm();

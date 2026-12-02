@@ -70,8 +70,19 @@ jest.mock('../apiClient', () => ({
   __esModule: true,
   default: {
     post: jest.fn(),
+    put: jest.fn(),
+    delete: jest.fn(),
   },
 }));
+
+jest.mock('../../network/networkService', () => {
+  const isOnline = jest.fn(() => false);
+  return {
+    __esModule: true,
+    default: { isOnline },
+    networkService: { isOnline },
+  };
+});
 
 jest.mock('../../database/realmService', () => ({
   __esModule: true,
@@ -138,11 +149,15 @@ global.FormData = TestFormData;
 
 const notesApi = require('../notesApi').default;
 const SearchIndex = require('../../../models/SearchIndex').default;
+const { toServerNoteId } = require('../../notes/noteUplink');
 
 describe('notesApi P0 contracts', () => {
   beforeEach(() => {
     Object.values(stores).forEach((store) => store.clear());
     apiClient.post.mockReset();
+    apiClient.put.mockReset();
+    apiClient.put.mockResolvedValue({});
+    require('../../network/networkService').networkService.isOnline.mockReturnValue(false);
     SearchIndex.createOrUpdate.mockReset();
     objectIdCounter = 0;
     require('../../database/realmService').default.createObjectId.mockImplementation(() => `generated-${++objectIdCounter}`);
@@ -150,21 +165,37 @@ describe('notesApi P0 contracts', () => {
 
   it('maps editor image fields to the backend attachment contract', async () => {
     apiClient.post.mockResolvedValue({ file: '/media/note-image.png' });
+    apiClient.put.mockResolvedValue({});
+    require('../../network/networkService').networkService.isOnline.mockReturnValue(true);
+    const localNoteId = 'note-1';
+    const serverNoteId = toServerNoteId(localNoteId);
+    realm.create('Note', {
+      _id: localNoteId,
+      title: '图片笔记',
+      content: '',
+      metadata: {},
+      is_synced: false,
+    });
+
     const editorForm = {
       _parts: [
         ['image', { uri: 'file:///tmp/note-image.png', type: 'image/png', name: 'note-image.png' }],
-        ['note_id', 'note-1'],
+        ['note_id', localNoteId],
       ],
     };
 
-    const result = await notesApi.uploadImage(editorForm, 'note-1');
+    const result = await notesApi.uploadImage(editorForm, localNoteId);
 
+    expect(apiClient.put).toHaveBeenCalledWith(
+      `/notes/notes/${serverNoteId}/`,
+      expect.objectContaining({ id: serverNoteId, realm_id: localNoteId }),
+    );
     expect(apiClient.post).toHaveBeenCalledWith(
       '/notes/attachments/',
       expect.objectContaining({
         _parts: [
           ['file', expect.objectContaining({ uri: 'file:///tmp/note-image.png' })],
-          ['note', 'note-1'],
+          ['note', serverNoteId],
         ],
       }),
       expect.objectContaining({
@@ -178,8 +209,8 @@ describe('notesApi P0 contracts', () => {
     });
   });
 
-  it('keeps the local image usable when the attachment request is offline', async () => {
-    apiClient.post.mockRejectedValue(Object.assign(new Error('offline'), { isOfflineError: true }));
+  it('rejects the upload instead of faking success when offline', async () => {
+    require('../../network/networkService').networkService.isOnline.mockReturnValue(false);
     const editorForm = {
       _parts: [
         ['image', { uri: 'content://note-image.png', type: 'image/png', name: 'note-image.png' }],
@@ -187,11 +218,8 @@ describe('notesApi P0 contracts', () => {
       ],
     };
 
-    await expect(notesApi.uploadImage(editorForm, 'note-1')).resolves.toMatchObject({
-      success: true,
-      url: 'content://note-image.png',
-      isOffline: true,
-    });
+    await expect(notesApi.uploadImage(editorForm, 'note-1')).rejects.toThrow(/需要联网/);
+    expect(apiClient.post).not.toHaveBeenCalled();
   });
 
   it('autosaves note content and exposes newest-first local history', async () => {

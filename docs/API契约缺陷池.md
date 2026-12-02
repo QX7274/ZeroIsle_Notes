@@ -156,6 +156,19 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 全量 Jest：**119 套件 / 1090 用例通过**（与下行同步提交同一基线）。
 
 
+## 第八轮已修复（图片/小文件上传假成功）
+
+| 项 | 处置 |
+|---|---|
+| `notesApi.uploadImage` | 后端 `attachment` 视图按**服务端笔记 UUID** 查笔记；改为先取 `metadata.server_id`，没有则 `pushNoteSafe` 上行；FormData 的 `note` 字段发送服务端 UUID。在线失败/离线一律抛可见错误，删除 `{success:true,isOffline:true}` 伪装 |
+| `fileService.uploadFile` | 删除对不存在的 `../firebase/firebaseStorage` 的 import；≤5MB 小文件与 >5MB 大文件统一走服务端分片上传 `_chunkedUpload`，失败抛 `UploadError`（`status/code/isNetworkError`） |
+| `uploadFileToFirebase` | 保留旧名作为兼容别名：`RNFS.stat` 取真实大小后委托分片上传，返回 `remoteUrl/url` |
+| `downloadFileFromFirebase` | 仅接受 `http(s)` 地址，经 `RNFS.downloadFile` 下载；其余地址抛 `DownloadError` |
+| 测试 | `notesApi.test.js` 改为断言服务端 UUID 与离线 reject；新增 `src/services/files/__tests__/fileService.test.js`（4 用例：小文件走服务端/失败抛错/兼容别名/非法下载地址） |
+
+全量 Jest：**120 套件 / 1094 用例通过**；契约 `miss=0`。
+
+
 ## 当前基线（0 miss + 1 root_only）
 
 - `miss` / `double` / `slash` 均为 **0**；`root_only` 只剩 `/ai-assistant/`（组合前缀，非真实调用）。

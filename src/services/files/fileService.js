@@ -6,9 +6,7 @@ import { logService } from '../../utils/logService';
 import RNFS from 'react-native-fs';
 import PDFLib from 'react-native-pdf';
 import { chunkedUploadService } from './chunkedUploadService';
-import { firebaseStorage } from '../firebase/firebaseStorage';
 import Share from 'react-native-share';
-import { Platform } from 'react-native';
 
 // 文件系统操作封装（基于 react-native-fs）
 class FileService {
@@ -304,22 +302,35 @@ class FileService {
         };
       }
 
-      // 2. 对于小文件，使用单次上传并统一返回结构
-      const remotePath = `uploads/${Date.now()}_${safeName}`;
-      const singleResult = await this.uploadFileToFirebase(uri, remotePath, onProgress);
+      // 2. 小文件同样走服务端分片上传（单块完成）；不再依赖仓库中不存在的 Firebase 存储
+      const singleResult = await this._chunkedUpload({
+        uri,
+        name: safeName,
+        type: safeType,
+        size: safeSize,
+        noteId,
+        onProgress,
+      });
+
+      if (!singleResult?.success) {
+        const uploadError = new Error(singleResult?.message || '上传失败');
+        uploadError.name = 'UploadError';
+        uploadError.status = singleResult?.status ?? null;
+        uploadError.code = singleResult?.code || null;
+        uploadError.isNetworkError = !!singleResult?.isNetworkError;
+        throw uploadError;
+      }
 
       return {
         success: true,
-        strategy: 'single',
+        strategy: 'chunked',
         fileName: safeName,
         mimeType: safeType,
         size: safeSize,
         localPath: uri,
-        sessionId: null,
-        fileId: null,
-        remoteUrl: typeof singleResult === 'string'
-          ? singleResult
-          : (singleResult?.url || singleResult?.data?.url || null),
+        sessionId: singleResult?.sessionId || null,
+        fileId: singleResult?.fileId || null,
+        remoteUrl: singleResult?.remoteUrl || singleResult?.url || null,
         raw: singleResult,
       };
     } catch (error) {
@@ -342,19 +353,32 @@ class FileService {
   }
 
   /**
-   * 上传文件到Firebase存储
+   * 上传文件到远端（兼容旧命名）
+   * Firebase 存储模块从未存在于仓库，现统一走服务端分片上传。
    * @param {string} localPath 本地文件路径
-   * @param {string} remotePath 远程存储路径
+   * @param {string} remotePath 远端对象名（仅用于推导文件名）
    * @param {Function} onProgress 进度回调函数
    * @returns {Promise<string>} 下载URL
    */
   async uploadFileToFirebase(localPath, remotePath, onProgress) {
+    logService.warn('Firebase 存储不可用，uploadFileToFirebase 已改用服务端分片上传');
     try {
       await this.initialize();
-      return await firebaseStorage.uploadFile(localPath, remotePath, { onProgress });
+      const stat = await RNFS.stat(localPath);
+      const result = await this._chunkedUpload({
+        uri: localPath,
+        name: String(remotePath || '').split('/').pop() || 'upload',
+        type: 'application/octet-stream',
+        size: Number(stat?.size || 0),
+        onProgress,
+      });
+      if (!result?.success) {
+        throw new Error(result?.message || '上传失败');
+      }
+      return result.remoteUrl || result.url || null;
     } catch (error) {
-      logService.error(`上传文件到Firebase失败: ${localPath}`, error);
-      const normalizedError = this._normalizeServiceError(error, '上传文件到Firebase失败');
+      logService.error(`上传文件失败: ${localPath}`, error);
+      const normalizedError = this._normalizeServiceError(error, '上传文件失败');
       if (['Error', 'FileServiceError'].includes(normalizedError.name)) {
         normalizedError.name = 'UploadError';
       }
@@ -363,8 +387,9 @@ class FileService {
   }
 
   /**
-   * 从Firebase存储下载文件
-   * @param {string} remotePath 远程存储路径
+   * 从远端下载文件（兼容旧命名）
+   * 仅支持 http(s) 地址；不再依赖不存在的 Firebase 存储模块。
+   * @param {string} remotePath 远端 URL
    * @param {string} localPath 本地文件路径
    * @param {Function} onProgress 进度回调函数
    * @returns {Promise<boolean>} 是否成功
@@ -372,10 +397,28 @@ class FileService {
   async downloadFileFromFirebase(remotePath, localPath, onProgress) {
     try {
       await this.initialize();
-      return await firebaseStorage.downloadFile(remotePath, localPath, { onProgress });
+      if (!/^https?:\/\//i.test(String(remotePath || ''))) {
+        const invalidError = new Error(`远程文件地址无效: ${remotePath}`);
+        invalidError.name = 'DownloadError';
+        throw invalidError;
+      }
+
+      const downloadResult = await RNFS.downloadFile({
+        fromUrl: remotePath,
+        toFile: localPath,
+        progress: onProgress
+          ? ({ bytesWritten, contentLength }) => {
+            if (contentLength > 0) {
+              onProgress(bytesWritten / contentLength);
+            }
+          }
+          : undefined,
+      }).promise;
+
+      return downloadResult.statusCode === 200;
     } catch (error) {
-      logService.error(`从Firebase下载文件失败: ${remotePath}`, error);
-      const normalizedError = this._normalizeServiceError(error, '从Firebase下载文件失败');
+      logService.error(`从远端下载文件失败: ${remotePath}`, error);
+      const normalizedError = this._normalizeServiceError(error, '从远端下载文件失败');
       if (['Error', 'FileServiceError'].includes(normalizedError.name)) {
         normalizedError.name = 'DownloadError';
       }
