@@ -143,6 +143,19 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 
 全量 Jest：**118 套件 / 1086 用例通过**；契约门禁仍为 `miss=0`。
 
+## 第七轮已修复（第二套假同步）
+
+`src/services/sync/syncManager.js` 与已废弃的 `src/services/notes/syncService.js` 同类：把 `mongoDBService`（实为本地 Realm 适配器 `src/services/database/mongoDBAdapter.js`）当远端，`syncNotes`/`pullFromServer` 从不发 HTTP，却把本地记录标记 `is_synced=true` 并返回成功；`src/` 内除 `src/services/sync/index.js` 桶导出外无消费者。
+
+| 项 | 处置 |
+|---|---|
+| `syncManager` | 改为兼容层：`syncAll`/`syncNotes`/`syncTags`/`syncCategories`/`syncSettings` 委托 `syncService.sync()`；`pullFromServer` → `syncService.pullChanges()`；`syncPendingOperations` → `syncService.processOfflineQueue()`；删除 `mongoDBService`/`withPreviewMetadata` 依赖与“本地即远端”的 `_upsertCollectionItems`，保留导出与 `_classifyAndLogError` 接线 |
+| 失败语义 | 离线/远端失败原样抛出，不再返回假的 `true` |
+| 测试 | 删除已失效的 `syncManagerRetry.test.js`，新增 `syncManagerDelegation.test.js`（7 用例：委托、按集合统一委托、废弃接口不崩、失败向上抛） |
+
+全量 Jest：**119 套件 / 1090 用例通过**（与下行同步提交同一基线）。
+
+
 ## 当前基线（0 miss + 1 root_only）
 
 - `miss` / `double` / `slash` 均为 **0**；`root_only` 只剩 `/ai-assistant/`（组合前缀，非真实调用）。
