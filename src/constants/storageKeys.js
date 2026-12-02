@@ -45,6 +45,7 @@ export const STORAGE_KEYS = {
   // 离线同步相关
   OFFLINE_OPERATIONS: `${STORAGE_PREFIX}offline_operations`,
   LAST_SYNC_TIME: `${STORAGE_PREFIX}last_sync_time`,
+  SYNC_NOTES_CURSOR: `${STORAGE_PREFIX}sync_notes_cursor`,
   PENDING_REMINDERS: `${STORAGE_PREFIX}pending_reminders`,
   OFFLINE_REMINDERS: `${STORAGE_PREFIX}offline_reminders`,
   ALL_REMINDERS: `${STORAGE_PREFIX}all_reminders`,

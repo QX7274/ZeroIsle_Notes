@@ -12,14 +12,13 @@
 
 import realmService from '../database/realmService';
 import { logService } from '../../utils/logService';
-// 直写 Realm 的笔记入口统一打标预览元数据（RISK-LIST-UNTAGGED-001）
-import { withPreviewMetadata } from '../../models/utils/notePreview';
 import { networkService } from '../network/networkService';
 import apiClient from '../api/apiClient';
 import { SYNC_EVENTS } from './syncEvents';
 import * as syncUtils from './syncUtils';
 import { eventEmitter } from '../utils/eventEmitter';
 import STORAGE_KEYS from '../../constants/storageKeys';
+import { pullNotes } from '../notes/notePull';
 
 class SyncService {
   constructor() {
@@ -27,6 +26,7 @@ class SyncService {
     this.initializationPromise = null;
     this.syncQueue = [];
     this.lastSyncTime = null;
+    this.notesCursor = null;
     this.isSyncing = false;
     this.syncInterval = null;
     this.listeners = [];
@@ -51,6 +51,9 @@ class SyncService {
 
         // 加载上次同步时间
         await this.loadLastSyncTime();
+
+        // 加载笔记下行游标（服务端分页游标，保证多设备增量拉取）
+        await this.loadNotesCursor();
 
         // 加载离线队列
         await this.loadOfflineQueue();
@@ -126,6 +129,50 @@ class SyncService {
     } catch (error) {
       logService.error('保存同步时间失败', error);
       throw error;
+    }
+  }
+
+  /**
+   * 加载笔记下行游标
+   * @private
+   */
+  async loadNotesCursor() {
+    try {
+      const record = await realmService.findOne('StorageItem', { key: STORAGE_KEYS.SYNC_NOTES_CURSOR });
+      this.notesCursor = (record && record.value) || null;
+    } catch (error) {
+      logService.error('加载笔记同步游标失败', error);
+      this.notesCursor = null;
+    }
+  }
+
+  /**
+   * 保存笔记下行游标
+   * @param {string|null} cursor
+   * @private
+   */
+  async saveNotesCursor(cursor) {
+    this.notesCursor = cursor || null;
+    if (!this.notesCursor) {
+      return;
+    }
+    try {
+      const existingRecord = await realmService.findOne('StorageItem', { key: STORAGE_KEYS.SYNC_NOTES_CURSOR });
+      if (existingRecord) {
+        await realmService.update('StorageItem', existingRecord.key, {
+          value: this.notesCursor,
+          updated_at: new Date(),
+        });
+      } else {
+        await realmService.create('StorageItem', {
+          key: STORAGE_KEYS.SYNC_NOTES_CURSOR,
+          value: this.notesCursor,
+          created_at: new Date(),
+          updated_at: new Date(),
+        });
+      }
+    } catch (error) {
+      logService.error('保存笔记同步游标失败', error);
     }
   }
 
@@ -815,33 +862,25 @@ class SyncService {
           .map(op => op.document_id)
       );
 
-      // 处理笔记更新
-      if (data.notes && Array.isArray(data.notes)) {
-        logService.info('从服务器拉取笔记更新', { count: data.notes.length });
-        for (const note of data.notes) {
-          try {
-            if (!note?._id) {
-              summary.notes.failed++;
-              continue;
-            }
-            if (offlineNoteIds.has(note._id)) {
-              logService.info(`跳过笔记更新，因为存在本地未同步的修改: ${note._id}`);
-              summary.notes.skipped++;
-              continue;
-            }
-            const existingNote = await realmService.findOne('Note', { _id: note._id });
-            if (existingNote) {
-              await realmService.update('Note', existingNote._id, note);
-            } else {
-              await realmService.create('Note', withPreviewMetadata(note));
-            }
-            summary.notes.processed++;
-            totalCount++;
-          } catch (noteError) {
-            summary.notes.failed++;
-            logService.error('处理笔记更新失败', noteError);
-          }
-        }
+      // 笔记：走专用分页拉取（/sync/notes/），按 metadata.server_id 对齐两端身份
+      if (offlineNoteIds.size > 0) {
+        logService.info('存在未同步的本地笔记修改', { count: offlineNoteIds.size });
+      }
+      const notesPull = await pullNotes({
+        realmService,
+        cursor: this.notesCursor,
+        isPending: (serverId, existing) =>
+          offlineNoteIds.has(serverId) || !!(existing && offlineNoteIds.has(existing._id)),
+      });
+      if (notesPull.success) {
+        summary.notes.processed += notesPull.pulled;
+        summary.notes.skipped += notesPull.skipped;
+        summary.notes.failed += notesPull.failed;
+        totalCount += notesPull.pulled;
+        await this.saveNotesCursor(notesPull.nextCursor);
+      } else {
+        summary.notes.failed += Math.max(notesPull.failed, 1);
+        logService.error('拉取笔记失败', { error: notesPull.error, errors: notesPull.errors });
       }
 
       // 处理提醒更新
