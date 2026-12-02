@@ -16,8 +16,8 @@ import nativeAudioService from '../../services/audio/nativeAudioService';
 import { withPreviewMetadata } from '../../models/utils/notePreview';
 import { useTheme } from '../../context/ThemeContext';
 import { useDispatch, useSelector } from 'react-redux';
-import { addNote, updateOneNote } from '../../redux/slices/notesSlice';
-import { Card, XiaohongshuCard, DouyinCard, ZhihuCard } from '../../components/common/Card';
+import { addNote } from '../../redux/slices/notesSlice';
+import { XiaohongshuCard, DouyinCard, ZhihuCard } from '../../components/common/Card';
 import ImagePicker from 'react-native-image-picker';
 import uuid from 'react-native-uuid';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
@@ -71,6 +71,16 @@ const CardNoteScreen = ({ route, navigation }) => {
     comments: 0,
     shares: 0,
   });
+
+  // 卡片分享预览使用当前登录用户的昵称/头像，避免写死 via.placeholder 与「用户」
+  useEffect(() => {
+    if (!user) {return;}
+    setCardData(prev => ({
+      ...prev,
+      author: user.nickname || user.username || prev.author,
+      authorAvatar: user.avatar || prev.authorAvatar,
+    }));
+  }, [user]);
 
   const contentInputRef = useRef(null);
   const autoSaveTimeoutRef = useRef(null);
@@ -264,7 +274,8 @@ const CardNoteScreen = ({ route, navigation }) => {
     markNoteOpenedFromParams(route.params);
   }, [route.params]);
 
-  // 监听键盘状态
+  // 监听键盘状态（RISK-NAV-002）：keyboardVisible 是真实的 UI 状态，
+  // 除驱动 KeyboardAvoidingView 外，也对外暴露稳定锚点供设备回归。
   useEffect(() => {
     const keyboardDidShowListener = Keyboard.addListener('keyboardDidShow', () => {
       setKeyboardVisible(true);
@@ -900,6 +911,7 @@ const CardNoteScreen = ({ route, navigation }) => {
       <View testID={`state.cardNote.audio.visibility.${audioFiles.length > 0 ? 'visible' : 'hidden'}`} />
       <View testID={`state.cardNote.voicePaused.visibility.${isVoicePaused ? 'visible' : 'hidden'}`} />
       <View testID={`state.cardNote.noteCreated.${noteCreated ? 'created' : 'none'}`} />
+      <View testID={`state.cardNote.keyboard.visibility.${keyboardVisible ? 'visible' : 'hidden'}`} />
       <KeyboardAvoidingView
         style={styles.keyboardAvoidingView}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}

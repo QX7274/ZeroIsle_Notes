@@ -72,6 +72,7 @@ const loadDailyStats = async (range) => {
 const AnalyticsScreen = () => {
   const { theme } = useTheme();
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [timeRange, setTimeRange] = useState('week');
   const [stats, setStats] = useState({
     reminderStats: {
@@ -85,6 +86,7 @@ const AnalyticsScreen = () => {
 
   const loadStats = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [statisticsResponse, dailyStats] = await Promise.all([
         reminderApi.getReminderStatistics(),
@@ -107,6 +109,7 @@ const AnalyticsScreen = () => {
       });
     } catch (error) {
       console.error('加载统计数据失败:', error);
+      setLoadError(error?.message || '统计数据加载失败，请检查网络后重试');
     } finally {
       setLoading(false);
     }
@@ -126,6 +129,20 @@ const AnalyticsScreen = () => {
 
   return (
     <ScrollView style={[styles.container, { backgroundColor: theme.background }]}>
+      {loadError && (
+        <View style={[styles.errorBanner, { backgroundColor: theme.errorLight || '#FEE2E2' }]}>
+          <Text style={[styles.errorText, { color: theme.error || '#DC2626' }]} testID="state.analytics.error">
+            {loadError}
+          </Text>
+          <TouchableOpacity
+            testID="action.analytics.retry"
+            onPress={loadStats}
+            style={[styles.retryButton, { borderColor: theme.error || '#DC2626' }]}
+          >
+            <Text style={{ color: theme.error || '#DC2626' }}>重试</Text>
+          </TouchableOpacity>
+        </View>
+      )}
       <View style={styles.header}>
         <Text style={[styles.title, { color: theme.text }]}>数据分析</Text>
         <View style={styles.timeRangeContainer}>
@@ -237,6 +254,20 @@ const getCategoryColor = (index) => {
 };
 
 const styles = StyleSheet.create({
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  errorText: { flex: 1, fontSize: 13 },
+  retryButton: {
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
   container: {
     flex: 1,
   },

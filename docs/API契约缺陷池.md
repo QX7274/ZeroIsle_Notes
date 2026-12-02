@@ -185,6 +185,11 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - 修复对话框与 `apiClient` 的返回约定不一致：`getNoteShares` 直接返回数组、`createNoteShare` 直接返回分享对象，组件原先读 `response.data` 会得到 `undefined`；现兼容两种形态，并把 `share_type` 归一为界面使用的 `access_type`。
 - `NoteShareDialog` 不再从组件桶 `./` 反向 import `Button`/`Toast`，避免与 `components/common/index.js` 形成循环依赖（曾导致 `NoteEditorScreen` 渲染时 `NoteShareDialog` 为 undefined）。
 
+## 第十一轮已修复（占位身份 / 重复分析页错误态）
+
+- `src/screens/note/CardNoteScreen.js` 卡片分享预览的作者昵称/头像改为跟随登录用户（`state.auth.user`），不再固定「用户」+ `via.placeholder`。
+- `src/screens/analytics/AnalyticsScreen.js`（`PersonalActivityAnalytics` 路由的另一实现）catch 不再只 `console.error`，补可见错误条与重试（`state.analytics.error` / `action.analytics.retry`），与 `personal_activity/AnalyticsScreen.js` 口径一致。
+
 > 门禁盲区：`scripts/api_contract.py` 只解析字符串字面量与 `API_ENDPOINTS` 常量，模板拼接（如 `${CATEGORIES}${id}/statistics/`）不会进入统计；分类动作就是这样漏掉的，新增动态 URL 时需人工核对 `django.urls.resolve`。
 
 
