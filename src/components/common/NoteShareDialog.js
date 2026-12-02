@@ -4,13 +4,13 @@
 
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, Modal, TouchableOpacity, TextInput, Switch, ScrollView, Alert, ActivityIndicator } from 'react-native';
-import { Button, Toast } from './';
+import Button from './Button';
+import Toast from './Toast';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import Clipboard from '@react-native-clipboard/clipboard';
 import * as noteShareApi from '../../services/api/noteShareApi';
 import { useTheme } from '@react-navigation/native';
-import { dimensions } from '../../utils/constants/dimensions';
 
 const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
   // 创建一个引用，用于存储Modal的dismiss方法
@@ -43,7 +43,7 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
     try {
       setIsLoading(true);
       const response = await noteShareApi.getNoteShares(noteId);
-      setExistingShares(response.data);
+      setExistingShares(Array.isArray(response) ? response : response?.data || []);
     } catch (error) {
       console.error('加载分享失败:', error);
     } finally {
@@ -113,7 +113,8 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
 
       // 创建分享
       const response = await noteShareApi.createNoteShare(shareData);
-      setShareResult(response.data);
+      const payload = response?.data || response;
+      setShareResult(payload ? { ...payload, access_type: payload.share_type } : null);
       showToast('分享创建成功');
 
       // 重新加载分享列表

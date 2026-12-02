@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useLayoutEffect, useMemo } fro
 import { View, StyleSheet, Alert, Text, FlatList, TouchableOpacity, Modal, ActivityIndicator } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
-import { MarkdownEditorIntegration } from '../../components/common';
+import { MarkdownEditorIntegration, NoteShareDialog } from '../../components/common';
 import realmService from '../../services/database/realmService';
 import { withPreviewMetadata } from '../../models/utils/notePreview';
 import { addBlockIdsToMarkdown } from '../../utils/markdownBlockUtils';
@@ -48,6 +48,7 @@ const NoteEditorScreen = ({ route, navigation }) => {
   const [showBlockReferenceModal, setShowBlockReferenceModal] = useState(false);
   // Version feature states
   const [showHistory, setShowHistory] = useState(false);
+  const [showShare, setShowShare] = useState(false);
   const [diffVisible, setDiffVisible] = useState(false);
   const [diffData, setDiffData] = useState({ title_diff: [], content_diff: [] });
   const [isDirty, setIsDirty] = useState(false);
@@ -261,6 +262,9 @@ const NoteEditorScreen = ({ route, navigation }) => {
           {saveSuccess && (
             <Icon name="check-circle" size={20} color={theme.colors.success || '#4CAF50'} style={{ marginRight: 8 }} />
           )}
+          <TouchableOpacity onPress={() => setShowShare(true)} testID="action.noteEditor.tool.share" style={{ marginRight: 15 }}>
+            <Icon name="share" size={24} color={theme.colors.primary} />
+          </TouchableOpacity>
           <TouchableOpacity onPress={handleOpenHistory} testID="action.noteEditor.tool.history">
             <Icon name="history" size={24} color={theme.colors.primary} style={{ marginRight: 15 }} />
           </TouchableOpacity>
@@ -335,6 +339,13 @@ const NoteEditorScreen = ({ route, navigation }) => {
           onOpenBlockReferenceSearch={() => setShowBlockReferenceModal(true)}
         />
       </View>
+
+      <NoteShareDialog
+        visible={showShare}
+        onClose={() => setShowShare(false)}
+        noteId={note?._id || noteId}
+        noteTitle={note?.title || ''}
+      />
 
       <VersionHistoryDrawer
         noteId={noteId}

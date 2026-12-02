@@ -104,6 +104,7 @@ jest.mock('../../../components/common', () => {
   const { View } = require('react-native');
   return {
     MarkdownEditorIntegration: () => ReactMock.createElement(View, null),
+    NoteShareDialog: () => null,
   };
 });
 
@@ -196,6 +197,7 @@ describe('NoteEditorScreen 锚点', () => {
 
     expect(header.getByTestId('action.noteEditor.save')).toBeTruthy();
     expect(header.getByTestId('action.noteEditor.tool.history')).toBeTruthy();
+    expect(header.getByTestId('action.noteEditor.tool.share')).toBeTruthy();
 
     // 历史锚点可驱动：点击后版本历史抽屉可见性锚点翻转
     fireEvent.press(header.getByTestId('action.noteEditor.tool.history'));

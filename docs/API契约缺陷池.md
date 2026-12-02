@@ -179,6 +179,12 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 
 测试：`backend/notes/tests` **93 passed, 3 skipped**；Jest **120 套件 / 1095 用例**；契约 `miss=0`。
 
+## 第十轮已修复（笔记分享入口）
+
+- `NoteShareDialog` 此前只被 `src/components/common/index.js` 导出，没有任何页面渲染；现挂载到 `src/screens/note/NoteEditorScreen.js` 顶栏分享按钮（`action.noteEditor.tool.share`）。
+- 修复对话框与 `apiClient` 的返回约定不一致：`getNoteShares` 直接返回数组、`createNoteShare` 直接返回分享对象，组件原先读 `response.data` 会得到 `undefined`；现兼容两种形态，并把 `share_type` 归一为界面使用的 `access_type`。
+- `NoteShareDialog` 不再从组件桶 `./` 反向 import `Button`/`Toast`，避免与 `components/common/index.js` 形成循环依赖（曾导致 `NoteEditorScreen` 渲染时 `NoteShareDialog` 为 undefined）。
+
 > 门禁盲区：`scripts/api_contract.py` 只解析字符串字面量与 `API_ENDPOINTS` 常量，模板拼接（如 `${CATEGORIES}${id}/statistics/`）不会进入统计；分类动作就是这样漏掉的，新增动态 URL 时需人工核对 `django.urls.resolve`。
 
 
