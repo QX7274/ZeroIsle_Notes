@@ -219,37 +219,26 @@ export const getUserFollowing = async (userId, params = {}, requestOptions = {})
 
 /**
  * 获取活动流
+ * 后端 community 模块没有 activity 路由；个人动态是 personal_activity 模块的另一套语义，
+ * 不能直接套用，因此这里显式报错，避免返回伪数据。
  * @param {object} params - 查询参数
  * @returns {Promise} - 活动列表
  */
 export const getActivityStream = async (params = {}) => {
-  try {
-    const response = await instance.get(API_ENDPOINTS.COMMUNITY.ACTIVITY, { params });
-    return {
-      success: true,
-      data: response,
-    };
-  } catch (error) {
-    throw error;
-  }
+  throw new Error('后端暂不支持 社区活动流（见 docs/API契约缺陷池.md）');
 };
 
 /**
  * 分享笔记到社区
+ * 后端没有 /notes/{id}/share/（笔记分享是 /notes/shares/，且 share_type 仅支持
+ * link/email/user，没有 community 语义），也没有“笔记转社区帖子”的路由，
+ * 因此显式报错而不是伪造一次分享。
  * @param {string} id - 笔记ID
  * @param {object} shareData - 分享数据
  * @returns {Promise} - 分享结果
  */
 export const shareNoteToCommuity = async (id, shareData) => {
-  try {
-    const response = await instance.post(`/notes/${id}/share/`, shareData);
-    return {
-      success: true,
-      data: response,
-    };
-  } catch (error) {
-    throw error;
-  }
+  throw new Error('后端暂不支持 分享笔记到社区（见 docs/API契约缺陷池.md）');
 };
 
 /**
@@ -305,19 +294,13 @@ export const getCategories = async (params = {}) => {
 
 /**
  * 获取推荐用户
+ * 后端 community 模块没有 users/recommended 路由，也没有等价的推荐用户接口，
+ * 因此显式报错。
  * @param {object} params - 查询参数
  * @returns {Promise} - 用户列表
  */
 export const getRecommendedUsers = async (params = {}) => {
-  try {
-    const response = await instance.get('/community/users/recommended/', { params });
-    return {
-      success: true,
-      data: response,
-    };
-  } catch (error) {
-    throw error;
-  }
+  throw new Error('后端暂不支持 推荐用户（见 docs/API契约缺陷池.md）');
 };
 
 /**
@@ -568,20 +551,23 @@ export const deletePost = async (id) => {
 
 /**
  * 获取用户帖子
+ * 后端 PostViewSet 的列表接口支持 `?user=<id>` 过滤（backend/community/views/post.py），
+ * 不存在 /community/users/{id}/posts/，因此改走真实可用的列表过滤。
  * @param {string} userId - 用户ID
  * @param {object} params - 查询参数
  * @returns {Promise} - 帖子列表
  */
 export const getUserPosts = async (userId, params = {}) => {
-  try {
-    const response = await instance.get(`/community/users/${userId}/posts/`, { params });
-    return {
-      success: true,
-      data: response.data,
-    };
-  } catch (error) {
-    throw error;
-  }
+  const response = await instance.get(API_ENDPOINTS.COMMUNITY.POSTS, {
+    params: {
+      ...params,
+      user: userId,
+    },
+  });
+  return {
+    success: true,
+    data: response,
+  };
 };
 
 /**

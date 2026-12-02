@@ -196,20 +196,15 @@ export const deleteTranscription = async (id) => {
 
 /**
  * 创建笔记从转录
+ * 后端 TranscriptionViewSet 只有 process / diarize / export，没有 create-note 动作，
+ * 也没有“转录转成笔记”的路由，因此显式报错（需要后端补，或客户端自行组合
+ * GET /voice-recognition/transcriptions/{id}/ + POST /notes/notes/）。
  * @param {string} id - 转录ID
  * @param {object} noteData - 笔记数据
  * @returns {Promise} - 创建结果
  */
 export const createNoteFromTranscription = async (id, noteData) => {
-  try {
-    const response = await instance.post(`/voice-recognition/transcriptions/${id}/create-note/`, noteData);
-    return {
-      success: true,
-      data: response.data,
-    };
-  } catch (error) {
-    throw error;
-  }
+  throw new Error('后端暂不支持 从转录创建笔记（见 docs/API契约缺陷池.md）');
 };
 
 /**
@@ -242,22 +237,14 @@ export const transcribeFromRecording = async (audioBase64, noteId = null) => {
 
 /**
  * 保存转写文本到笔记
+ * 后端没有 /notes/{id}/append/；笔记更新是整篇覆盖（NoteSerializer 要求 title+content，
+ * 且没有局部更新语义），直接 PATCH 会丢内容，因此显式报错而不是做危险的读改写。
  * @param {string} text - 转写文本
  * @param {string} noteId - 笔记ID
  * @returns {Promise} - 保存结果
  */
 export const saveTranscribedTextToNote = async (text, noteId) => {
-  try {
-    const response = await instance.post(`/notes/${noteId}/append/`, {
-      content: text,
-    });
-    return {
-      success: true,
-      data: response.data,
-    };
-  } catch (error) {
-    throw error;
-  }
+  throw new Error('后端暂不支持 追加转写文本到笔记（见 docs/API契约缺陷池.md）');
 };
 
 /**

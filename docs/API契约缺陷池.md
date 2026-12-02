@@ -102,7 +102,20 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 
 契约门禁：不可达 **29 → 20**（`miss` 19 + `root_only` 1；`double`/`slash` 仍为 0）。
 
-## 剩余 20 条（19 miss + 1 router 根；均为后端缺失或依赖笔记上行同步）
+## 第四轮已修复（社区 / 代码 / 语音）
+
+| 项 | 处置 |
+|---|---|
+| `communityApi.getUserPosts` | 映射到 `GET /community/posts/?user=<id>`（后端 get_queryset 支持 user 过滤），并修正返回双重解包 |
+| `communityApi.getRecommendedUsers / getActivityStream / shareNoteToCommunity` | 后端缺等价路由 → 显式抛错（不映射到语义不同的 personal_activity） |
+| `codeApi.getSupportedLanguages / createSnippetFromNote` | 后端缺路由 → 显式抛错 |
+| `voiceApi.saveTranscribedTextToNote / createNoteFromTranscription` | 后端缺路由（笔记更新为整篇覆盖，直接 PATCH 会丢内容）→ 显式抛错 |
+| `config/api.js` | 删除无用且会误报的 `COMMUNITY.ACTIVITY` 常量 |
+| 测试 | 新增 `communityApi.test.js / codeApi.test.js / voiceApi.test.js`（10 用例） |
+
+契约门禁：不可达 **20 → 12**。
+
+## 剩余 12 条（11 miss + 1 router 根；均为后端缺失或依赖笔记上行同步）
 
 | 分组 | 端点 | 处置建议 |
 |---|---|---|

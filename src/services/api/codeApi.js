@@ -176,36 +176,24 @@ export const deleteSnippet = async (id) => {
 
 /**
  * 获取支持的编程语言
+ * 后端 code_editor 没有 languages 路由（LANGUAGE_CONFIG 只在服务端内部使用），
+ * 因此显式报错；片段筛选可用 /code/snippets/by_language/?language=xx。
  * @returns {Promise} - 语言列表
  */
 export const getSupportedLanguages = async () => {
-  try {
-    const response = await instance.get('/code/languages/');
-    return {
-      success: true,
-      data: response.data,
-    };
-  } catch (error) {
-    throw error;
-  }
+  throw new Error('后端暂不支持 代码语言列表（见 docs/API契约缺陷池.md）');
 };
 
 /**
  * 从笔记创建代码片段
+ * 后端 CodeSnippetViewSet 只有 create / my / public / by_language / by_tag，
+ * 没有 snippets/from-note/{id}/ 路由，因此显式报错。
  * @param {string} noteId - 笔记ID
  * @param {object} snippetData - 代码片段数据
  * @returns {Promise} - 创建结果
  */
 export const createSnippetFromNote = async (noteId, snippetData) => {
-  try {
-    const response = await instance.post(`/code/snippets/from-note/${noteId}/`, snippetData);
-    return {
-      success: true,
-      data: response.data,
-    };
-  } catch (error) {
-    throw error;
-  }
+  throw new Error('后端暂不支持 从笔记创建代码片段（见 docs/API契约缺陷池.md）');
 };
 
 const codeApi = {

@@ -178,7 +178,6 @@ export const API_ENDPOINTS = {
     NOTIFICATIONS: '/community/notifications/',
     NOTIFICATION_DETAIL: (id) => `/community/notifications/${id}/`,
     MARK_NOTIFICATION_READ: (id) => `/community/notifications/${id}/mark_as_read/`,
-    ACTIVITY: '/community/activity/',
   },
 
   // 通知相关
