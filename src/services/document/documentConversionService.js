@@ -890,7 +890,7 @@ class DocumentConversionService {
       }
 
       // 发送请求
-      const response = await fetch(`${this.baseURL}/convert/base64/`, {
+      const response = await fetch(`${this.baseURL}/convert-base64/`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

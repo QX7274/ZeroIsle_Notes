@@ -42,7 +42,7 @@ export async function getVersions(noteId, { page = 1, pageSize = 20, signal } = 
 
 export async function compareVersions(fromId, toId, { signal } = {}) {
   try {
-    const res = await apiClient.get('/notes/versions/compare', {
+    const res = await apiClient.get('/notes/versions/compare/', {
       params: { from_id: fromId, to_id: toId },
       signal,
     });
@@ -63,7 +63,7 @@ export async function restoreVersion(versionId, { signal } = {}) {
 
 export async function getLatestAutoSave(noteId, { signal } = {}) {
   try {
-    const res = await apiClient.get('/notes/versions/auto_save', {
+    const res = await apiClient.get('/notes/versions/auto_save/', {
       params: { note_id: noteId },
       signal,
     });
@@ -78,7 +78,7 @@ export async function getLatestAutoSave(noteId, { signal } = {}) {
 
 export async function createAutoSave({ note, title, content }, { signal } = {}) {
   try {
-    const res = await apiClient.post('/notes/versions/create_auto_save', { note, title, content }, { signal });
+    const res = await apiClient.post('/notes/versions/create_auto_save/', { note, title, content }, { signal });
     return res;
   } catch (e) {
     throw wrapError(e);

@@ -28,10 +28,13 @@ const fileApi = {
       }
 
       // 使用API客户端从服务器获取文件
-      const response = await apiClient.get('/api/v1/files/', { params: options });
+      const response = await apiClient.get('/files/', { params: options });
       return response.data;
     } catch (error) {
       logService.error('获取文件列表失败', error);
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试从本地获取文件作为备份
       try {
@@ -60,10 +63,13 @@ const fileApi = {
       }
 
       // 使用API客户端从服务器获取文件
-      const response = await apiClient.get(`/api/v1/files/${id}/`);
+      const response = await apiClient.get(`/files/${id}/`);
       return response.data;
     } catch (error) {
       logService.error(`获取文件(ID: ${id})详情失败`, error);
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试从本地获取文件作为备份
       try {
@@ -106,7 +112,7 @@ const fileApi = {
       if (data.tags) {formData.append('tags', JSON.stringify(data.tags));}
 
       // 使用API客户端上传文件
-      const response = await apiClient.post('/api/v1/files/upload/', formData, {
+      const response = await apiClient.post('/files/upload/', formData, {
         headers: {
           'Content-Type': 'multipart/form-data',
         },
@@ -156,7 +162,7 @@ const fileApi = {
       }
 
       // 使用API客户端更新文件
-      const response = await apiClient.put(`/api/v1/files/${id}/`, data);
+      const response = await apiClient.put(`/files/${id}/`, data);
 
       // 同步到本地
       try {
@@ -198,7 +204,7 @@ const fileApi = {
       }
 
       // 使用API客户端删除文件
-      const response = await apiClient.delete(`/api/v1/files/${id}/`);
+      const response = await apiClient.delete(`/files/${id}/`);
 
       // 同步到本地
       try {
@@ -242,13 +248,16 @@ const fileApi = {
       }
 
       // 使用API客户端下载文件
-      const response = await apiClient.get(`/api/v1/files/${id}/download/`, {
+      const response = await apiClient.get(`/files/${id}/download/`, {
         responseType: 'blob',
       });
 
       return response.data;
     } catch (error) {
       logService.error(`下载文件(ID: ${id})失败`, error);
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试从本地获取文件作为备份
       try {
@@ -281,10 +290,13 @@ const fileApi = {
       }
 
       // 使用API客户端从服务器获取笔记的文件
-      const response = await apiClient.get(`/api/v1/notes/${noteId}/files/`);
+      const response = await apiClient.get(`/notes/${noteId}/files/`);
       return response.data;
     } catch (error) {
       logService.error(`获取笔记(ID: ${noteId})的文件失败`, error);
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试从本地获取笔记的文件作为备份
       try {

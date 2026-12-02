@@ -537,7 +537,7 @@ class SyncService {
                 for (const { id } of operations) {
                   await realmService.update('OfflineQueue', id, {
                     status: 'synced',
-                    synced_at: new Date(),
+                    completed_at: new Date(),
                     updated_at: new Date(),
                     error: null,
                   });
@@ -590,7 +590,7 @@ class SyncService {
                 for (const { id } of operations) {
                   await realmService.update('OfflineQueue', id, {
                     status: 'synced',
-                    synced_at: new Date(),
+                    completed_at: new Date(),
                     updated_at: new Date(),
                     error: null,
                   });
@@ -641,7 +641,7 @@ class SyncService {
                 for (const { id } of operations) {
                   await realmService.update('OfflineQueue', id, {
                     status: 'synced',
-                    synced_at: new Date(),
+                    completed_at: new Date(),
                     updated_at: new Date(),
                     error: null,
                   });
@@ -695,7 +695,7 @@ class SyncService {
                   break;
                 case 'update':
                   // 只同步关键用户信息
-                  result = await apiClient.put('/users/profile/', keyUserInfo);
+                  result = await apiClient.put('/auth/profile/', keyUserInfo);
                   break;
                 case 'delete':
                   // 用户删除操作需要特殊处理，这里跳过
@@ -708,7 +708,7 @@ class SyncService {
               // 标记为已同步
               await realmService.update('OfflineQueue', id, {
                 status: 'synced',
-                synced_at: new Date(),
+                completed_at: new Date(),
                 updated_at: new Date(),
                 error: null,
               });
@@ -1017,7 +1017,7 @@ class SyncService {
 
       // 删除所有操作
       for (const operation of offlineOperations) {
-        await realmService.remove('OfflineQueue', operation._id);
+        await realmService.deleteById('OfflineQueue', operation._id);
       }
 
       // 清空内存队列

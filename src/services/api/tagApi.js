@@ -28,10 +28,13 @@ const tagApi = {
       }
 
       // 使用API客户端从服务器获取标签
-      const response = await api.get('/api/v1/tags/', { params: options });
+      const response = await api.get('/notes/tags/', { params: options });
       return response.data;
     } catch (error) {
       logService.error('获取标签列表失败', error);
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试从本地获取标签作为备份
       try {
@@ -61,7 +64,7 @@ const tagApi = {
       }
 
       // 使用API客户端在服务器创建标签
-      const response = await api.post('/api/v1/tags/', data);
+      const response = await api.post('/notes/tags/', data);
 
       // 同步到本地
       try {
@@ -106,7 +109,7 @@ const tagApi = {
       }
 
       // 使用API客户端在服务器更新标签
-      const response = await api.put(`/api/v1/tags/${id}/`, data);
+      const response = await api.put(`/notes/tags/${id}/`, data);
 
       // 同步到本地
       try {
@@ -148,7 +151,7 @@ const tagApi = {
       }
 
       // 使用API客户端在服务器删除标签
-      const response = await api.delete(`/api/v1/tags/${id}/`);
+      const response = await api.delete(`/notes/tags/${id}/`);
 
       // 同步到本地
       try {
@@ -192,10 +195,13 @@ const tagApi = {
       }
 
       // 使用API客户端从服务器获取标签下的笔记
-      const response = await api.get(`/api/v1/tags/${id}/notes/`, { params: options });
+      const response = await api.get(`/notes/tags/${id}/notes/`, { params: options });
       return response.data;
     } catch (error) {
       logService.error(`获取标签(ID: ${id})下的笔记失败`, error);
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试从本地获取标签下的笔记作为备份
       try {
@@ -227,10 +233,13 @@ const tagApi = {
       }
 
       // 使用API客户端从服务器获取标签统计
-      const response = await api.get('/api/v1/tags/statistics/');
+      const response = await api.get('/notes/tags/statistics/');
       return response.data;
     } catch (error) {
       logService.error('获取标签统计失败', error);
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试从本地获取标签统计作为备份
       try {
@@ -260,10 +269,13 @@ const tagApi = {
       }
 
       // 使用API客户端从服务器搜索标签
-      const response = await api.get('/api/v1/tags/search/', { params: { q: query } });
+      const response = await api.get('/notes/tags/', { params: { search: query } });
       return response.data;
     } catch (error) {
       logService.error(`搜索标签(关键词: ${query})失败`, error);
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试从本地搜索标签作为备份
       try {
@@ -292,8 +304,13 @@ const tagApi = {
         return { data: tags, success: true, isOffline: true };
       }
 
-      // 使用API客户端在服务器批量创建标签
-      const response = await api.post('/api/v1/tags/batch/', { names });
+      // 后端无批量端点：逐个创建，避免调用不存在的 /tags/batch/
+      const created = [];
+      for (const name of names) {
+        const res = await api.post('/notes/tags/', { name });
+        created.push(res.data);
+      }
+      const response = { data: created };
 
       // 同步到本地
       try {

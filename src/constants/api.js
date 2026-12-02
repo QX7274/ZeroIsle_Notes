@@ -1,109 +1,63 @@
 /**
- * API端点常量
+ * API 端点常量（相对 axios 实例 baseURL：`${API_URL}/api/v1`）
+ *
+ * 硬约束：
+ * 1. 所有值必须以 `/` 开头、以 `/` 结尾，且**绝不能**包含 `/api/v1` 前缀。
+ *    否则 axios 的 combineURLs 会拼成 `/api/v1/api/v1/...`（前缀翻倍 → 404）。
+ * 2. 后端挂载前缀 + DRF router 资源名都要算进去，例如 notes 列表是
+ *    `/notes/notes/`（`api/v1/notes/` 挂载 + `notes` 资源），不是 `/notes/`。
+ * 3. 新增/修改端点后运行：`python -X utf8 scripts/api_contract.py`
+ *
+ * 说明：本表的键必须与实际调用点一一对应，缺失的键会让
+ * `API_ENDPOINTS.SEARCH.X` 变成 undefined，进而在 `instance.get(undefined)` 处抛错。
  */
 
-import { API_URL } from '../config';
-
 export const API_ENDPOINTS = {
-  // 基础URL
-  BASE_URL: `${API_URL}`,
-
-  // 认证相关
-  AUTH: {
-    LOGIN: '/api/v1/auth/login',
-    REGISTER: '/api/v1/auth/register',
-    LOGOUT: '/api/v1/auth/logout',
-    REFRESH_TOKEN: '/api/v1/auth/refresh-token',
-    VERIFY_EMAIL: '/api/v1/auth/verify-email',
-    RESET_PASSWORD: '/api/v1/auth/reset-password',
-    CHANGE_PASSWORD: '/api/v1/auth/change-password',
-  },
-
-  // 用户相关
-  USER: {
-    PROFILE: '/api/v1/users/profile',
-    SETTINGS: '/api/v1/users/settings',
-    AVATAR: '/api/v1/users/avatar',
-  },
-
-  // 笔记相关
+  // 笔记（挂载 api/v1/notes/，router 资源名 notes）
   NOTES: {
-    BASE: '/api/v1/notes',
-    CATEGORIES: '/api/v1/notes/categories',
-    TAGS: '/api/v1/notes/tags',
-    ATTACHMENTS: '/api/v1/notes/attachments',
-    REMINDERS: '/api/v1/notes/reminders',
-    SEARCH: '/api/v1/notes/search',
-    EXPORT: '/api/v1/notes/export',
-    IMPORT: '/api/v1/notes/import',
-    SHARE: '/api/v1/notes/share',
+    BASE: '/notes/notes/',
+    DETAIL: id => `/notes/notes/${id}/`,
+    CATEGORIES: '/notes/categories/',
+    TAGS: '/notes/tags/',
+    ATTACHMENTS: '/notes/attachments/',
+    ANNOTATIONS: '/notes/annotations/',
+    DRAWING_PATHS: '/notes/drawing-paths/',
+    REMINDERS: '/notes/reminders/',
+    VERSIONS: '/notes/versions/',
+    SHARE: '/notes/shares/',
   },
 
-  // 知识图谱相关
+  // 知识图谱（挂载 api/v1/knowledge-graph/）
   KNOWLEDGE_GRAPH: {
-    BASE: '/api/v1/knowledge-graph',
-    NODES: '/api/v1/knowledge-graph/nodes',
-    EDGES: '/api/v1/knowledge-graph/edges',
-    SEARCH: '/api/v1/knowledge-graph/search',
-    EXPORT: '/api/v1/knowledge-graph/export',
-    IMPORT: '/api/v1/knowledge-graph/import',
+    BASE: '/knowledge-graph/nodes/',
+    NODES: '/knowledge-graph/nodes/',
+    NODE_DETAIL: id => `/knowledge-graph/nodes/${id}/`,
+    EDGES: '/knowledge-graph/edges/',
+    EDGE_DETAIL: id => `/knowledge-graph/edges/${id}/`,
+    FIND_PATH: '/knowledge-graph/graph/find-path/',
+    ANALYZE: '/knowledge-graph/graph/analyze/',
+    GENERATE_TAGS: '/knowledge-graph/graph/generate-tags/',
+    RELATED_CONCEPTS: id => `/knowledge-graph/nodes/${id}/related-concepts/`,
+    SEARCH: '/knowledge-graph/graph/search/',
+    EXPORT: '/knowledge-graph/io/export/',
+    IMPORT: '/knowledge-graph/io/import/',
   },
 
-  // 思维导图相关
-  MIND_MAP: {
-    BASE: '/api/v1/mind-map',
-    NODES: '/api/v1/mind-map/nodes',
-    SEARCH: '/api/v1/mind-map/search',
-    EXPORT: '/api/v1/mind-map/export',
-    IMPORT: '/api/v1/mind-map/import',
-  },
-
-  // AI助手相关
-  AI_ASSISTANT: {
-    BASE: '/api/v1/ai-assistant',
-    CHAT: '/api/v1/ai-assistant/chat',
-    HISTORY: '/api/v1/ai-assistant/history',
-    MODELS: '/api/v1/ai-assistant/models',
-  },
-
-  // 提醒相关
-  REMINDERS: {
-    BASE: '/api/v1/reminders',
-    UPCOMING: '/api/v1/reminders/upcoming',
-    COMPLETED: '/api/v1/reminders/completed',
-  },
-
-  // 社区相关
-  COMMUNITY: {
-    BASE: '/api/v1/community',
-    POSTS: '/api/v1/community/posts',
-    COMMENTS: '/api/v1/community/comments',
-    CATEGORIES: '/api/v1/community/categories',
-    TAGS: '/api/v1/community/tags',
-  },
-
-  // 数据库相关
-  DATABASE: {
-    BASE: '/api/v1/database',
-    PING: '/api/v1/database/ping',
-    BACKUP: '/api/v1/database/backup',
-    RESTORE: '/api/v1/database/restore',
-  },
-
-  // 文件相关
-  FILES: {
-    UPLOAD: '/api/v1/files/upload',
-    DOWNLOAD: '/api/v1/files/download',
-    LIST: '/api/v1/files/list',
-    DELETE: '/api/v1/files/delete',
-  },
-
-  // 设置相关
-  SETTINGS: {
-    BASE: '/api/v1/settings',
-    SYNC: '/api/v1/settings/sync',
-    THEME: '/api/v1/settings/theme',
-    LANGUAGE: '/api/v1/settings/language',
+  // 搜索（挂载 api/v1/search/）
+  SEARCH: {
+    BASE: '/search/search/query/',
+    // 后端无独立"高级搜索"端点，复用主搜索视图的过滤参数
+    ADVANCED: '/search/search/query/',
+    SEMANTIC: '/search/semantic/',
+    // 后端暂无 tags 搜索端点（待补；当前调用会 404，见 docs/API契约缺陷池.md）
+    TAGS: '/search/search/query/',
+    SUGGESTIONS: '/search/suggestions/',
+    TEXT: '/search/text/',
+    VOICE: '/search/voice/',
+    IMAGE: '/search/image/',
+    HISTORY: '/search/history/',
+    CLEAR_HISTORY: '/search/clear-history/',
+    KNOWLEDGE_GRAPH: '/search/knowledge-graph/',
   },
 };
 

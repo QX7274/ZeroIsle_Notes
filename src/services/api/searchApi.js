@@ -55,11 +55,9 @@ export const advancedSearch = async (searchParams) => {
  */
 export const semanticSearch = async (query, params = {}) => {
   try {
-    const response = await apiClient.get(API_ENDPOINTS.SEARCH.SEMANTIC, {
-      params: {
-        q: query,
-        ...params,
-      },
+    const response = await apiClient.post(API_ENDPOINTS.SEARCH.SEMANTIC, {
+      query,
+      ...params,
     });
     return {
       success: true,
@@ -79,8 +77,9 @@ export const semanticSearch = async (query, params = {}) => {
 export const searchByTags = async (tags, params = {}) => {
   try {
     const response = await apiClient.get(API_ENDPOINTS.SEARCH.TAGS, {
+      // 后端无 tags 搜索端点：降级为关键词查询（见 docs/API契约缺陷池.md）
       params: {
-        tags: tags.join(','),
+        q: Array.isArray(tags) ? tags.join(' ') : String(tags || ''),
         ...params,
       },
     });
@@ -105,7 +104,7 @@ export const getSearchSuggestions = async (query, limit = 5) => {
     try {
       const response = await apiClient.get(API_ENDPOINTS.SEARCH.SUGGESTIONS, {
         params: {
-          q: query,
+          prefix: query,
           limit,
         },
       });
@@ -178,7 +177,7 @@ export const textSearch = async (query, params = {}) => {
     try {
       const response = await apiClient.post(API_ENDPOINTS.SEARCH.TEXT, {
         query,
-        ...params,
+        options: params,
       });
       return {
         success: true,
@@ -246,7 +245,7 @@ export const voiceSearch = async (audioBase64, params = {}) => {
     // 尝试在线语音搜索
     try {
       const response = await apiClient.post(API_ENDPOINTS.SEARCH.VOICE, {
-        audio: audioBase64,
+        audio_base64: audioBase64,
         ...params,
       });
       return {
@@ -273,7 +272,7 @@ export const imageSearch = async (imageBase64, params = {}) => {
     // 尝试在线图像搜索
     try {
       const response = await apiClient.post(API_ENDPOINTS.SEARCH.IMAGE, {
-        image: imageBase64,
+        image_base64: imageBase64,
         ...params,
       });
       return {
@@ -354,7 +353,7 @@ export const knowledgeGraphSearch = async (query, params = {}) => {
   try {
     const response = await apiClient.post(API_ENDPOINTS.SEARCH.KNOWLEDGE_GRAPH, {
       query,
-      ...params,
+      options: params,
     });
     return {
       success: true,

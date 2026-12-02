@@ -159,7 +159,7 @@ const userApi = {
    */
   wechatLogin: async (code, userInfo) => {
     try {
-      const response = await instance.post('/auth/wechat/login/', {
+      const response = await instance.post('/auth/wechat_login/', {
         code,
         user_info: userInfo,
       });
@@ -180,7 +180,7 @@ const userApi = {
    */
   qqLogin: async (code, userInfo) => {
     try {
-      const response = await instance.post('/auth/qq/login/', {
+      const response = await instance.post('/auth/qq_login/', {
         code,
         user_info: userInfo,
       });

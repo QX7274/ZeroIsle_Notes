@@ -1,0 +1,111 @@
+# API 契约缺陷池
+
+> 目的：把"客户端调用了、但服务端不存在 / 前缀拼错 / 静默降级成功"的端点集中登记，
+> 作为"功能真实可用"整改的缺陷池。所有结论都可由 `scripts/api_contract.py` 复现。
+
+## 如何复现
+
+```bash
+export PATH=/opt/anaconda3/envs/ZeroIsle/bin:$PATH
+python -X utf8 scripts/api_contract.py            # 人类可读报告
+python -X utf8 scripts/api_contract.py --json     # 机器可读
+python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
+```
+
+门禁采用**棘轮**：`backend/tests/api_contract_baseline.json` 记录当前已知缺陷；
+新增不可达端点会让 `test_api_contract.py` 失败；修好后用 `--update-baseline` 收缩基线。
+
+状态含义：`MISS` 服务端无此路由 / `DOUBLE` axios 前缀翻倍（`/api/v1/api/v1/...`） /
+`SLASH` 只差尾斜杠 / `ROOT_ONLY` 命中 DRF router 根（返回链接字典，不是数据）。
+
+## 根因（两条，必须先记住）
+
+1. **两套端点表**：`src/config/api.js`（相对路径，配 `baseURL=${API_URL}/api/v1`）
+   与 `src/constants/api.js`（历史绝对路径 `/api/v1/...`）。后者被 axios 拼成
+   `/api/v1/api/v1/...`。消费者只有 `notesApi.js / searchApi.js / knowledgeGraphApi.js`。
+2. **DRF 双段前缀**：后端把 `notes.urls` 挂在 `api/v1/notes/`，而 router 又注册了 `notes` 资源，
+   所以笔记资源真实路径是 `/api/v1/notes/notes/`，不是 `/api/v1/notes/`。
+   同理提醒是 `/api/v1/reminders/reminders/`。`/api/v1/notes/` 命中 router 根（ROOT_ONLY）。
+
+## 本轮已修复（可回归验证）
+
+| 项 | 之前 | 现在 |
+|---|---|---|
+| `src/constants/api.js` 全表 | 绝对 `/api/v1/...`，且缺 `SEARCH` 整块、缺 `KNOWLEDGE_GRAPH.{NODE_DETAIL,EDGE_DETAIL,ANALYZE,FIND_PATH,GENERATE_TAGS,RELATED_CONCEPTS}` → 调用处 `undefined` 崩溃 | 改为相对路径，补全所有被引用的键 |
+| `notesApi.uploadImage` | `POST /api/v1/api/v1/notes/attachments` 404；离线假成功 | `POST /notes/attachments/` → `/api/v1/notes/attachments/` |
+| `config/api.js NOTES` | `BASE /notes/`(ROOT_ONLY)、`/notes/{id}`、`/notes/stats`、`/notes/export|import` | `/notes/notes/`、`/notes/notes/{id}/`、`/notes/notes/statistics/`、`/notes/backups/export|import_backup/` |
+| `config/api.js REMINDER` | 全部 `/reminder/...` 404（后端是 `/reminders/`） | 全部 `/reminders/...`；`cancel-occurrence→cancel`、`reschedule-occurrence→delay`；列表视图指向 mongo 路由 |
+| `config/api.js SEARCH` | `BASE /search/`、`ADVANCED /search/advanced/` | `BASE /search/search/`（见下方"待后端"）、`ADVANCED /search/search/` |
+| `config/api.js AI_ASSISTANT.USAGE` | `/ai-assistant/usage/` | `/ai-assistant/usage-records/` |
+| `userApi` QQ/微信登录 | `/auth/qq/login/`、`/auth/wechat/login/` | `/auth/qq_login/`、`/auth/wechat_login/` |
+| `syncService` 资料更新 | `PUT /users/profile/` | `PUT /auth/profile/` |
+| `noteVersionApi` | `auto_save/compare/create_auto_save` 缺尾斜杠 | 补尾斜杠 |
+| `documentConversionService` base64 | `/convert/base64/` | `/convert-base64/`（对齐后端） |
+| `notesApi.test.js` | 断言了双前缀 `/api/v1/notes/attachments`（把 bug 当期望） | 断言相对契约 `/notes/attachments/` |
+
+## 第二轮已修复（搜索 / 标签 / 文件 / 提醒）
+
+| 项 | 修复 |
+|---|---|
+| 搜索 `searchApi` | `search/advanced` → `GET /search/search/query/`（后端 action 名 query）；`semanticSearch` 改 `POST /search/semantic/`；`textSearch` 参数包进 `options`；`voiceSearch` 字段 `audio→audio_base64`；`imageSearch` `image→image_base64`；`suggestions` 参数 `q→prefix`；`searchByTags` 无后端端点，降级为关键词查询。新增 `src/services/api/searchApi.test.js`（8 项）。 |
+| `tagApi` | 路径 `/api/v1/tags/*` → `/notes/tags/*`；**在线时服务端错误不再被本地 adapter 吞掉**（仅在离线回退）；批量创建改为逐个 POST（后端无 batch）；搜索走 `/notes/tags/?search=`。新增 `src/services/api/tagApi.test.js`（4 项）。 |
+| `fileApi` | 前缀已去 `/api/v1`；在线错误改为抛出（不再伪造 `success:true`）。注意：服务端只有 `files/upload/init|chunk|complete|cancel`，其余 list/detail 仍无路由（保留在基线）。 |
+| 提醒 | `ENABLE/DISABLE` 指向存在的 `/reminders/mongo/reminders/{id}/...`；`MONGO.REOPEN` 指向 `/reminders/reminders/{id}/reopen/`。 |
+
+契约门禁：不可达从 **139 → 29**（`DOUBLE`/`SLASH` 清零）。
+
+## 待办（按模块，含 file:line 证据）
+
+### 笔记
+- **收藏** `NOTES.FAVORITE` → `/notes/notes/{id}/favorite/`：后端无 favorite action（`backend/notes/urls.py` 未注册）。**需后端补或下线入口**。
+- **富文本图片上传离线假成功**：`src/services/api/notesApi.js:1272-1283` 网络错时 `return {success:true,url:localUri}`。
+- **Word/PPT 导入**：`notesApi.js:524/650` POST `/api/v1/document-converter/convert/` **未带 `note_id`**（后端 `document_converter/views.py:109-110` 直接 400），且异步任务无 `pdf_base64` 而客户端读取它（`notesApi.js:543-556`）。
+- **版本历史/对比/恢复**：`noteVersionApi.js` 路径正确，但服务端按**服务端笔记 id** 查（`version.py:63`），而当前笔记只在本地 Realm、从未上行 → 404。需先打通笔记上行同步。
+- **标签 `tagApi`**：已修复路径与在线错误抛出口径（见上）；`/notes/tags/` 的 `search` 依赖后端 SearchFilter 支持。
+- **`fileApi`**：多数路由服务端不存在（只有 `files/upload/init|chunk|complete|cancel`），且同样 catch 后本地兜底成功（`fileApi.js:33-45` 等）。
+- **笔记分享** `noteShareApi.js`：`/api/notes/...` 前缀、字段（`note_id/access_type`）与后端（`note/share_type`）都不符；`NoteShareDialog` 组件未被任何页面渲染。
+- **分类统计/批量删/移动/合并**：`categoryApi.js:169/193/216/242` 调用的 action 后端不存在（`realm_category.py` 只有 list/tree/detail/notes）。
+- **小文件 Firebase 上传**：`src/services/files/fileService.js:9` import 了不存在的 `../firebase/firebaseStorage`。
+- `recognizeHandwriting` 明确未实现：`notesApi.js:1250-1252` 直接 throw。
+
+### 搜索（大部分已修复，见上）
+- `SEARCH.BASE` 目标 `/search/search/` 目前 404：`SearchViewSet` 无 `list`，DRF 未生成集合路由；真实可用的是 legacy `/search/text|voice|image|knowledge-graph/`（POST）与 `/search/semantic/`。
+- `SEARCH.TAGS` 后端无 tags 搜索端点。
+- `searchApi.search()/advancedSearch()` 用 **GET**，而 `/search/text/` 是 POST，方法不匹配。
+
+### 提醒（enable/disable/reopen 已修复）
+- 仍存在 Django-model 与 Mongo 两套 ViewSet 混用，后续需统一为单一 ViewSet。
+
+### 其他（后续大功能轮）
+- AI 文本：`src/services/ai/textAnalysis.js` 调 `/ai/text/{classify,entities,keywords,sentiment,summary}`、`translationService.js` 调 `/ai/translate`、`/ai/detect-language`，后端实为 `/ai-assistant/...`。
+- 社区：`/community/activity/`、`/community/users/{id}/posts/`、`/community/users/recommended/`、`/notes/{id}/share/` 均无路由。
+- 代码编辑：`/code/languages/`、`/code/snippets/from-note/{id}/` 无路由。
+- 语音：`/notes/{noteId}/append/`、`/voice-recognition/transcriptions/{id}/create-note/` 无路由。
+- 同步：`/sync/status/` 无路由。
+
+## 判定口径（写死，避免再自欺）
+
+一个功能算"真实可用"必须同时满足：
+1. 客户端实际发出的 URL 能在服务端 `resolve`；
+2. 成功走真实响应，失败有可见错误态（**禁止 catch 后伪造成功**）；
+3. 单测断言真实契约（不是实现细节字符串）；
+4. 离线/异常路径不静默吞错。
+
+## 剩余 29 条（均为后端缺失或依赖笔记上行同步）
+
+| 分组 | 端点 | 处置建议 |
+|---|---|---|
+| 笔记 | `NOTES.FAVORITE` | 后端 `RealmNoteViewSet` 增 `@action(detail=True) favorite`，或下线收藏入口 |
+| 笔记 | `fileApi /files/*`（list/detail/download/upload）、`/notes/{id}/files/` | 后端只有分片上传；建议 fileApi 直接改用 `chunkedUploadService`，删除不存在的单次接口 |
+| 笔记 | Word/PPT 导入、版本历史/分享 | **依赖笔记上行同步**（本地 Realm 笔记从未推到服务端，`document_converter` 要求 `note_id` 且 `Note.objects.get` 会 404）。需先做 sync 上行 |
+| 搜索 | `SEARCH.TAGS` 降级 | 后端补 tags 搜索或接受关键词降级 |
+| 社区 | `/community/activity/`、`/community/users/{id}/posts/`、`/community/users/recommended/`、`/notes/{id}/share/` | 后端补路由（activity/recommended）或改走 `/personal-activity/*`；分享改用 `/notes/shares/` |
+| AI | `/ai/text/{classify,entities,keywords,sentiment,summary}`、`/ai/translate`、`/ai/detect-language` | 客户端改指向 `/ai-assistant/{summarize,analyze-sentiment,translate,process}/`（需按后端 body 契约）；无等价的 detect-language 建议后端补 |
+| 代码 | `/code/languages/`、`/code/snippets/from-note/{id}/` | 后端补，或客户端改用 `/code/snippets/by_language/` |
+| 语音 | `/notes/{id}/append/`、`/voice-recognition/transcriptions/{id}/create-note/` | 后端补，或客户端用 `PATCH /notes/notes/{id}` + `/transcriptions/{id}/process/` |
+| 同步 | `/sync/status/` | 后端 `sync/urls.py` 增只读 status 视图 |
+| 认证 | `/auth/email/verify/`、`/auth/password/verify-reset-code/`、`/auth/unbind/{qq,wechat}/` | 后端补，或对齐到 `/auth/send-email-verification/`、`/auth/third-party/{id}/unbind/` |
+| 上传服务 | `uploadService` 的 `/upload`、`/{collection}/{id}/upload` | 疑似遗留死代码；确认无调用后删除 |
+
+> 结账口径：`python -X utf8 scripts/api_contract.py` 的 `miss+double+slash+root_only` 应等于基线条数（当前 29）。
+> 每清一项，运行 `--update-baseline` 收缩。
