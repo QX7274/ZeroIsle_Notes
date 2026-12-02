@@ -169,6 +169,19 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 全量 Jest：**120 套件 / 1094 用例通过**；契约 `miss=0`。
 
 
+## 第九轮已修复（分类扩展动作 / 搜索标签 / 分析错误态）
+
+| 项 | 处置 |
+|---|---|
+| 分类 4 个 action | `backend/notes/views/realm_category.py` 新增 `statistics`（笔记/收藏/子分类计数）、`batch_delete`（空分类删除，有笔记/子分类的跳过并带原因）、`move_notes`（只移动当前用户笔记）、`merge`（迁移笔记与子分类后软删除源分类）；新增 `backend/notes/tests/test_realm_category_actions.py`（7 用例，含用户隔离） |
+| 搜索筛选标签 | `src/components/search/SearchFilters.js` 删除 8 个硬编码标签，改为 `tagApi.getTags({page_size:100})` 并归一化 `array / {results} / {data}`；在线失败显示可见错误文案，离线由 tagApi 回退本地 adapter |
+| 分析页错误态 | `src/screens/personal_activity/AnalyticsScreen.js` catch 不再只 `console.error`，新增可见错误条 + 重试按钮（`state.analytics.error` / `action.analytics.retry`） |
+
+测试：`backend/notes/tests` **93 passed, 3 skipped**；Jest **120 套件 / 1095 用例**；契约 `miss=0`。
+
+> 门禁盲区：`scripts/api_contract.py` 只解析字符串字面量与 `API_ENDPOINTS` 常量，模板拼接（如 `${CATEGORIES}${id}/statistics/`）不会进入统计；分类动作就是这样漏掉的，新增动态 URL 时需人工核对 `django.urls.resolve`。
+
+
 ## 当前基线（0 miss + 1 root_only）
 
 - `miss` / `double` / `slash` 均为 **0**；`root_only` 只剩 `/ai-assistant/`（组合前缀，非真实调用）。

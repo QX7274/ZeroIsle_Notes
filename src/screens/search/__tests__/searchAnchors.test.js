@@ -259,6 +259,16 @@ jest.mock('../../../services/offline/getNotes', () => {
   return { ...actual, markNoteOpenedAt: jest.fn(() => Promise.resolve(true)) };
 });
 
+jest.mock('../../../services/api/tagApi', () => ({
+  __esModule: true,
+  default: {
+    getTags: jest.fn(async () => ([
+      { id: '1', name: '学习' },
+      { id: '2', name: '工作' },
+    ])),
+  },
+}));
+
 jest.mock('../../../redux/slices/searchSlice', () => ({
   localSearch: mockLocalSearch,
   search: jest.fn((payload) => ({ type: 'search/search', payload })),
@@ -288,6 +298,7 @@ const SearchHistory = require('../../../components/search/SearchHistory').defaul
 const SearchSuggestions = require('../../../components/search/SearchSuggestions').default;
 const SearchResults = require('../../../components/search/SearchResults').default;
 const SearchFilters = require('../../../components/search/SearchFilters').default;
+const tagApi = require('../../../services/api/tagApi').default;
 
 const searchSlice = require('../../../redux/slices/searchSlice');
 
@@ -736,7 +747,7 @@ describe('SearchFilters 锚点', () => {
     expect(getByTestId('state.search.filters.sortBy.relevance')).toBeTruthy();
   });
 
-  it('弹窗与选项提供 modal./option. 锚点', () => {
+  it('弹窗与选项提供 modal./option. 锚点', async () => {
     const { getByTestId } = render(
       React.createElement(SearchFilters, { onApplyFilters: jest.fn(), initialFilters: {} }),
     );
@@ -751,7 +762,7 @@ describe('SearchFilters 锚点', () => {
     expect(getByTestId('action.search.filters.sort.close')).toBeTruthy();
     expect(getByTestId('option.search.filters.type.note')).toBeTruthy();
     expect(getByTestId('option.search.filters.sort.date_desc')).toBeTruthy();
-    expect(getByTestId('option.search.filters.tag.1')).toBeTruthy();
+    await waitFor(() => expect(getByTestId('option.search.filters.tag.1')).toBeTruthy());
   });
 
   it('选择内容类型后状态锚点跟随变化，应用过滤器仍然回调（行为不变）', () => {
@@ -773,7 +784,17 @@ describe('SearchFilters 锚点', () => {
     expect(onApplyFilters).toHaveBeenCalledWith(expect.objectContaining({ contentType: 'note' }));
   });
 
-  it('标签筛选与重置仍然按原有逻辑工作（行为不变）', () => {
+  it('标签加载失败时展示可见错误而不是静默空列表', async () => {
+    tagApi.getTags.mockRejectedValueOnce(new Error('网络不可用'));
+    const { getByTestId, getByText } = render(
+      React.createElement(SearchFilters, { onApplyFilters: jest.fn(), initialFilters: {} }),
+    );
+
+    fireEvent.press(getByTestId('filter.search.filters.tags'));
+    await waitFor(() => expect(getByText('网络不可用')).toBeTruthy());
+  });
+
+  it('标签筛选与重置仍然按原有逻辑工作（行为不变）', async () => {
     const { getByTestId } = render(
       React.createElement(SearchFilters, { onApplyFilters: jest.fn(), initialFilters: {} }),
     );
@@ -781,6 +802,7 @@ describe('SearchFilters 锚点', () => {
     fireEvent.press(getByTestId('filter.search.filters.tags'));
     expect(getByTestId('state.search.filters.tagsModal.visibility.visible')).toBeTruthy();
 
+    await waitFor(() => expect(getByTestId('option.search.filters.tag.1')).toBeTruthy());
     fireEvent.press(getByTestId('option.search.filters.tag.1'));
     expect(getByTestId('state.search.filters.tags.count.1')).toBeTruthy();
 

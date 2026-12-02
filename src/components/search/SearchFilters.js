@@ -17,6 +17,7 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { format } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
+import tagApi from '../../services/api/tagApi';
 
 // 内容类型选项
 const CONTENT_TYPES = [
@@ -58,21 +59,42 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
   const [showSortModal, setShowSortModal] = useState(false);
   const [showTypeModal, setShowTypeModal] = useState(false);
   const [availableTags, setAvailableTags] = useState([]);
+  const [tagLoadError, setTagLoadError] = useState(null);
 
-  // 加载可用标签
+  // 加载可用标签（在线取服务端，离线由 tagApi 回退本地 adapter）
   useEffect(() => {
-    // 这里应该从API或Redux获取标签列表
-    // 暂时使用模拟数据
-    setAvailableTags([
-      { id: '1', name: '学习' },
-      { id: '2', name: '工作' },
-      { id: '3', name: '生活' },
-      { id: '4', name: '项目' },
-      { id: '5', name: '重要' },
-      { id: '6', name: '待办' },
-      { id: '7', name: '参考' },
-      { id: '8', name: '灵感' },
-    ]);
+    let active = true;
+
+    const loadTags = async () => {
+      try {
+        const response = await tagApi.getTags({ page_size: 100 });
+        const payload = response?.data ?? response;
+        const list = Array.isArray(payload)
+          ? payload
+          : (payload?.results || payload?.data || []);
+        const normalized = list
+          .map((tag) => ({
+            id: String(tag.id ?? tag.tag_id ?? tag._id ?? ''),
+            name: tag.name ?? tag.title ?? '',
+          }))
+          .filter((tag) => tag.id && tag.name);
+
+        if (active) {
+          setAvailableTags(normalized);
+          setTagLoadError(null);
+        }
+      } catch (error) {
+        if (active) {
+          setAvailableTags([]);
+          setTagLoadError(error?.message || '标签加载失败，请检查网络');
+        }
+      }
+    };
+
+    loadTags();
+    return () => {
+      active = false;
+    };
   }, []);
 
   // 应用过滤器
@@ -176,6 +198,13 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
                   <Icon name="check" size={20} color={colors.primary} />
                 )}
               </TouchableOpacity>
+            )}
+            ListEmptyComponent={(
+              <View style={styles.tagsEmpty}>
+                <Text variant="body" size="small" color="textSecondary">
+                  {tagLoadError || '暂无标签'}
+                </Text>
+              </View>
             )}
             contentContainerStyle={styles.tagsList}
           />
@@ -567,6 +596,10 @@ const styles = StyleSheet.create({
     padding: 16,
     borderBottomWidth: 1,
     borderBottomColor: 'rgba(0,0,0,0.1)',
+  },
+  tagsEmpty: {
+    paddingVertical: 24,
+    alignItems: 'center',
   },
   tagsList: {
     padding: 16,

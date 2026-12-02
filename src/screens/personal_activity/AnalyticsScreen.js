@@ -60,9 +60,11 @@ const AnalyticsScreen = ({ navigation }) => {
   const [trends, setTrends] = useState(null);
   const [goalData, setGoalData] = useState([]);
   const [goalCategories, setGoalCategories] = useState([]);
+  const [loadError, setLoadError] = useState(null);
 
   const loadAnalyticsData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       if (activeTab === 'reports') {
         const [reportResponse, goalResponse, categoryResponse] = await Promise.all([
@@ -82,6 +84,7 @@ const AnalyticsScreen = ({ navigation }) => {
       }
     } catch (error) {
       console.error('加载分析数据失败:', error);
+      setLoadError(error?.message || '分析数据加载失败，请检查网络后重试');
     } finally {
       setLoading(false);
     }
@@ -488,6 +491,22 @@ const AnalyticsScreen = ({ navigation }) => {
       {/* 标签栏 */}
       {renderTabBar()}
 
+      {loadError && !loading && (
+        <View style={[styles.errorBanner, { backgroundColor: colors.errorLight || '#FEE2E2' }]}>
+          <Icon name="error-outline" size={20} color={colors.error} />
+          <Text style={[styles.errorText, { color: colors.error }]} testID="state.analytics.error">
+            {loadError}
+          </Text>
+          <TouchableOpacity
+            testID="action.analytics.retry"
+            onPress={loadAnalyticsData}
+            style={[styles.retryButton, { borderColor: colors.error }]}
+          >
+            <Text variant="caption" style={{ color: colors.error }}>重试</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {/* 内容区域 */}
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
         {loading ? (
@@ -510,6 +529,23 @@ const AnalyticsScreen = ({ navigation }) => {
 };
 
 const styles = StyleSheet.create({
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  errorText: {
+    flex: 1,
+    fontSize: 13,
+  },
+  retryButton: {
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
   container: {
     flex: 1,
   },

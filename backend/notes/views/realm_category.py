@@ -217,6 +217,163 @@ class RealmCategoryViewSet(viewsets.ViewSet):
                 status=status.HTTP_404_NOT_FOUND
             )
 
+    @action(detail=True, methods=['get'])
+    def statistics(self, request, pk=None):
+        """获取分类统计信息（笔记数/收藏数/子分类数）"""
+        mongo_user = get_mongo_user(request)
+        if not mongo_user:
+            return mongo_user_required_response()
+        try:
+            category = Category.objects.get(id=pk, user=mongo_user, is_deleted=False)
+        except Category.DoesNotExist:
+            return response.Response(
+                {"detail": "分类不存在或已删除"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        notes = Note.objects.filter(category=category, user=mongo_user, is_deleted=False)
+        return response.Response({
+            'category_id': str(category.id),
+            'note_count': notes.count(),
+            'favorite_count': notes.filter(is_favorite=True).count(),
+            'child_count': Category.objects.filter(
+                parent=category, user=mongo_user, is_deleted=False
+            ).count(),
+        })
+
+    @action(detail=False, methods=['post'], url_path='batch_delete')
+    def batch_delete(self, request):
+        """批量软删除分类；有笔记/子分类的分类跳过并返回原因"""
+        mongo_user = get_mongo_user(request)
+        if not mongo_user:
+            return mongo_user_required_response()
+
+        ids = request.data.get('ids')
+        if not isinstance(ids, list) or not ids:
+            return response.Response(
+                {"detail": "ids 必须是非空数组"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        deleted = []
+        skipped = []
+        for category_id in ids:
+            try:
+                category = Category.objects.get(
+                    id=category_id, user=mongo_user, is_deleted=False
+                )
+            except Exception:
+                skipped.append({'id': str(category_id), 'reason': 'not_found'})
+                continue
+
+            if Category.objects.filter(parent=category, is_deleted=False).count() > 0:
+                skipped.append({'id': str(category.id), 'reason': 'has_children'})
+                continue
+            if Note.objects.filter(category=category, is_deleted=False).count() > 0:
+                skipped.append({'id': str(category.id), 'reason': 'has_notes'})
+                continue
+
+            category.is_deleted = True
+            category.deleted_at = timezone.now()
+            category.realm_sync_status = 'pending'
+            category.save()
+            deleted.append(str(category.id))
+
+        return response.Response({
+            'deleted': deleted,
+            'skipped': skipped,
+        })
+
+    @action(detail=True, methods=['post'], url_path='move_notes')
+    def move_notes(self, request, pk=None):
+        """把指定笔记移动到当前分类"""
+        mongo_user = get_mongo_user(request)
+        if not mongo_user:
+            return mongo_user_required_response()
+        try:
+            category = Category.objects.get(id=pk, user=mongo_user, is_deleted=False)
+        except Category.DoesNotExist:
+            return response.Response(
+                {"detail": "分类不存在或已删除"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        note_ids = request.data.get('note_ids')
+        if not isinstance(note_ids, list) or not note_ids:
+            return response.Response(
+                {"detail": "note_ids 必须是非空数组"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        moved = Note.objects(
+            id__in=note_ids, user=mongo_user, is_deleted=False
+        ).update(
+            category=category,
+            updated_at=timezone.now(),
+            realm_sync_status='pending',
+        )
+        return response.Response({
+            'category_id': str(category.id),
+            'requested': len(note_ids),
+            'moved': moved,
+        })
+
+    @action(detail=False, methods=['post'])
+    def merge(self, request):
+        """合并分类：源分类的笔记与子分类迁移到目标分类，源分类软删除"""
+        mongo_user = get_mongo_user(request)
+        if not mongo_user:
+            return mongo_user_required_response()
+
+        source_id = request.data.get('source_id')
+        target_id = request.data.get('target_id')
+        if not source_id or not target_id:
+            return response.Response(
+                {"detail": "source_id 与 target_id 必填"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        if str(source_id) == str(target_id):
+            return response.Response(
+                {"detail": "不能把分类合并到自身"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            source = Category.objects.get(id=source_id, user=mongo_user, is_deleted=False)
+            target = Category.objects.get(id=target_id, user=mongo_user, is_deleted=False)
+        except Category.DoesNotExist:
+            return response.Response(
+                {"detail": "源分类或目标分类不存在"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        moved_notes = Note.objects(
+            category=source, user=mongo_user, is_deleted=False
+        ).update(
+            category=target,
+            updated_at=timezone.now(),
+            realm_sync_status='pending',
+        )
+        moved_children = Category.objects(
+            parent=source, user=mongo_user, is_deleted=False
+        ).update(
+            parent=target,
+            updated_at=timezone.now(),
+            realm_sync_status='pending',
+        )
+
+        source.is_deleted = True
+        source.deleted_at = timezone.now()
+        source.realm_sync_status = 'pending'
+        source.save()
+
+        return response.Response({
+            'source_id': str(source.id),
+            'target_id': str(target.id),
+            'moved_notes': moved_notes,
+            'moved_children': moved_children,
+        })
+
     @action(detail=False, methods=['get'])
     def tree(self, request):
         """获取分类树"""
