@@ -30,6 +30,7 @@ from sync.views import (
     SyncNotesView,
     SyncRemindersView,
     SyncSettingsView,
+    SyncStatusView,
 )
 
 
@@ -38,6 +39,7 @@ class SyncUrlsContractTests(unittest.TestCase):
 
     def test_sync_urlpatterns_map_to_expected_view_classes(self):
         expected = {
+            'sync_status': ('status/', SyncStatusView),
             'sync_data': ('data/', SyncDataView),
             'sync_key_data': ('key-data/', SyncKeyDataView),
             'sync_notes': ('notes/', SyncNotesView),
@@ -153,7 +155,7 @@ class SyncUrlsContractTests(unittest.TestCase):
 
         self.assertEqual(
             set(route_names),
-            {'sync_data', 'sync_key_data', 'sync_notes', 'sync_reminders', 'sync_settings'},
+            {'sync_status', 'sync_data', 'sync_key_data', 'sync_notes', 'sync_reminders', 'sync_settings'},
         )
 
 

@@ -33,12 +33,12 @@ describe('AI services use the imported apiClient', () => {
   });
 
   test('extracts keywords through apiClient', async () => {
-    apiClient.post.mockResolvedValue({ data: { keywords: ['项目'] } });
+    apiClient.post.mockResolvedValue({ data: { result: '项目, 计划' } });
 
-    await expect(textAnalysisService.extractKeywords('项目计划')).resolves.toEqual(['项目']);
-    expect(apiClient.post).toHaveBeenCalledWith('/ai/text/keywords', {
+    await expect(textAnalysisService.extractKeywords('项目计划')).resolves.toEqual(['项目', '计划']);
+    expect(apiClient.post).toHaveBeenCalledWith('/ai-assistant/process/', {
+      tool: 'extract_keywords',
       text: '项目计划',
-      limit: 10,
     });
   });
 });

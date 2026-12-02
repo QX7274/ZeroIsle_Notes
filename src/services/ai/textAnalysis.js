@@ -11,23 +11,33 @@ import analyticsService from '../analytics/analyticsService';
 class TextAnalysisService {
   /**
    * 提取关键词
+   * 映射到后端统一处理入口 POST /ai-assistant/process/（tool=extract_keywords）
    * @param {string} text - 要分析的文本
    * @param {number} limit - 返回的关键词数量
    * @returns {Promise<Array>} - 关键词数组
    */
   async extractKeywords(text, limit = 10) {
     try {
-      const response = await apiClient.post('/ai/text/keywords', {
+      const response = await apiClient.post('/ai-assistant/process/', {
+        tool: 'extract_keywords',
         text,
-        limit,
       });
+
+      const raw = response.data?.result;
+      const keywords = (Array.isArray(raw)
+        ? raw
+        : String(raw ?? '')
+            .split(/[,，、\n]/)
+            .map(item => item.trim())
+            .filter(Boolean)
+      ).slice(0, limit);
 
       analyticsService.trackEvent('extract_keywords', {
         textLength: text.length,
-        keywordCount: response.data.keywords.length,
+        keywordCount: keywords.length,
       });
 
-      return response.data.keywords;
+      return keywords;
     } catch (error) {
       console.error('提取关键词失败:', error);
       analyticsService.trackError(error, { action: 'extract_keywords' });
@@ -37,23 +47,30 @@ class TextAnalysisService {
 
   /**
    * 生成摘要
+   * 后端契约：POST /ai-assistant/summarize/ 读取 text，返回 { result }
    * @param {string} text - 要分析的文本
    * @param {number} maxLength - 摘要最大长度
    * @returns {Promise<string>} - 生成的摘要
    */
   async generateSummary(text, maxLength = 200) {
     try {
-      const response = await apiClient.post('/ai/text/summary', {
+      const response = await apiClient.post('/ai-assistant/summarize/', {
         text,
-        max_length: maxLength,
       });
+
+      const raw = response.data?.result ?? response.data?.summary ?? '';
+      const summary = typeof raw === 'string' ? raw : String(raw);
+      const result =
+        maxLength > 0 && summary.length > maxLength
+          ? summary.slice(0, maxLength)
+          : summary;
 
       analyticsService.trackEvent('generate_summary', {
         textLength: text.length,
-        summaryLength: response.data.summary.length,
+        summaryLength: result.length,
       });
 
-      return response.data.summary;
+      return result;
     } catch (error) {
       console.error('生成摘要失败:', error);
       analyticsService.trackError(error, { action: 'generate_summary' });
@@ -63,12 +80,13 @@ class TextAnalysisService {
 
   /**
    * 情感分析
+   * 后端契约：POST /ai-assistant/analyze-sentiment/ 读取 text，返回分析结果对象
    * @param {string} text - 要分析的文本
    * @returns {Promise<Object>} - 情感分析结果
    */
   async analyzeSentiment(text) {
     try {
-      const response = await apiClient.post('/ai/text/sentiment', {
+      const response = await apiClient.post('/ai-assistant/analyze-sentiment/', {
         text,
       });
 
@@ -86,15 +104,16 @@ class TextAnalysisService {
 
   /**
    * 文本分类
+   * 映射到后端统一处理入口 POST /ai-assistant/process/（tool=classify_text）
    * @param {string} text - 要分析的文本
    * @param {Array} categories - 可选的分类类别
    * @returns {Promise<Object>} - 分类结果
    */
   async classifyText(text, categories = []) {
     try {
-      const response = await apiClient.post('/ai/text/classify', {
+      const response = await apiClient.post('/ai-assistant/process/', {
+        tool: 'classify_text',
         text,
-        categories,
       });
 
       analyticsService.trackEvent('classify_text', {
@@ -112,26 +131,19 @@ class TextAnalysisService {
 
   /**
    * 实体识别
+   * 后端暂无对应端点（原 `/ai/text/entities` 不存在），不做假接口调用。
    * @param {string} text - 要分析的文本
    * @returns {Promise<Array>} - 识别到的实体数组
    */
   async recognizeEntities(text) {
-    try {
-      const response = await apiClient.post('/ai/text/entities', {
-        text,
-      });
-
-      analyticsService.trackEvent('recognize_entities', {
-        textLength: text.length,
-        entityCount: response.data.entities.length,
-      });
-
-      return response.data.entities;
-    } catch (error) {
-      console.error('实体识别失败:', error);
-      analyticsService.trackError(error, { action: 'recognize_entities' });
-      throw error;
-    }
+    const error = new Error(
+      '后端暂不支持实体识别（见 docs/API契约缺陷池.md）',
+    );
+    analyticsService.trackError(error, {
+      action: 'recognize_entities',
+      textLength: typeof text === 'string' ? text.length : 0,
+    });
+    throw error;
   }
 }
 

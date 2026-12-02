@@ -5,10 +5,13 @@
 from django.urls import path
 from .views import (
     SyncDataView, SyncNotesView, SyncRemindersView,
-    SyncSettingsView, SyncKeyDataView
+    SyncSettingsView, SyncKeyDataView, SyncStatusView
 )
 
 urlpatterns = [
+    # 同步服务状态（只读探活）
+    path('status/', SyncStatusView.as_view(), name='sync_status'),
+
     # 所有数据同步
     path('data/', SyncDataView.as_view(), name='sync_data'),
 

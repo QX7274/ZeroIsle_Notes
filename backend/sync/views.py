@@ -12,7 +12,7 @@ from django.utils import timezone
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from common.authentication import DevOrJWTAuthentication
 
 
@@ -49,6 +49,31 @@ from .services.sync_service import SyncService
 
 # 设置日志
 logger = logging.getLogger(__name__)
+
+
+class SyncStatusView(APIView):
+    """
+    同步服务状态视图（只读探活）
+
+    供客户端确认同步服务可用，不读写任何用户数据，因此放开鉴权。
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        return Response(
+            {
+                'code': 0,
+                'message': 'success',
+                'data': {
+                    'status': 'ok',
+                    'service': 'sync',
+                    'timestamp': timezone.now().isoformat(),
+                },
+            },
+            status=status.HTTP_200_OK
+        )
+
 
 class SyncDataView(APIView):
     """

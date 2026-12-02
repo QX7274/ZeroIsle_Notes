@@ -39,7 +39,8 @@ class TranslationService {
    */
   async translateText(text, targetLang, sourceLang = 'auto') {
     try {
-      const response = await apiClient.post('/ai/translate', {
+      // 后端契约：POST /ai-assistant/translate/ 读取 text / source_lang / target_lang
+      const response = await apiClient.post('/ai-assistant/translate/', {
         text,
         target_lang: targetLang,
         source_lang: sourceLang,
@@ -61,25 +62,19 @@ class TranslationService {
 
   /**
    * 检测语言
+   * 后端暂无对应端点（原 `/ai/detect-language` 不存在），不做假接口调用。
    * @param {string} text - 要检测的文本
    * @returns {Promise<string>} - 检测到的语言代码
    */
   async detectLanguage(text) {
-    try {
-      const response = await apiClient.post('/ai/detect-language', {
-        text,
-      });
-
-      analyticsService.trackEvent('detect_language', {
-        textLength: text.length,
-      });
-
-      return response.data.language;
-    } catch (error) {
-      console.error('检测语言失败:', error);
-      analyticsService.trackError(error, { action: 'detect_language' });
-      throw error;
-    }
+    const error = new Error(
+      '后端暂不支持语言检测（见 docs/API契约缺陷池.md）',
+    );
+    analyticsService.trackError(error, {
+      action: 'detect_language',
+      textLength: typeof text === 'string' ? text.length : 0,
+    });
+    throw error;
   }
 
   /**

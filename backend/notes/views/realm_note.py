@@ -309,6 +309,42 @@ class RealmNoteViewSet(viewsets.ViewSet):
             logger.error(f"删除笔记时发生内部错误: {str(e)}", exc_info=True)
             return response.Response({"detail": "删除笔记时发生内部错误"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+    @action(detail=True, methods=['post'])
+    def favorite(self, request, pk=None):
+        """收藏 / 取消收藏笔记。
+
+        客户端 src/config/api.js NOTES.FAVORITE 指向 POST
+        /api/v1/notes/notes/{id}/favorite/。body 可含 ``{"favorite": true/false}``
+        显式设置；缺省时切换当前收藏状态。返回统一格式
+        ``{code: 0, data: {id, is_favorite}}``。
+        """
+        try:
+            note = self.get_object()  # 已处理存在性 + 对象级权限（写操作仅所有者）
+        except Http404 as e:
+            return response.Response({"detail": str(e)}, status=status.HTTP_404_NOT_FOUND)
+        except PermissionDenied as e:
+            return response.Response({"detail": str(e)}, status=status.HTTP_403_FORBIDDEN)
+
+        raw_value = request.data.get('favorite', None) if hasattr(request.data, 'get') else None
+        if raw_value is None:
+            # 缺省：切换
+            note.is_favorite = not note.is_favorite
+        elif isinstance(raw_value, str):
+            note.is_favorite = raw_value.strip().lower() in ('1', 'true', 'yes', 'on')
+        else:
+            note.is_favorite = bool(raw_value)
+
+        note.updated_at = timezone.now()
+        note.realm_sync_status = 'pending'
+        note.save()
+        logger.debug(f"笔记收藏状态更新成功, ID: {note.id}, is_favorite: {note.is_favorite}")
+
+        return response.Response({
+            'code': 0,
+            'message': 'success',
+            'data': {'id': str(note.id), 'is_favorite': note.is_favorite},
+        })
+
     @action(detail=False, methods=['get'])
     def statistics(self, request):
         """获取笔记统计信息"""

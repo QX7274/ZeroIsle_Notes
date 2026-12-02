@@ -57,7 +57,7 @@ export const API_ENDPOINTS = {
   NOTES: {
     BASE: '/notes/notes/',
     DETAIL: (id) => `/notes/notes/${id}/`,
-    // 后端暂无收藏动作（无 favorite/toggle_favorite 路由）；保留常量待实现，当前调用 404
+    // 后端已提供 POST /notes/notes/{id}/favorite/（RealmNoteViewSet.favorite）
     FAVORITE: (id) => `/notes/notes/${id}/favorite/`,
     STATS: '/notes/notes/statistics/',
     TAGS: '/notes/tags/',

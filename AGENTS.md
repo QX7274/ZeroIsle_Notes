@@ -122,7 +122,7 @@ Gate (do this after any endpoint/service change):
 python -X utf8 scripts/api_contract.py                                  # resolve every client path
 python -X utf8 -m pytest -q backend/tests/test_api_contract.py          # ratchet vs baseline
 ```
-Known gaps live in `backend/tests/api_contract_baseline.json` (currently 29) — adding unreachable endpoints
+Known gaps live in `backend/tests/api_contract_baseline.json` (currently 20) — adding unreachable endpoints
 fails the test; fix paths, then `--update-baseline` to shrink it. Full defect ledger: `docs/API契约缺陷池.md`.
 
 When auditing "is this feature real?": a green unit test that asserts a URL string proves nothing. Fallbacks

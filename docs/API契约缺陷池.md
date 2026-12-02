@@ -91,7 +91,18 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 3. 单测断言真实契约（不是实现细节字符串）；
 4. 离线/异常路径不静默吞错。
 
-## 剩余 29 条（均为后端缺失或依赖笔记上行同步）
+## 第三轮已修复（同步状态 / 笔记收藏 / AI 端点）
+
+| 项 | 修复 |
+|---|---|
+| 同步 | 后端新增 `GET /api/v1/sync/status/`（`SyncStatusView`）+ 测试；并同步更新 `test_sync_urls.py` 的路由数断言 |
+| 笔记收藏 | `RealmNoteViewSet.favorite`（模型已有 `is_favorite`）→ `POST /api/v1/notes/notes/{id}/favorite/` + 3 用例 |
+| AI 文本/翻译 | `translate`→`/ai-assistant/translate/`、`summary`→`/ai-assistant/summarize/`、`sentiment`→`/ai-assistant/analyze-sentiment/`、`keywords/classify`→`/ai-assistant/process/`（`tool` 参数），body 字段按后端对齐；`detect-language`/`entities` 后端缺 → 显式抛错 |
+| 测试 | 新增 `translationService.contract.test.js`、`textAnalysis.contract.test.js`；修正 `apiClientBindings.test.js` 里对旧伪端点的断言 |
+
+契约门禁：不可达 **29 → 20**（`miss` 19 + `root_only` 1；`double`/`slash` 仍为 0）。
+
+## 剩余 20 条（19 miss + 1 router 根；均为后端缺失或依赖笔记上行同步）
 
 | 分组 | 端点 | 处置建议 |
 |---|---|---|
