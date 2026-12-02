@@ -195,10 +195,11 @@ class RealmNoteViewSet(viewsets.ViewSet):
                     pass  # 忽略不存在的标签
 
             note = Note(
-                id=uuid.uuid4(),
+                id=validated_data.get('id') or uuid.uuid4(),
                 user=mongo_user,
                 title=validated_data['title'],
                 content=validated_data['content'],
+                realm_id=validated_data.get('realm_id') or None,
                 category=category,
                 tags=tags,
                 is_favorite=validated_data.get('is_favorite', False),

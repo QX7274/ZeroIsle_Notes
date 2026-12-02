@@ -10,9 +10,9 @@ import {
   resolveLocalOwnerId,
 } from '../offline/getNotes';
 import networkErrorService from '../networkErrorService';
+import { pushNoteSafe, deleteNoteOnServer, toServerNoteId } from '../notes/noteUplink';
 import RNFS from 'react-native-fs';
 import RNBlobUtil from 'react-native-blob-util';
-import { Platform } from 'react-native';
 import { API_URL } from '../../config';
 import { generateNoteDataHash } from '../data/noteDataHash';
 import { deviceIdentityService } from '../app/deviceIdentityService';
@@ -1173,6 +1173,7 @@ const notesApi = {
         persistedNote = realm.create('Note', normalizedPayload, 'modified');
       });
       await enqueueNoteMutation(realm, persistedNote, 'create', mutationMetadata);
+      await pushNoteSafe(persistedNote, realm);
       // 增量索引：新建的笔记立刻可搜（失败只告警，不阻断保存）
       upsertNoteIndexSafe(realm, persistedNote);
       return { success: true, data: { ...persistedNote, id: persistedNote.id || persistedNote._id, _id: persistedNote._id || persistedNote.id } };
@@ -1218,6 +1219,7 @@ const notesApi = {
         result = realm.create('Note', toRealmNotePayload(mergedPayload, id), 'modified');
       });
       await enqueueNoteMutation(realm, result, 'update', mutationMetadata);
+      await pushNoteSafe(result, realm);
       // 增量索引：更新后的标题/正文/标签立刻反映到搜索
       upsertNoteIndexSafe(realm, result);
       return { success: true, data: { ...toPlainRecord(result), id, _id: id } };
@@ -1241,6 +1243,9 @@ const notesApi = {
         note.clientOpId = mutationMetadata.clientOpId;
       });
       await enqueueNoteMutation(realm, note, 'delete', mutationMetadata);
+      await deleteNoteOnServer(
+        (note.metadata && note.metadata.server_id) || toServerNoteId(note._id)
+      );
       // 索引同步：软删搜索索引，避免已删除笔记继续被搜到（失败只告警）
       removeNoteIndexSafe(realm, id);
       return { success: true };

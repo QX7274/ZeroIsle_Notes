@@ -10,7 +10,11 @@ from users.serializers import UserSerializer
 
 class NoteSerializer(serializers.Serializer):
     """笔记基础序列化器"""
-    id = serializers.UUIDField(read_only=True)
+    # 允许客户端指定 id（笔记上行同步用）：客户端用确定性 UUID 作为服务端主键，
+    # 便于后续导入/版本/分享按同一 id 访问；未传时视图层回退 uuid4。
+    id = serializers.UUIDField(required=False)
+    # 客户端本地 Realm 的 _id，用于服务端溯源与去重。
+    realm_id = serializers.CharField(max_length=100, required=False, allow_blank=True)
     title = serializers.CharField(max_length=255, required=True)
     content = serializers.CharField(required=True)
     category = serializers.UUIDField(source='category.id', required=False, allow_null=True)
