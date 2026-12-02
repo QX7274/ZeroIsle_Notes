@@ -12,6 +12,25 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import * as noteShareApi from '../../services/api/noteShareApi';
 import { useTheme } from '@react-navigation/native';
 
+// 后端序列化器返回 share_type（link|email|user），界面历史代码按 access_type 展示。
+const normalizeShare = (share) => {
+  if (!share || typeof share !== 'object') {
+    return share;
+  }
+  if (share.access_type) {
+    return share;
+  }
+  const accessType =
+    share.share_type === 'link' && share.is_password_protected
+      ? 'password'
+      : {
+          link: 'link',
+          email: 'specific_users',
+          user: 'specific_users',
+        }[share.share_type] || 'link';
+  return { ...share, access_type: accessType };
+};
+
 const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
   // 创建一个引用，用于存储Modal的dismiss方法
   const modalRef = useRef(null);
@@ -43,7 +62,8 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
     try {
       setIsLoading(true);
       const response = await noteShareApi.getNoteShares(noteId);
-      setExistingShares(Array.isArray(response) ? response : response?.data || []);
+      const list = Array.isArray(response) ? response : response?.data || [];
+      setExistingShares(list.map(normalizeShare));
     } catch (error) {
       console.error('加载分享失败:', error);
     } finally {
@@ -114,7 +134,7 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
       // 创建分享
       const response = await noteShareApi.createNoteShare(shareData);
       const payload = response?.data || response;
-      setShareResult(payload ? { ...payload, access_type: payload.share_type } : null);
+      setShareResult(payload ? normalizeShare(payload) : null);
       showToast('分享创建成功');
 
       // 重新加载分享列表
@@ -336,17 +356,19 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
     return (
       <View style={styles.shareResultContainer}>
         <Text style={styles.shareResultTitle}>分享成功</Text>
-        <View style={styles.shareUrlContainer}>
-          <Text style={styles.shareUrl} numberOfLines={1} ellipsizeMode="middle">
-            https://zeroislenotes.com{shareResult.share_url}
-          </Text>
-          <TouchableOpacity
-            style={styles.copyButton}
-            onPress={() => copyShareLink(shareResult.share_url)}
-          >
-            <Icon name="content-copy" size={20} color={colors.white} />
-          </TouchableOpacity>
-        </View>
+        {shareResult.share_url ? (
+          <View style={styles.shareUrlContainer}>
+            <Text style={styles.shareUrl} numberOfLines={1} ellipsizeMode="middle">
+              https://zeroislenotes.com{shareResult.share_url}
+            </Text>
+            <TouchableOpacity
+              style={styles.copyButton}
+              onPress={() => copyShareLink(shareResult.share_url)}
+            >
+              <Icon name="content-copy" size={20} color={colors.white} />
+            </TouchableOpacity>
+          </View>
+        ) : null}
 
         <View style={styles.shareInfoContainer}>
           <Text style={styles.shareInfoLabel}>访问方式:</Text>
@@ -420,17 +442,19 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
               </Text>
             </View>
 
-            <View style={styles.shareUrlContainer}>
-              <Text style={styles.shareUrl} numberOfLines={1} ellipsizeMode="middle">
-                https://zeroislenotes.com{share.share_url}
-              </Text>
-              <TouchableOpacity
-                style={styles.copyButton}
-                onPress={() => copyShareLink(share.share_url)}
-              >
-                <Icon name="content-copy" size={20} color={colors.white} />
-              </TouchableOpacity>
-            </View>
+            {share.share_url ? (
+              <View style={styles.shareUrlContainer}>
+                <Text style={styles.shareUrl} numberOfLines={1} ellipsizeMode="middle">
+                  https://zeroislenotes.com{share.share_url}
+                </Text>
+                <TouchableOpacity
+                  style={styles.copyButton}
+                  onPress={() => copyShareLink(share.share_url)}
+                >
+                  <Icon name="content-copy" size={20} color={colors.white} />
+                </TouchableOpacity>
+              </View>
+            ) : null}
 
             <View style={styles.shareItemFooter}>
               <View style={styles.shareStats}>
