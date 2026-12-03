@@ -10,14 +10,19 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from django.http import StreamingHttpResponse
-from wsgiref.util import FileWrapper
 from common.pagination import StandardResultsSetPagination
 from notes.mongodb_models import NoteAttachment, Note
 from notes.serializers import NoteAttachmentSerializer
 from notes.services.attachment_service import AttachmentService
+from notes.views.chunked_upload import (
+    InvalidDownloadRangeError,
+    _parse_byte_range,
+)
 import logging
 
 logger = logging.getLogger(__name__)
+
+STREAM_BLOCK_SIZE = 1024 * 1024
 
 class NoteAttachmentViewSet(viewsets.ViewSet):
     """
@@ -189,16 +194,49 @@ class NoteAttachmentViewSet(viewsets.ViewSet):
             logger.error(f"删除附件失败: {str(e)}")
             return Response({'error': '删除附件失败'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-    def _get_file_response(self, attachment, disposition='attachment'):
-        """Helper to create a streaming file response."""
-        gridfs_file = attachment.file
+    def _get_file_response(self, attachment, disposition='attachment', range_header=None):
+        """Stream an attachment (GridFS or object storage), honouring a byte Range.
 
-        # Use FileWrapper for efficient streaming
+        RISK-FILE-002: the ordinary download/view path no longer assumes GridFS,
+        streams in bounded blocks, and supports a single byte range (206/416).
+        """
+        total_size = attachment.file_size or 0
+        byte_range = _parse_byte_range(range_header, total_size)
+
+        if byte_range:
+            start, end = byte_range
+            stream = AttachmentService.open_attachment_stream(attachment, start, end)
+            content_length = end - start + 1
+            response_status = status.HTTP_206_PARTIAL_CONTENT
+        else:
+            start = None
+            stream = AttachmentService.open_attachment_stream(attachment)
+            content_length = total_size
+            response_status = status.HTTP_200_OK
+
+        def body():
+            remaining = content_length
+            try:
+                while remaining > 0:
+                    block = stream.read(min(STREAM_BLOCK_SIZE, remaining))
+                    if not block:
+                        break
+                    yield block
+                    remaining -= len(block)
+            finally:
+                close = getattr(stream, 'close', None)
+                if callable(close):
+                    close()
+
         response = StreamingHttpResponse(
-            FileWrapper(gridfs_file, 8192), # 8KB chunk size
-            content_type=attachment.file_type or 'application/octet-stream'
+            body(),
+            content_type=attachment.file_type or 'application/octet-stream',
+            status=response_status,
         )
-        response['Content-Length'] = attachment.file_size
+        response['Accept-Ranges'] = 'bytes'
+        response['Content-Length'] = str(content_length)
+        if byte_range:
+            response['Content-Range'] = f'bytes {start}-{end}/{total_size}'
         response['Content-Disposition'] = f'{disposition}; filename="{attachment.file_name}"'
         return response
 
@@ -210,12 +248,18 @@ class NoteAttachmentViewSet(viewsets.ViewSet):
             if not AttachmentService.can_view_attachment(request.user, attachment.note):
                 raise PermissionError("您没有权限下载此附件")
 
-            return self._get_file_response(attachment, 'attachment')
+            return self._get_file_response(
+                attachment, 'attachment', request.headers.get('Range')
+            )
 
         except NoteAttachment.DoesNotExist:
             return Response({"detail": "附件不存在或已删除"}, status=status.HTTP_404_NOT_FOUND)
         except PermissionError as e:
             return Response({"detail": str(e)}, status=status.HTTP_403_FORBIDDEN)
+        except InvalidDownloadRangeError as e:
+            response = Response({"detail": str(e)}, status=e.status_code)
+            response['Content-Range'] = f'bytes */{e.total_size}'
+            return response
         except Exception as e:
             logger.error(f"下载附件失败: {str(e)}")
             return Response({'error': '下载附件失败'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
@@ -228,12 +272,18 @@ class NoteAttachmentViewSet(viewsets.ViewSet):
             if not AttachmentService.can_view_attachment(request.user, attachment.note):
                 raise PermissionError("您没有权限查看此附件")
 
-            return self._get_file_response(attachment, 'inline')
+            return self._get_file_response(
+                attachment, 'inline', request.headers.get('Range')
+            )
 
         except NoteAttachment.DoesNotExist:
             return Response({"detail": "附件不存在或已删除"}, status=status.HTTP_404_NOT_FOUND)
         except PermissionError as e:
             return Response({"detail": str(e)}, status=status.HTTP_403_FORBIDDEN)
+        except InvalidDownloadRangeError as e:
+            response = Response({"detail": str(e)}, status=e.status_code)
+            response['Content-Range'] = f'bytes */{e.total_size}'
+            return response
         except Exception as e:
             logger.error(f"查看文件失败: {str(e)}")
             return Response({'error': '查看文件失败'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

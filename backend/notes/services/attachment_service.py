@@ -19,6 +19,15 @@ logger = logging.getLogger(__name__)
 
 # 从settings中获取配置，如果未设置则使用默认值
 MAX_ATTACHMENT_SIZE = getattr(settings, 'MAX_ATTACHMENT_SIZE', 50 * 1024 * 1024) # 默认50MB
+# 普通（非分片）附件上传路径允许的单次内存读取上限（RISK-FILE-002）。
+# 20MB 及以下走一次性读取快路径；超过该阈值但未超过 MAX_ATTACHMENT_SIZE 时，
+# 改为有界分段读取 + 流式落盘，避免把整文件读进内存。
+STREAM_UPLOAD_THRESHOLD = getattr(
+    settings, 'ATTACHMENT_STREAM_UPLOAD_THRESHOLD',
+    getattr(settings, 'MAX_UPLOAD_MB', 20) * 1024 * 1024,
+)
+# 分段读取块大小（有界，单次内存峰值与文件大小解耦）。
+STREAM_CHUNK_SIZE = getattr(settings, 'ATTACHMENT_STREAM_CHUNK_SIZE', 1024 * 1024)
 ALLOWED_MIME_TYPES = getattr(settings, 'ALLOWED_MIME_TYPES', [
     'image/jpeg', 'image/png', 'image/gif',
     'application/pdf',
@@ -93,13 +102,17 @@ class AttachmentService:
             attachment_id = attachment.id or uuid.uuid4()
             attachment.id = attachment_id
             storage_key = f"attachments/{attachment_id}/{safe_filename}"
-            file_content = file_obj.read()
-            storage_service.save_bytes(file_content, storage_key, content_type=file_type)
+            # RISK-FILE-002：不再 file_obj.read() 一次性读进内存；
+            # 直接上传文件对象，boto3 会对大对象自动走 multipart 分片。
+            AttachmentService._rewind(file_obj)
+            storage_service.save_stream(file_obj, storage_key, content_type=file_type)
             attachment.storage_key = storage_key
             # Do not save to GridFS
             attachment.file = None
         else:
             # Fallback to GridFS
+            # FileField.put 内部按块写入 GridFS，本身不一次性读入内存。
+            AttachmentService._rewind(file_obj)
             attachment.file.put(file_obj, content_type=file_type, filename=safe_filename)
 
         attachment.save()
@@ -108,6 +121,37 @@ class AttachmentService:
 
         logger.info(f"用户 {user.id} 为笔记 {note.id} 上传了附件 {attachment.id}")
         return attachment
+
+    @staticmethod
+    def _rewind(file_obj):
+        """Rewind a seekable uploaded file before streaming it (best effort)."""
+        seek = getattr(file_obj, 'seek', None)
+        if callable(seek):
+            try:
+                seek(0)
+            except Exception:  # pragma: no cover - defensive for odd upload objects
+                logger.debug('附件流无法回绕，按当前位置读取')
+
+    @staticmethod
+    def open_attachment_stream(attachment, start=None, end=None):
+        """Open a readable stream for an attachment, optionally a byte range.
+
+        Handles both object storage (``storage_key``) and the GridFS fallback so the
+        ordinary download/view endpoints stop assuming every attachment lives in
+        GridFS and can serve ``Range`` requests without materialising the object.
+        """
+        storage_key = getattr(attachment, 'storage_key', None)
+        if storage_key:
+            if start is None:
+                return storage_service.open(storage_key)
+            return storage_service.open_range(storage_key, start, end)
+
+        grid_file = getattr(attachment, 'file', None)
+        if grid_file is None:
+            raise FileNotFoundError('附件内容不存在')
+        if start is not None:
+            grid_file.seek(start)
+        return grid_file
 
     @staticmethod
     def update_attachment_file(attachment, user, file_obj):
@@ -126,8 +170,13 @@ class AttachmentService:
 
         safe_filename = get_valid_filename(file_obj.name)
 
-        # 替换GridFS中的文件
-        attachment.file.replace(file_obj, content_type=file_type, filename=safe_filename)
+        # 替换文件内容（优先对象存储，保持与上传路径一致）
+        if getattr(attachment, 'storage_key', None):
+            AttachmentService._rewind(file_obj)
+            storage_service.save_stream(file_obj, attachment.storage_key, content_type=file_type)
+        else:
+            AttachmentService._rewind(file_obj)
+            attachment.file.replace(file_obj, content_type=file_type, filename=safe_filename)
 
         # 更新元数据
         attachment.file_name = safe_filename
@@ -168,4 +217,3 @@ class AttachmentService:
         attachment.soft_delete(user)
         logger.info(f"用户 {user.id} 软删除了附件 {attachment.id}")
         return attachment
-
