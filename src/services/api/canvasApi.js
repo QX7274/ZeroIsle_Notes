@@ -191,7 +191,7 @@ export const updateElement = async (id, elementData) => {
  */
 export const updateElements = async (elementsData) => {
   try {
-    const response = await instance.put(`${API_ENDPOINTS.CANVAS.ELEMENTS}bulk_update/`, {
+    const response = await instance.post(`${API_ENDPOINTS.CANVAS.ELEMENTS}bulk_update/`, {
       elements: elementsData,
     });
     return {
@@ -226,10 +226,8 @@ export const deleteElement = async (id) => {
  */
 export const deleteElements = async (elementIds) => {
   try {
-    await instance.delete(`${API_ENDPOINTS.CANVAS.ELEMENTS}bulk_delete/`, {
-      data: {
-        element_ids: elementIds,
-      },
+    await instance.post(`${API_ENDPOINTS.CANVAS.ELEMENTS}bulk_delete/`, {
+      element_ids: elementIds,
     });
     return {
       success: true,

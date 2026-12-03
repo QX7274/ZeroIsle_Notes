@@ -266,7 +266,8 @@ class PersonalActivityApi {
    * 标记活动为收藏
    */
   async toggleActivityFavorite(id, favorite = true) {
-    return await apiClient.patch(`${BASE_URL}/activities/${id}/`, {
+    // 后端 activity_detail_view 只接受 PUT（partial=True），PATCH 会 405。
+    return await apiClient.put(`${BASE_URL}/activities/${id}/`, {
       is_favorite: favorite,
     });
   }

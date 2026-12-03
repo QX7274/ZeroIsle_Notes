@@ -44,17 +44,17 @@ SERVICE_DIR = ROOT / 'src' / 'services'
 CONFIG_FILE = ROOT / 'src' / 'config' / 'api.js'
 
 CALL_RE = re.compile(
-    r"(?:instance|apiClient|client|api)\.(?:get|post|put|patch|delete)\(\s*['\"`](/[^'\"`]*)"
+    r"(?:instance|apiClient|client|api)\.(get|post|put|patch|delete)\(\s*['\"`](/[^'\"`]*)"
 )
 # 模板拼接 URL：第一个字符不是 '/'，例如 `${API_ENDPOINTS.NOTES.CATEGORIES}tree/`
 TEMPLATE_CALL_RE = re.compile(
-    r"(?:instance|apiClient|client|api)\.(?:get|post|put|patch|delete)\(\s*`([^`]*)`"
+    r"(?:instance|apiClient|client|api)\.(get|post|put|patch|delete)\(\s*`([^`]*)`"
 )
 STRING_RE = re.compile(r"['\"`](/[^'\"`]*)['\"`]")
 LINE_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
 
-FAILING = ('MISS', 'DOUBLE', 'SLASH', 'ROOT_ONLY')
+FAILING = ('MISS', 'DOUBLE', 'SLASH', 'ROOT_ONLY', 'METHOD')
 
 
 def bootstrap():
@@ -194,11 +194,15 @@ def template_endpoints():
             continue
         txt = _read(f)
         constants = _file_constants(txt)
-        for raw in sorted(set(TEMPLATE_CALL_RE.findall(txt))):
+        for method, raw in sorted(set(TEMPLATE_CALL_RE.findall(txt))):
             if raw.strip().startswith('/'):
                 continue  # 字面量已由 literal_endpoints 覆盖
             out.append(
-                (str(f.relative_to(ROOT)), _expand_template(raw, table, constants))
+                (
+                    str(f.relative_to(ROOT)),
+                    _expand_template(raw, table, constants),
+                    method.upper(),
+                )
             )
     return out
 
@@ -212,8 +216,8 @@ def literal_endpoints():
         if '__tests__' in f.parts or f.name.endswith('.test.js'):
             continue
         txt = _read(f)
-        for raw in sorted(set(CALL_RE.findall(txt))):
-            out.append((str(f.relative_to(ROOT)), raw))
+        for method, raw in sorted(set(CALL_RE.findall(txt))):
+            out.append((str(f.relative_to(ROOT)), raw, method.upper()))
     return out
 
 
@@ -246,7 +250,20 @@ def _view_class(match):
     return cls.__name__ if cls is not None else getattr(func, '__name__', '')
 
 
-def _classify_one(raw):
+def _allowed_methods(match):
+    """返回该路由允许的 HTTP 方法集合；无法判定时返回 None。"""
+    actions = getattr(match.func, 'actions', None)
+    if isinstance(actions, dict) and actions:
+        return {m.lower() for m in actions}
+    func = match.func
+    cls = getattr(func, 'view_class', None) or getattr(func, 'cls', None)
+    methods = getattr(cls, 'http_method_names', None)
+    if methods:
+        return {m.lower() for m in methods}
+    return None
+
+
+def _classify_one(raw, method=None):
     """返回 (status, resolved_view_or_None, sample_actual)。"""
     sample = actual_path(raw)
     candidates = [actual_path(v) for v in variants(raw)]
@@ -257,6 +274,9 @@ def _classify_one(raw):
             cname = _view_class(match)
             if cname in ('APIRootView', 'api_v1_root'):
                 return 'ROOT_ONLY', cname, ap
+            allowed = _allowed_methods(match)
+            if method and allowed and method.lower() not in allowed:
+                return 'METHOD', cname, ap
             return 'OK', cname, ap
 
     for ap in candidates:
@@ -277,17 +297,23 @@ def analyze():
     bootstrap()
     entries = []
     seen = set()
-    for source, raw in table_endpoints() + literal_endpoints() + template_endpoints():
-        key = (source, raw)
+    for source, raw, *rest in (
+        [(s, r, None) for s, r in table_endpoints()]
+        + list(literal_endpoints())
+        + list(template_endpoints())
+    ):
+        method = rest[0] if rest else None
+        key = (source, raw, method)
         if key in seen:
             continue
         seen.add(key)
-        status, view, sample = _classify_one(raw)
+        status, view, sample = _classify_one(raw, method)
         entries.append(
             {
                 'source': source,
                 'raw': raw,
                 'actual': sample,
+                'method': method,
                 'status': status,
                 'view': view,
             }
@@ -322,7 +348,8 @@ def _print_report(entries):
             continue
         print(f'\n--- {status} ({len(rows)}) ---')
         for e in rows:
-            print(f"  {e['source']}  {e['raw']}  ->  {e['actual']}")
+            suffix = f"  [{e['method']}]" if e.get('method') else ''
+            print(f"  {e['source']}  {e['raw']}{suffix}  ->  {e['actual']}")
 
 
 def main(argv=None):

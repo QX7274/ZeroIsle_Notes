@@ -133,6 +133,10 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py          # ratche
 Known gaps live in `backend/tests/api_contract_baseline.json` (currently 0 miss + 1 `root_only` false positive)
 — adding unreachable endpoints fails the test; fix paths, then `--update-baseline` to shrink it. Full defect ledger: `docs/API契约缺陷池.md`.
 
+The gate also checks HTTP **method**: a path that resolves to a DRF action with only `put` is reported as
+`METHOD` when the client calls `.patch(...)`, and router detail routes shadowing fixed paths (e.g.
+`speakers/merge/` swallowed by `speakers/<pk>/`) are caught the same way. Resolve only proves the path exists.
+
 When auditing "is this feature real?": a green unit test that asserts a URL string proves nothing. Fallbacks
 that `catch` and return `{success:true}` hide 404s/500s. `tagApi` now rethrows whenever online and only falls
 back to the local adapter offline; treat any remaining unconditional local-success fallback as broken.
