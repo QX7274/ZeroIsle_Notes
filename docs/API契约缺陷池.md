@@ -267,3 +267,9 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - 修复：失败时先判断 `networkService.isOnline()`；在线直接弹出真实错误并终止，只有离线才允许本地保存，且提示改为“已离线保存 / 联网后可手动同步”。
 - 新增 `backend/notes/tests/test_share_urls.py`（3 用例）确认 `stats` / `access-logs` / `reset-link` 已被 router 注册，避免再次出现“action 写了但路由没挂上”。
 - 验证：`src/screens/common/__tests__` 6 套件 / 44 用例通过；ESLint 0 error。
+
+## 第十七轮（notes 路由静默漏挂）
+
+- `backend/notes/urls.py` 的 `from .views import (...)` 在 `NotificationViewSet` 处抛 `ImportError`（`notes/views/notification.py` 导入不存在的 `notes.mongodb_models.Notification`），随后 `except ImportError: pass` 让 `shares` 之前的名字虽有绑定、`whisper-*` 等后续名字全部丢失；第二个 `try` 又在 `HandwritingViewSet`（该类已不存在）处 `NameError`，导致 `whisper-models` / `whisper-training-data` 从未注册。
+- 改为按子模块直接导入真实存在的视图集，去掉两个静默 `try/except`；同时移除已无实现类的 `handwriting` 路由。
+- 新增 `backend/notes/tests/test_note_routes.py`（4 用例）断言 shares/attachments/reminders/whisper-* 均已注册；`backend/notes/tests` 104 passed, 3 skipped。
