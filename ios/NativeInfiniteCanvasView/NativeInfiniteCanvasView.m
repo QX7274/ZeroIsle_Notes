@@ -9,6 +9,8 @@
 #import <Vision/Vision.h>
 // 相册 asset（ph://）必须经 Photos 取图，否则从相册插入的图片永远空白。
 #import <Photos/Photos.h>
+// 与 Android InkCore 同一套收锋/平滑公式；无限画布此前只画定宽折线。
+#import "../InkKit/InkCore.h"
 
 #define WORLD_SIZE 100000.0
 
@@ -23,6 +25,8 @@
 @property (nonatomic, assign) CGFloat viewportY;
 @property (nonatomic, assign) CGFloat viewportScale;
 @property (nonatomic, strong) NSMutableArray *currentStroke;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *currentStrokeWidths;
+@property (nonatomic, strong) CAShapeLayer *strokePreviewLayer;
 @property (nonatomic, assign) CGPoint lastStrokePoint;
 @property (nonatomic, assign) CGFloat lastStrokeIntensity;
 @property (nonatomic, assign) CGFloat activeStrokeWidth;
@@ -725,16 +729,60 @@ static NSInteger ZIClampHistoryIndex(NSInteger index, NSInteger count) {
   return [self clampedStrokeIntensity:targetIntensity];
 }
 
+// 实时预览：与落笔后重绘用同一条逐点宽度轮廓，否则抬手瞬间笔迹会「变粗/变形」。
+- (void)updateStrokePreview
+{
+  if (!self.currentStroke || self.currentStroke.count < 2 ||
+      self.currentStrokeWidths.count != self.currentStroke.count) {
+    return;
+  }
+  if (!self.strokePreviewLayer) {
+    self.strokePreviewLayer = [CAShapeLayer layer];
+    self.strokePreviewLayer.strokeColor = nil;
+    [self.strokesImageView.layer addSublayer:self.strokePreviewLayer];
+  }
+  NSUInteger count = self.currentStroke.count;
+  CGPoint *pts = (CGPoint *)malloc(sizeof(CGPoint) * count);
+  CGFloat *widths = (CGFloat *)malloc(sizeof(CGFloat) * count);
+  if (!pts || !widths) {
+    free(pts);
+    free(widths);
+    return;
+  }
+  CGFloat scale = MAX(0.1, self.viewportScale);
+  for (NSUInteger i = 0; i < count; i++) {
+    pts[i] = [self worldToScreen:[self.currentStroke[i] CGPointValue]];
+    widths[i] = [self.currentStrokeWidths[i] doubleValue] * scale;
+  }
+  CGFloat smoothing = ZIInkParamsFromToolConfig(self.toolConfigDictionary, self.currentStrokeWidth).smoothing;
+  UIBezierPath *path = ZIInkVariableWidthPath(pts, widths, count, smoothing);
+  free(pts);
+  free(widths);
+  self.strokePreviewLayer.path = path.CGPath;
+  self.strokePreviewLayer.fillColor = self.currentColor.CGColor;
+  self.strokePreviewLayer.hidden = (path == nil);
+}
+
+- (void)clearStrokePreview
+{
+  [self.strokePreviewLayer removeFromSuperlayer];
+  self.strokePreviewLayer = nil;
+}
+
 // 默认绘图工具
 - (void)startStrokeAtPoint:(CGPoint)point
 {
+  [self clearStrokePreview];
   CGPoint worldPoint = [self screenToWorld:point];
   self.currentStroke = [NSMutableArray arrayWithObject:[NSValue valueWithCGPoint:worldPoint]];
+  self.currentStrokeWidths = [NSMutableArray array];
   self.lastStrokePoint = worldPoint;
   self.lastStrokeTimestamp = CACurrentMediaTime();
   self.filteredStrokeSpeed = 0.0;
   self.lastStrokeIntensity = 1.15;
   self.activeStrokeWidth = [self dynamicStrokeWidthWithIntensity:self.lastStrokeIntensity];
+  [self.currentStrokeWidths addObject:@(self.activeStrokeWidth)];
+  [self updateStrokePreview];
   [self.metalView setNeedsDisplay];
 }
 
@@ -767,10 +815,13 @@ static NSInteger ZIClampHistoryIndex(NSInteger index, NSInteger count) {
                                    (self.lastStrokePoint.y + worldPoint.y) * 0.5);
     [self.currentStroke addObject:[NSValue valueWithCGPoint:midPoint]];
     [self.currentStroke addObject:[NSValue valueWithCGPoint:worldPoint]];
+    [self.currentStrokeWidths addObject:@(self.activeStrokeWidth)];
+    [self.currentStrokeWidths addObject:@(self.activeStrokeWidth)];
 
     self.lastStrokePoint = worldPoint;
     self.lastStrokeTimestamp = now;
     self.lastStrokeIntensity = blendedIntensity;
+    [self updateStrokePreview];
     [self.metalView setNeedsDisplay];
   }
 }
@@ -784,6 +835,8 @@ static NSInteger ZIClampHistoryIndex(NSInteger index, NSInteger count) {
       @"points": [self.currentStroke copy],
       @"color": [self hexFromColor:self.currentColor],
       @"width": @(self.activeStrokeWidth > 0 ? self.activeStrokeWidth : self.currentStrokeWidth),
+      @"widths": [self.currentStrokeWidths copy] ?: @[],
+      @"smoothing": @(ZIInkParamsFromToolConfig(self.toolConfigDictionary, self.currentStrokeWidth).smoothing),
       @"tool": self.currentTool
     };
 
@@ -801,6 +854,8 @@ static NSInteger ZIClampHistoryIndex(NSInteger index, NSInteger count) {
     [self emitHistoryStateChange];
 
     self.currentStroke = nil;
+    self.currentStrokeWidths = nil;
+    [self clearStrokePreview];
     self.lastStrokePoint = CGPointZero;
     self.lastStrokeTimestamp = 0;
     self.filteredStrokeSpeed = 0;
@@ -2137,26 +2192,39 @@ static void ZeroIsleLassoConvert(void *info, const CGPathElement *element)
   }
 
   NSArray *points = [entry[@"points"] isKindOfClass:[NSArray class]] ? entry[@"points"] : @[];
+  NSArray *storedWidths = [entry[@"widths"] isKindOfClass:[NSArray class]] ? entry[@"widths"] : nil;
   NSMutableArray *pointsOut = [NSMutableArray arrayWithCapacity:points.count];
+  NSMutableArray *widthsOut = [NSMutableArray arrayWithCapacity:points.count];
   CGFloat entryWidth = [entry[@"width"] doubleValue];
+  CGFloat referenceWidth = entryWidth > 0 ? entryWidth : 1.0;
+  NSUInteger index = 0;
   for (NSValue *pointValue in points) {
     if (![pointValue isKindOfClass:[NSValue class]]) continue;
     CGPoint p = [pointValue CGPointValue];
-    CGFloat normalizedPressure = self.currentStrokeWidth > 0 ? entryWidth / self.currentStrokeWidth : 1.0;
+    CGFloat pointWidth = (storedWidths && index < storedWidths.count)
+      ? [storedWidths[index] doubleValue] : entryWidth;
+    CGFloat normalizedPressure = pointWidth > 0 ? pointWidth / referenceWidth : 1.0;
     normalizedPressure = [self clampedStrokeIntensity:normalizedPressure];
     [pointsOut addObject:@{ @"x": @(p.x), @"y": @(p.y), @"pressure": @(normalizedPressure) }];
+    [widthsOut addObject:@(pointWidth > 0 ? pointWidth : entryWidth)];
+    index++;
   }
   if (pointsOut.count == 0) {
     return nil;
   }
-  return @{
+  NSMutableDictionary *out = [@{
     @"type": @"stroke",
     @"color": entry[@"color"] ?: @"#000000",
     @"strokeWidth": entry[@"width"] ?: @(2.0),
     @"alpha": @(255),
     @"points": pointsOut,
+    @"widths": widthsOut,
     @"tool": entry[@"tool"] ?: @"pen"
-  };
+  } mutableCopy];
+  if (entry[@"smoothing"] != nil) {
+    out[@"smoothing"] = entry[@"smoothing"];
+  }
+  return out;
 }
 
 /**
@@ -2279,22 +2347,41 @@ static void ZeroIsleLassoConvert(void *info, const CGPathElement *element)
   }
 
   NSArray *points = [raw[@"points"] isKindOfClass:[NSArray class]] ? raw[@"points"] : @[];
+  NSArray *rawWidths = [raw[@"widths"] isKindOfClass:[NSArray class]] ? raw[@"widths"] : nil;
+  CGFloat fallbackWidth = [raw[@"strokeWidth"] doubleValue] > 0 ? [raw[@"strokeWidth"] doubleValue]
+                                                                 : [raw[@"width"] doubleValue];
+  if (!(fallbackWidth > 0)) fallbackWidth = 2.0;
   NSMutableArray *ptValues = [NSMutableArray arrayWithCapacity:points.count];
+  NSMutableArray *widthValues = [NSMutableArray arrayWithCapacity:points.count];
+  NSUInteger index = 0;
   for (NSDictionary *pt in points) {
     if (![pt isKindOfClass:[NSDictionary class]]) continue;
     [ptValues addObject:[NSValue valueWithCGPoint:CGPointMake([pt[@"x"] doubleValue], [pt[@"y"] doubleValue])]];
+    // Android 导出带 widths；旧/第三方数据只有 pressure，用它乘基准宽度还原。
+    CGFloat width = (rawWidths && index < rawWidths.count) ? [rawWidths[index] doubleValue] : -1;
+    if (!(width > 0)) {
+      CGFloat pressure = pt[@"pressure"] != nil ? [pt[@"pressure"] doubleValue] : 1.0;
+      width = fallbackWidth * MAX(0.5, MIN(1.65, pressure));
+    }
+    [widthValues addObject:@(width)];
+    index++;
   }
   if (ptValues.count == 0) {
     return nil;
   }
-  return @{
+  NSMutableDictionary *out = [@{
     @"id": entryId,
     @"type": @"stroke",
     @"points": ptValues,
+    @"widths": widthValues,
     @"color": raw[@"color"] ?: @"#000000",
-    @"width": raw[@"strokeWidth"] ?: raw[@"width"] ?: @(2.0),
+    @"width": @(fallbackWidth),
     @"tool": raw[@"tool"] ?: @"pen"
-  };
+  } mutableCopy];
+  if (raw[@"smoothing"] != nil) {
+    out[@"smoothing"] = raw[@"smoothing"];
+  }
+  return out;
 }
 
 /**
@@ -2697,6 +2784,34 @@ static void ZeroIsleLassoConvert(void *info, const CGPathElement *element)
     NSArray *points = strokeDict[@"points"];
     if (![points isKindOfClass:[NSArray class]] || points.count < 2) continue;
 
+    NSArray *storedWidths = strokeDict[@"widths"];
+    if ([storedWidths isKindOfClass:[NSArray class]] && storedWidths.count == points.count) {
+      // 新条目：逐点宽度轮廓（压感/速度/收锋），与 Android InkCore 同式。
+      NSUInteger count = points.count;
+      CGPoint *pts = (CGPoint *)malloc(sizeof(CGPoint) * count);
+      CGFloat *widths = (CGFloat *)malloc(sizeof(CGFloat) * count);
+      BOOL valid = pts && widths;
+      for (NSUInteger i = 0; valid && i < count; i++) {
+        id pointValue = points[i];
+        id widthValue = storedWidths[i];
+        if (![pointValue isKindOfClass:[NSValue class]]) { valid = NO; break; }
+        pts[i] = [pointValue CGPointValue];
+        widths[i] = [widthValue isKindOfClass:[NSNumber class]] ? [widthValue doubleValue] : width;
+      }
+      CGFloat smoothing = strokeDict[@"smoothing"] ? [strokeDict[@"smoothing"] doubleValue]
+                                                   : ZIInkParamsFromToolConfig(self.toolConfigDictionary, self.currentStrokeWidth).smoothing;
+      UIBezierPath *inkPath = valid ? ZIInkVariableWidthPath(pts, widths, count, smoothing) : nil;
+      if (inkPath) {
+        CGContextSetFillColorWithColor(context, color.CGColor);
+        CGContextAddPath(context, inkPath.CGPath);
+        CGContextFillPath(context);
+      }
+      free(pts);
+      free(widths);
+      if (inkPath) continue;
+    }
+
+    // 旧条目（无逐点宽度）：保持原定宽折线，打开旧笔记不会改变外观。
     CGPoint firstPoint = [[points firstObject] CGPointValue];
     CGContextMoveToPoint(context, firstPoint.x, firstPoint.y);
 
