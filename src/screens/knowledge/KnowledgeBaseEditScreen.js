@@ -18,7 +18,11 @@ import { useDispatch, useSelector } from 'react-redux';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
-import { createKnowledgeBase, updateKnowledgeBase } from '../../redux/slices/knowledgeBaseSlice';
+import {
+  createKnowledgeBase,
+  fetchKnowledgeBaseDetails,
+  updateKnowledgeBase,
+} from '../../redux/slices/knowledgeBaseSlice';
 import { Button, Card } from '../../components/common';
 import { SPACING, FONT_SIZES, BORDER_RADIUS } from '../../utils/constants/dimensions';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
@@ -80,13 +84,19 @@ const KnowledgeBaseEditScreen = () => {
   }, [isEditMode, currentKnowledgeBase, kbId]);
 
   useEffect(() => {
-    if (isEditMode) {
-      // TODO: 加载现有知识库数据
-      navigation.setOptions({ title: '编辑知识库' });
-    } else {
-      navigation.setOptions({ title: '创建知识库' });
-    }
+    navigation.setOptions({ title: isEditMode ? '编辑知识库' : '创建知识库' });
   }, [isEditMode, navigation]);
+
+  // 从列表直接进入编辑时，Redux 里可能还没有这条知识库；
+  // 之前这里只挂 TODO，表单会空白且无法保存。
+  useEffect(() => {
+    if (!isEditMode || status === 'loading' || status === 'failed') {
+      return;
+    }
+    if (!currentKnowledgeBase || currentKnowledgeBase.id !== kbId) {
+      dispatch(fetchKnowledgeBaseDetails(kbId));
+    }
+  }, [currentKnowledgeBase, dispatch, isEditMode, kbId, status]);
 
   const handleSave = async () => {
     if (!name.trim()) {
