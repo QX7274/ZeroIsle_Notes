@@ -10,6 +10,7 @@ import {
   resolveLocalOwnerId,
 } from '../offline/getNotes';
 import networkErrorService from '../networkErrorService';
+import { getNoteServerId } from '../../utils/noteMetadata';
 import { networkService } from '../network/networkService';
 import { pushNoteSafe, deleteNoteOnServer, toServerNoteId } from '../notes/noteUplink';
 import RNFS from 'react-native-fs';
@@ -1320,7 +1321,7 @@ const notesApi = {
       });
       await enqueueNoteMutation(realm, note, 'delete', mutationMetadata);
       await deleteNoteOnServer(
-        (note.metadata && note.metadata.server_id) || toServerNoteId(note._id)
+        getNoteServerId(note) || toServerNoteId(note._id)
       );
       // 索引同步：软删搜索索引，避免已删除笔记继续被搜到（失败只告警）
       removeNoteIndexSafe(realm, id);
@@ -1355,7 +1356,7 @@ const notesApi = {
         throw new Error('找不到要上传图片的笔记，请先保存笔记');
       }
 
-      serverNoteId = (note.metadata && note.metadata.server_id) || '';
+      serverNoteId = getNoteServerId(note) || '';
       if (!serverNoteId) {
         const pushed = await pushNoteSafe(note, realm);
         if (!pushed.pushed) {

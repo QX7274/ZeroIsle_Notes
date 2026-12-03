@@ -190,6 +190,13 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - `src/screens/note/CardNoteScreen.js` 卡片分享预览的作者昵称/头像改为跟随登录用户（`state.auth.user`），不再固定「用户」+ `via.placeholder`。
 - `src/screens/analytics/AnalyticsScreen.js`（`PersonalActivityAnalytics` 路由的另一实现）catch 不再只 `console.error`，补可见错误条与重试（`state.analytics.error` / `action.analytics.retry`），与 `personal_activity/AnalyticsScreen.js` 口径一致。
 
+## 第十二轮已修复（Realm metadata 类型不一致导致同步身份丢失）
+
+- 运行时 schema `src/services/database/realmModels.js:45` 规定 `Note.metadata: 'string?'`（JSON 字符串），但 `noteUplink` / `notePull` / `notesApi` 一直按对象读写：
+  - 读 `note.metadata.server_id` 永远是 `undefined`；
+  - 回写 `target.metadata = {...}` 把对象写进字符串字段，Realm 抛错（被 catch 吞掉），导致 `server_id` 与 `is_synced` 永远不落库、下行按 `server_id` 也匹配不到本地笔记。
+- 新增 `src/utils/noteMetadata.js`（`parseNoteMetadata` / `serializeNoteMetadata` / `getNoteServerId`），上行、下行、图片上传与删除全部改用该工具；新增 5 个工具单测，并更新同步测试断言为解析 JSON 字符串。
+
 > 门禁盲区：`scripts/api_contract.py` 只解析字符串字面量与 `API_ENDPOINTS` 常量，模板拼接（如 `${CATEGORIES}${id}/statistics/`）不会进入统计；分类动作就是这样漏掉的，新增动态 URL 时需人工核对 `django.urls.resolve`。
 
 

@@ -39,7 +39,7 @@ describe('noteUplink', () => {
     api.post.mockResolvedValue({ data: { id: 'x' } });
 
     const written = [];
-    const target = { metadata: {}, is_synced: false };
+    const target = { metadata: '{}', is_synced: false };
     const realm = {
       objectForPrimaryKey: jest.fn(() => target),
       write: jest.fn(fn => fn()),
@@ -52,9 +52,23 @@ describe('noteUplink', () => {
     const serverId = uplink.toServerNoteId('local-1');
     expect(api.put).toHaveBeenCalledWith(`/notes/notes/${serverId}/`, expect.objectContaining({ id: serverId, realm_id: 'local-1' }));
     expect(api.post).toHaveBeenCalledWith('/notes/notes/', expect.objectContaining({ id: serverId }));
-    expect(target.metadata.server_id).toBe(serverId);
+    expect(JSON.parse(target.metadata).server_id).toBe(serverId);
     expect(target.is_synced).toBe(true);
     expect(written).toBeDefined();
+  });
+
+  test('已回写的字符串 metadata.server_id 会被优先使用', async () => {
+    api.put.mockResolvedValue({ data: {} });
+    const serverId = '11111111-1111-5111-8111-111111111111';
+    const note = {
+      _id: 'local-2',
+      title: 'T',
+      content: 'C',
+      metadata: JSON.stringify({ server_id: serverId }),
+    };
+    const res = await uplink.pushNote(note, null);
+    expect(res.serverId).toBe(serverId);
+    expect(api.put).toHaveBeenCalledWith(`/notes/notes/${serverId}/`, expect.objectContaining({ id: serverId }));
   });
 
   test('服务端 500 不会回退 POST（避免重复创建）', async () => {

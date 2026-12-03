@@ -11,6 +11,7 @@ import CryptoJS from 'crypto-js';
 import apiClient from '../api/apiClient';
 import { networkService } from '../network/networkService';
 import { logService } from '../../utils/logService';
+import { getNoteServerId, parseNoteMetadata, serializeNoteMetadata } from '../../utils/noteMetadata';
 
 /** 由本地笔记 id 派生确定性的 UUID（v5 形式），幂等。 */
 export const toServerNoteId = localId => {
@@ -43,7 +44,7 @@ export const pushNote = async (note, realm) => {
     return { pushed: false, reason: 'offline' };
   }
 
-  const existing = note.metadata && note.metadata.server_id;
+  const existing = getNoteServerId(note);
   const serverId = existing || toServerNoteId(note._id);
   const payload = buildServerPayload(note, serverId);
 
@@ -93,7 +94,7 @@ const persistServerId = async (realm, localId, serverId) => {
       return;
     }
     realm.write(() => {
-      target.metadata = { ...(target.metadata || {}), server_id: serverId };
+      target.metadata = serializeNoteMetadata({ ...parseNoteMetadata(target.metadata), server_id: serverId });
       target.is_synced = true;
     });
   } catch (error) {

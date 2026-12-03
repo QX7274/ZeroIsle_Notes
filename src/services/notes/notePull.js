@@ -13,6 +13,7 @@
 import apiClient from '../api/apiClient';
 import { networkService } from '../network/networkService';
 import { logService } from '../../utils/logService';
+import { parseNoteMetadata, serializeNoteMetadata } from '../../utils/noteMetadata';
 
 export const DEFAULT_PAGE_LIMIT = 100;
 export const DEFAULT_MAX_PAGES = 50;
@@ -34,7 +35,7 @@ const parseDate = (value, fallback) => {
 export const mapServerNote = (item, existing, now = new Date()) => {
   const serverId = String(item._id);
   const metadata = {
-    ...((existing && existing.metadata) || {}),
+    ...parseNoteMetadata(existing && existing.metadata),
     server_id: serverId,
   };
   if (item.realm_id) {
@@ -51,7 +52,7 @@ export const mapServerNote = (item, existing, now = new Date()) => {
     is_synced: true,
     updated_at: parseDate(item.updated_at, (existing && existing.updated_at) || now),
     created_at: (existing && existing.created_at) || parseDate(item.created_at, now),
-    metadata,
+    metadata: serializeNoteMetadata(metadata),
   };
 
   if (item.type != null) {
@@ -116,7 +117,7 @@ export const pullNotes = async ({
   const localNotes = await realmService.find('Note', {});
   const localByServerId = new Map();
   for (const note of localNotes) {
-    const serverId = note && note.metadata && note.metadata.server_id;
+    const serverId = note && parseNoteMetadata(note.metadata).server_id;
     if (serverId) {
       localByServerId.set(String(serverId), note);
     }

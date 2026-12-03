@@ -66,7 +66,7 @@ describe('notePull', () => {
     expect(result).toMatchObject({ success: true, pulled: 1, failed: 0, pages: 1 });
     const created = realm.create.mock.calls[0][1];
     expect(created._id).toBe('11111111-1111-5111-8111-111111111111');
-    expect(created.metadata.server_id).toBe(created._id);
+    expect(JSON.parse(created.metadata).server_id).toBe(created._id);
     expect(created.is_synced).toBe(true);
     expect(created.is_favorite).toBe(true);
     expect(created.user_id).toBe('22222222-2222-5222-8222-222222222222');
@@ -181,6 +181,6 @@ describe('notePull', () => {
     );
     expect(mapped.content).toBe('本地内容');
     expect(mapped.type).toBe('canvas');
-    expect(mapped.metadata.server_id).toBe('srv-1');
+    expect(JSON.parse(mapped.metadata).server_id).toBe('srv-1');
   });
 });
