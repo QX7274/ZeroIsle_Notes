@@ -510,19 +510,25 @@ const OfflineDataScreen = ({ navigation }) => {
       onPrimary: async () => {
         setIsLoading(true);
         try {
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          setStatus((prev) => ({
-            ...prev,
-            pendingOperationsCount: 0,
-            storageUsage: {
-              ...prev.storageUsage,
-              current: 0,
-              percentage: 0,
-            },
-          }));
+          // 真正清空离线队列与下载缓存；此前只是等 1 秒并把界面数字改成 0。
+          await syncService.clearOfflineQueue();
+          const clearedCacheEntries = await downloadCacheService.clearCache();
+          const stats = await downloadCacheService.getCacheStats();
+          setStatus((prev) => {
+            const limit = prev.storageUsage.limit || 1024 * 1024 * 1024;
+            return {
+              ...prev,
+              pendingOperationsCount: 0,
+              storageUsage: {
+                ...prev.storageUsage,
+                current: stats.totalSize,
+                percentage: limit > 0 ? (stats.totalSize / limit) * 100 : 0,
+              },
+            };
+          });
           setStatusCard({
             tone: 'success',
-            message: '所有离线数据已清除，未同步数据也已一并移除。',
+            message: `离线数据已清除：离线队列 0 项，下载缓存清理 ${clearedCacheEntries} 项（当前占用 ${formatBytes(stats.totalSize)}）。`,
           });
           showToast.success('离线数据已清除');
           setRefreshKey((prev) => prev + 1);

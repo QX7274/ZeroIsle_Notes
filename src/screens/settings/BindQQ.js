@@ -35,23 +35,9 @@ const BindQQ = ({ navigation }) => {
   };
 
   const runBindQQ = async () => {
-    setLoading(true);
     setConfirmVisible(false);
-    try {
-      const code = `mock_qq_code_${Date.now()}`;
-      const response = await userApi.bindQQ({ code });
-      if (response.success) {
-        dispatch(setUserInfo(response.data.user));
-        showToast.success('QQ 绑定成功');
-        navigation.goBack();
-      } else {
-        showToast.error(response.message || '绑定失败');
-      }
-    } catch (error) {
-      showToast.error(error.message || '绑定失败');
-    } finally {
-      setLoading(false);
-    }
+    // 当前包未集成 QQ SDK，无法拿到真实授权 code；不再拿 mock code 调后端伪装绑定成功。
+    showToast.error('当前版本未集成 QQ SDK，暂不支持绑定');
   };
 
   const runUnbindQQ = async () => {
@@ -140,7 +126,7 @@ const BindQQ = ({ navigation }) => {
             </Text>
             <Text variant="body" color="hint" style={styles.confirmMessage}>
               {confirmMode === 'bind'
-                ? 'QQ 绑定功能需要 QQ SDK 支持，当前为模拟流程。是否继续？'
+                ? 'QQ 绑定功能需要 QQ SDK 支持，当前版本未集成 SDK，绑定暂不可用。'
                 : '确定要解除 QQ 绑定吗？解除后将无法使用 QQ 快捷登录。'}
             </Text>
             <View style={styles.confirmButtonRow}>

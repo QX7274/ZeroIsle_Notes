@@ -35,23 +35,9 @@ const BindWechat = ({ navigation }) => {
   };
 
   const runBindWechat = async () => {
-    setLoading(true);
     setConfirmVisible(false);
-    try {
-      const code = `mock_wechat_code_${Date.now()}`;
-      const response = await userApi.bindWechat({ code });
-      if (response.success) {
-        dispatch(setUserInfo(response.data.user));
-        showToast.success('微信绑定成功');
-        navigation.goBack();
-      } else {
-        showToast.error(response.message || '绑定失败');
-      }
-    } catch (error) {
-      showToast.error(error.message || '绑定失败');
-    } finally {
-      setLoading(false);
-    }
+    // 当前包未集成 Wechat SDK，无法拿到真实授权 code；不再拿 mock code 调后端伪装绑定成功。
+    showToast.error('当前版本未集成微信 SDK，暂不支持绑定');
   };
 
   const runUnbindWechat = async () => {
@@ -140,7 +126,7 @@ const BindWechat = ({ navigation }) => {
             </Text>
             <Text variant="body" color="hint" style={styles.confirmMessage}>
               {confirmMode === 'bind'
-                ? '微信绑定功能需要微信 SDK 支持，当前为模拟流程。是否继续？'
+                ? '微信绑定功能需要微信 SDK 支持，当前版本未集成 SDK，绑定暂不可用。'
                 : '确定要解除微信绑定吗？解除后将无法使用微信快捷登录。'}
             </Text>
             <View style={styles.confirmButtonRow}>

@@ -22,4 +22,10 @@ describe('OfflineDataScreen 同步链路', () => {
     expect(source).not.toContain('setTimeout(resolve, 1500)');
     expect(source).not.toContain("message: '数据已成功同步到云端，离线队列已清空。'");
   });
+
+  test('清除离线数据真的清空队列与下载缓存', () => {
+    expect(source).toContain('syncService.clearOfflineQueue()');
+    expect(source).toContain('downloadCacheService.clearCache()');
+    expect(source).not.toContain('setTimeout(resolve, 1000)');
+  });
 });
