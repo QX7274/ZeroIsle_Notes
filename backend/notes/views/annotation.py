@@ -102,6 +102,31 @@ class AnnotationViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
     
+    @action(detail=False, methods=['post'])
+    def batch(self, request):
+        """批量创建注释（客户端 batchCreateAnnotations 在线路径）。"""
+        items = request.data.get('annotations') or []
+        if not isinstance(items, list) or not items:
+            return Response(
+                {'detail': 'annotations 不能为空'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer = self.get_serializer(data=items, many=True)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            created = serializer.save()
+            return Response(
+                {'created': AnnotationSerializer(created, many=True).data},
+                status=status.HTTP_201_CREATED,
+            )
+        except Exception as e:
+            logger.error(f'批量创建注释失败: {str(e)}')
+            return Response(
+                {'detail': f'批量创建注释失败: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
     @action(detail=False, methods=['get'])
     def by_note(self, request):
         """

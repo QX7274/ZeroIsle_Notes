@@ -34,7 +34,7 @@ export const getAnnotationsByNote = async (noteId) => {
     }
 
     // 在线模式：从服务器获取
-    const response = await instance.get(`${API_ENDPOINTS.NOTES.ANNOTATIONS}/by_note?note_id=${noteId}`);
+    const response = await instance.get(`${API_ENDPOINTS.NOTES.ANNOTATIONS}by_note/?note_id=${noteId}`);
 
     // 保存到本地存储
     const realm = await realmService.getRealm();
@@ -88,7 +88,7 @@ export const getAnnotationsByPage = async (noteId, page) => {
     }
 
     // 在线模式：从服务器获取
-    const response = await instance.get(`${API_ENDPOINTS.NOTES.ANNOTATIONS}/by_page?note_id=${noteId}&page=${page}`);
+    const response = await instance.get(`${API_ENDPOINTS.NOTES.ANNOTATIONS}by_page/?note_id=${noteId}&page=${page}`);
 
     return {
       success: true,
@@ -119,11 +119,22 @@ export const createAnnotation = async (annotationData) => {
       const annotation = { ...annotationData, id: realmService.createObjectId() };
 
       const realm = await realmService.getRealm();
+      // RISK-SYNC-005：OfflineQueue 只能使用 canonical 字段（_id/entity_id/entity_type/
+      // operation/data/status/created_at/updated_at）。旧的 type/data(对象)/timestamp 写法
+      // 会在真机上因缺主键与类型不符直接抛错。
       realm.write(() => {
+        const now = new Date();
         realm.create('OfflineQueue', {
-          type: 'create_annotation',
-          data: annotation,
-          timestamp: new Date().toISOString(),
+          _id: realmService.createObjectId(),
+          entity_id: String(annotation.id),
+          entity_type: 'annotation',
+          operation: 'create',
+          data: JSON.stringify(annotation),
+          status: 'pending',
+          retry_count: 0,
+          created_at: now,
+          updated_at: now,
+          user_id: null,
         });
       });
 
@@ -203,11 +214,18 @@ export const updateAnnotation = async (id, annotationData, noteIdParam) => {
       // 离线模式：添加到待处理操作
       const realm = await realmService.getRealm();
       realm.write(() => {
+        const now = new Date();
         realm.create('OfflineQueue', {
-          type: 'update_annotation',
-          id,
-          data: annotationData,
-          timestamp: new Date().toISOString(),
+          _id: realmService.createObjectId(),
+          entity_id: String(id),
+          entity_type: 'annotation',
+          operation: 'update',
+          data: JSON.stringify({ ...annotationData, id }),
+          status: 'pending',
+          retry_count: 0,
+          created_at: now,
+          updated_at: now,
+          user_id: null,
         });
       });
 
@@ -240,7 +258,7 @@ export const updateAnnotation = async (id, annotationData, noteIdParam) => {
     }
 
     // 在线模式：发送到服务器
-    const response = await instance.put(`${API_ENDPOINTS.NOTES.ANNOTATIONS}/${id}`, annotationData);
+    const response = await instance.put(`${API_ENDPOINTS.NOTES.ANNOTATIONS}${id}/`, annotationData);
 
     // 更新本地存储
     const realm = await realmService.getRealm();
@@ -291,10 +309,18 @@ export const deleteAnnotation = async (id, noteId) => {
       // 离线模式：添加到待处理操作
       const realm = await realmService.getRealm();
       realm.write(() => {
+        const now = new Date();
         realm.create('OfflineQueue', {
-          type: 'delete_annotation',
-          id,
-          timestamp: new Date().toISOString(),
+          _id: realmService.createObjectId(),
+          entity_id: String(id),
+          entity_type: 'annotation',
+          operation: 'delete',
+          data: JSON.stringify({ id }),
+          status: 'pending',
+          retry_count: 0,
+          created_at: now,
+          updated_at: now,
+          user_id: null,
         });
       });
 
@@ -323,7 +349,7 @@ export const deleteAnnotation = async (id, noteId) => {
     }
 
     // 在线模式：发送到服务器
-    await instance.delete(`${API_ENDPOINTS.NOTES.ANNOTATIONS}/${id}`);
+    await instance.delete(`${API_ENDPOINTS.NOTES.ANNOTATIONS}${id}/`);
 
     // 从本地存储删除
     const realm = await realmService.getRealm();
@@ -376,10 +402,18 @@ export const batchCreateAnnotations = async (annotations) => {
 
       const realm = await realmService.getRealm();
       realm.write(() => {
+        const now = new Date();
         realm.create('OfflineQueue', {
-          type: 'batch_create_annotations',
-          data: annotationsWithIds,
-          timestamp: new Date().toISOString(),
+          _id: realmService.createObjectId(),
+          entity_id: String(noteId),
+          entity_type: 'annotation',
+          operation: 'batch_create',
+          data: JSON.stringify(annotationsWithIds),
+          status: 'pending',
+          retry_count: 0,
+          created_at: now,
+          updated_at: now,
+          user_id: null,
         });
       });
 
@@ -412,7 +446,7 @@ export const batchCreateAnnotations = async (annotations) => {
     }
 
     // 在线模式：发送到服务器
-    const response = await instance.post(`${API_ENDPOINTS.NOTES.ANNOTATIONS}/batch`, { annotations });
+    const response = await instance.post(`${API_ENDPOINTS.NOTES.ANNOTATIONS}batch/`, { annotations });
 
     // 保存到本地存储
     await Promise.all(response.data.created.map(async (annotation) => {

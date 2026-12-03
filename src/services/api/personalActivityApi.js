@@ -252,14 +252,14 @@ class PersonalActivityApi {
    * 获取统计数据
    */
   async getStatistics(period = 'week') {
-    return await apiClient.get(`${BASE_URL}/statistics/?period=${period}`);
+    throw new Error(`个人活动统计接口后端暂未提供（period=${period}，见 docs/API契约缺陷池.md）`);
   }
 
   /**
    * 获取活动建议
    */
   async getActivitySuggestions() {
-    return await apiClient.get(`${BASE_URL}/suggestions/`);
+    throw new Error('个人活动建议接口后端暂未提供（见 docs/API契约缺陷池.md）');
   }
 
   /**
@@ -275,37 +275,35 @@ class PersonalActivityApi {
    * 添加活动评论
    */
   async addActivityComment(id, comment) {
-    return await apiClient.post(`${BASE_URL}/activities/${id}/comments/`, {
-      content: comment,
-    });
+    throw new Error(`个人活动评论接口后端暂未提供（activity=${id}）`);
   }
 
   /**
    * 获取活动历史
    */
   async getActivityHistory(id) {
-    return await apiClient.get(`${BASE_URL}/activities/${id}/history/`);
+    throw new Error(`个人活动历史接口后端暂未提供（activity=${id}）`);
   }
 
   /**
    * 复制活动
    */
   async duplicateActivity(id) {
-    return await apiClient.post(`${BASE_URL}/activities/${id}/duplicate/`);
+    throw new Error(`个人活动复制接口后端暂未提供（activity=${id}）`);
   }
 
   /**
    * 获取活动模板
    */
   async getActivityTemplates() {
-    return await apiClient.get(`${BASE_URL}/templates/`);
+    throw new Error('个人活动模板接口后端暂未提供');
   }
 
   /**
    * 创建活动模板
    */
   async createActivityTemplate(data) {
-    return await apiClient.post(`${BASE_URL}/templates/`, data);
+    throw new Error('个人活动模板接口后端暂未提供');
   }
 
   /**

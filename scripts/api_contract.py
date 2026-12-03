@@ -41,9 +41,14 @@ TABLE_FILES = (
 )
 
 SERVICE_DIR = ROOT / 'src' / 'services'
+CONFIG_FILE = ROOT / 'src' / 'config' / 'api.js'
 
 CALL_RE = re.compile(
     r"(?:instance|apiClient|client|api)\.(?:get|post|put|patch|delete)\(\s*['\"`](/[^'\"`]*)"
+)
+# 模板拼接 URL：第一个字符不是 '/'，例如 `${API_ENDPOINTS.NOTES.CATEGORIES}tree/`
+TEMPLATE_CALL_RE = re.compile(
+    r"(?:instance|apiClient|client|api)\.(?:get|post|put|patch|delete)\(\s*`([^`]*)`"
 )
 STRING_RE = re.compile(r"['\"`](/[^'\"`]*)['\"`]")
 LINE_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
@@ -98,6 +103,103 @@ def table_endpoints():
             continue
         for raw in sorted(set(STRING_RE.findall(_read(path)))):
             out.append((label, raw))
+    return out
+
+
+def _endpoint_table():
+    """宽松解析 src/config/api.js 里 API_ENDPOINTS 的字符串/函数值。
+
+    只用于把 ``${API_ENDPOINTS.A.B}`` 这类模板展开成可解析路径；无法解析的
+    表达式会退化成占位符，因此不会在此处漏报。
+    """
+    if not CONFIG_FILE.exists():
+        return {}
+    text = _read(CONFIG_FILE)
+    marker = text.find('export const API_ENDPOINTS')
+    if marker < 0:
+        return {}
+    table = {}
+    stack = []
+    for raw_line in text[marker:].splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = re.match(r'([A-Za-z0-9_]+)\s*:\s*\{\s*$', line)
+        if m:
+            stack.append(m.group(1))
+            continue
+        if line in ('}', '},', '};'):
+            if stack:
+                stack.pop()
+            continue
+        mf = re.match(r"([A-Za-z0-9_]+)\s*:\s*\(([^)]*)\)\s*=>\s*`([^`]*)`", line)
+        if mf and stack:
+            table['.'.join(stack + [mf.group(1)])] = ('fn', mf.group(2), mf.group(3))
+            continue
+        ms = re.match(r"([A-Za-z0-9_]+)\s*:\s*'([^']*)'", line)
+        if ms and stack:
+            table['.'.join(stack + [ms.group(1)])] = ('str', ms.group(2), '')
+    return table
+
+
+def _file_constants(text):
+    values = {}
+    for name, value in re.findall(
+        r"(?:const|let|var)\s+([A-Za-z0-9_]+)\s*=\s*'([^']*)'", text
+    ):
+        values[name] = value
+    for name, value in re.findall(
+        r"this\.([A-Za-z0-9_]+)\s*=\s*'([^']*)'", text
+    ):
+        values[name] = value
+    return values
+
+
+def _expand_template(raw, table, constants=None):
+    constants = constants or {}
+
+    def repl(match):
+        expr = match.group(1).strip()
+        m = re.match(
+            r'API_ENDPOINTS\.([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)(?:\((.*)\))?$',
+            expr,
+        )
+        if not m:
+            plain = expr[5:] if expr.startswith('this.') else expr
+            return constants.get(plain, '1')
+        key = f'{m.group(1)}.{m.group(2)}'
+        value = table.get(key)
+        if not value:
+            return '1'
+        if value[0] == 'str':
+            return value[1]
+        params = [p.strip() for p in value[1].split(',') if p.strip()]
+        args = [a.strip() for a in (m.group(3) or '').split(',') if a.strip()]
+        path = value[2]
+        for param, arg in zip(params, args):
+            path = path.replace('${' + param + '}', '1')
+        return path
+
+    return re.sub(r'\$\{([^}]*)\}', repl, raw)
+
+
+def template_endpoints():
+    """收集模板拼接的调用路径并静态展开常用 API_ENDPOINTS 常量。"""
+    out = []
+    if not SERVICE_DIR.exists():
+        return out
+    table = _endpoint_table()
+    for f in sorted(SERVICE_DIR.rglob('*.js')):
+        if '__tests__' in f.parts or f.name.endswith('.test.js'):
+            continue
+        txt = _read(f)
+        constants = _file_constants(txt)
+        for raw in sorted(set(TEMPLATE_CALL_RE.findall(txt))):
+            if raw.strip().startswith('/'):
+                continue  # 字面量已由 literal_endpoints 覆盖
+            out.append(
+                (str(f.relative_to(ROOT)), _expand_template(raw, table, constants))
+            )
     return out
 
 
@@ -175,7 +277,7 @@ def analyze():
     bootstrap()
     entries = []
     seen = set()
-    for source, raw in table_endpoints() + literal_endpoints():
+    for source, raw in table_endpoints() + literal_endpoints() + template_endpoints():
         key = (source, raw)
         if key in seen:
             continue

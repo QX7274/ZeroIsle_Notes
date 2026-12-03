@@ -209,3 +209,16 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 
 > 结账口径：`python -X utf8 scripts/api_contract.py` 的 `miss+double+slash` 必须为 0，`root_only` 只允许 `AI_ASSISTANT.BASE` 这一条误报。
 > 新增真实端点后运行 `--update-baseline` 收缩。
+
+## 第十三轮已修复（知识库模块挂载与真实可用）
+
+背景：知识库 UI（`KnowledgeBaseListScreen` / `ContentTab` / `AnalysisTab`）早已接入导航，但后端 app 未注册、前端调用会先抛 `networkErrorService.handleSuccess is not a function`，整个模块不可用。
+
+- **契约门禁** `scripts/api_contract.py`：新增模板调用扫描（`TEMPLATE_CALL_RE`）与常量/文件内常量展开（`_endpoint_table` / `_file_constants` / `_expand_template`），模板拼接 URL 不再漏检；同时修复 `annotationApi` / `drawingPathApi` / `canvasApi`（`/batch/`→`bulk_create|bulk_update|bulk_delete/`）/ `reminderApi`（`calendar-integration/`）等真实路径。
+- **后端挂载**：`backend/backend/settings/base.py` 注册 `knowledge_base`；`backend/backend/urls.py` 挂载其 urls；`backend/knowledge_base/mongodb_models.py` 修正 `KnowledgeBaseMember` 必须在 `KnowledgeBase` 之前定义（否则 EmbeddedDocument 未注册）；`backend/ai_assistant/services/assistant_service.py` 补齐缺失的 `AIAssistantService`。
+- **知识库视图**：`KnowledgeBaseViewSet` 原 `get_queryset` 用 Django User 直接过滤 mongoengine ReferenceField、`get_object_or_404` 在 mongoengine QuerySet 上无 `.model`、`DjangoFilterBackend` 同样依赖 `.model`，且 `IsOwnerOrReadOnly` 用 `owner == request.user` 恒不成立。现统一通过 `resolve_mongo_user()` 解析 MongoUser，重写 `get_object()`、权限类 `IsKnowledgeBaseOwnerOrReadOnly` 与 `perform_create/destroy`；移除 `DjangoFilterBackend`。
+- **新增真实动作**：`GET /knowledge-bases/{id}/analysis/`（由节点/边真实连接数推导 `densityScore` / `knowledgeGaps` / `keyNodes`，不调用外部 AI、不造假分数）、`GET|POST /knowledge-bases/{id}/nodes/`、`PUT|PATCH /knowledge-bases/{id}/nodes/{node_id}/`（按 `properties.knowledge_base_id` 归属）。
+- **客户端** `src/services/api/knowledgeBaseApi.js`：移除不存在的 `networkErrorService.handleSuccess/handleError`，改为统一 `toSuccess` / `toFailure`（兼容 axios response、分页 `{results}`、后端 `{success,data}`）；所有路径补尾斜杠。新增 `src/services/api/__tests__/knowledgeBaseApi.test.js`（4 用例）。
+- 新增 `backend/knowledge_base/tests/test_nodes_and_analysis.py`（6 用例：创建/列表/更新节点、分析输出、用户隔离、知识库创建+分页列表）。
+
+测试：`backend/notes/tests + backend/knowledge_base/tests` **98 passed, 3 skipped**；契约 `total=300 ok=299 miss=0 double=0 slash=0 root_only=1`。

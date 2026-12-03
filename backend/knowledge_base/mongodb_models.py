@@ -11,6 +11,20 @@ from mongoengine import (
 from django.utils import timezone
 
 
+class KnowledgeBaseMember(EmbeddedDocument):
+    """
+    知识库成员
+    嵌入在知识库中的成员信息
+    """
+    user = ReferenceField('User', required=True)
+    role = StringField(
+        choices=['owner', 'admin', 'editor', 'viewer'],
+        default='viewer'
+    )
+    permissions = ListField(StringField())
+    joined_at = DateTimeField(default=timezone.now)
+
+
 class KnowledgeBase(Document):
     """
     知识库模型
@@ -68,20 +82,6 @@ class KnowledgeBase(Document):
     
     def __str__(self):
         return f"{self.name} ({self.type})"
-
-
-class KnowledgeBaseMember(EmbeddedDocument):
-    """
-    知识库成员
-    嵌入在知识库中的成员信息
-    """
-    user = ReferenceField('User', required=True)
-    role = StringField(
-        choices=['owner', 'admin', 'editor', 'viewer'],
-        default='viewer'
-    )
-    permissions = ListField(StringField())
-    joined_at = DateTimeField(default=timezone.now)
 
 
 class KnowledgeBaseSnapshot(Document):

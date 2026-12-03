@@ -3,9 +3,42 @@
  * @description 封装所有与知识库后端交互的API请求。
  */
 import apiClient from './apiClient';
-import networkErrorService from '../networkErrorService';
 
 const KNOWLEDGE_BASE_ENDPOINT = '/knowledge-bases';
+
+/**
+ * 统一把 apiClient 的返回值包装成 {success, data} 形态：
+ * - 后端统一包装 {code:0,data:...} 时，apiClient 已解包为 data；
+ * - 列表接口可能返回分页对象 {count,results}，这里取 results；
+ * - 后端自带 {success:true,data:...} 时同样取 data。
+ * 不再依赖此前并不存在的 networkErrorService.handleSuccess/handleError。
+ */
+const toSuccess = (response) => {
+  let payload = response;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    !Array.isArray(payload) &&
+    payload.data !== undefined &&
+    (payload.status !== undefined || payload.config !== undefined)
+  ) {
+    // axios response
+    payload = payload.data;
+  }
+  if (payload && typeof payload === 'object' && payload.success === true && payload.data !== undefined) {
+    return {success: true, data: payload.data};
+  }
+  if (payload && typeof payload === 'object' && Array.isArray(payload.results)) {
+    return {success: true, data: payload.results};
+  }
+  return {success: true, data: payload};
+};
+
+const toFailure = (error, fallbackMessage) => ({
+  success: false,
+  message: error?.message || fallbackMessage,
+  error,
+});
 
 /**
  * 获取知识库列表
@@ -14,10 +47,10 @@ const KNOWLEDGE_BASE_ENDPOINT = '/knowledge-bases';
  */
 const getKnowledgeBases = async (params) => {
   try {
-    const response = await apiClient.get(KNOWLEDGE_BASE_ENDPOINT, { params });
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.get(`${KNOWLEDGE_BASE_ENDPOINT}/`, { params });
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '获取知识库列表失败');
+    return toFailure(error, '获取知识库列表失败');
   }
 };
 
@@ -28,10 +61,10 @@ const getKnowledgeBases = async (params) => {
  */
 const createKnowledgeBase = async (kbData) => {
   try {
-    const response = await apiClient.post(KNOWLEDGE_BASE_ENDPOINT, kbData);
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.post(`${KNOWLEDGE_BASE_ENDPOINT}/`, kbData);
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '创建知识库失败');
+    return toFailure(error, '创建知识库失败');
   }
 };
 
@@ -42,10 +75,10 @@ const createKnowledgeBase = async (kbData) => {
  */
 const getKnowledgeBaseDetails = async (id) => {
   try {
-    const response = await apiClient.get(`${KNOWLEDGE_BASE_ENDPOINT}/${id}`);
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.get(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/`);
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '获取知识库详情失败');
+    return toFailure(error, '获取知识库详情失败');
   }
 };
 
@@ -57,10 +90,10 @@ const getKnowledgeBaseDetails = async (id) => {
  */
 const updateKnowledgeBase = async (id, kbData) => {
   try {
-    const response = await apiClient.put(`${KNOWLEDGE_BASE_ENDPOINT}/${id}`, kbData);
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.put(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/`, kbData);
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '更新知识库失败');
+    return toFailure(error, '更新知识库失败');
   }
 };
 
@@ -71,10 +104,10 @@ const updateKnowledgeBase = async (id, kbData) => {
  */
 const deleteKnowledgeBase = async (id) => {
   try {
-    const response = await apiClient.delete(`${KNOWLEDGE_BASE_ENDPOINT}/${id}`);
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.delete(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/`);
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '删除知识库失败');
+    return toFailure(error, '删除知识库失败');
   }
 };
 
@@ -86,10 +119,10 @@ const deleteKnowledgeBase = async (id) => {
  */
 const getKnowledgeBaseNodes = async (id, params) => {
   try {
-    const response = await apiClient.get(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/nodes`, { params });
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.get(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/nodes/`, { params });
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '获取知识库内容失败');
+    return toFailure(error, '获取知识库内容失败');
   }
 };
 
@@ -101,10 +134,10 @@ const getKnowledgeBaseNodes = async (id, params) => {
  */
 const askKnowledgeBase = async (id, queryData) => {
   try {
-    const response = await apiClient.post(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/ask`, queryData);
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.post(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/ask/`, queryData);
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '知识库问答失败');
+    return toFailure(error, '知识库问答失败');
   }
 };
 
@@ -115,10 +148,10 @@ const askKnowledgeBase = async (id, queryData) => {
  */
 const getKnowledgeBaseAnalysis = async (id) => {
   try {
-    const response = await apiClient.get(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/analysis`);
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.get(`${KNOWLEDGE_BASE_ENDPOINT}/${id}/analysis/`);
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '获取知识库分析失败');
+    return toFailure(error, '获取知识库分析失败');
   }
 };
 
@@ -131,10 +164,10 @@ const getKnowledgeBaseAnalysis = async (id) => {
  */
 const createNode = async (kbId, nodeData) => {
   try {
-    const response = await apiClient.post(`${KNOWLEDGE_BASE_ENDPOINT}/${kbId}/nodes`, nodeData);
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.post(`${KNOWLEDGE_BASE_ENDPOINT}/${kbId}/nodes/`, nodeData);
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '创建节点失败');
+    return toFailure(error, '创建节点失败');
   }
 };
 
@@ -147,10 +180,10 @@ const createNode = async (kbId, nodeData) => {
  */
 const updateNode = async (kbId, nodeId, nodeData) => {
   try {
-    const response = await apiClient.put(`${KNOWLEDGE_BASE_ENDPOINT}/${kbId}/nodes/${nodeId}`, nodeData);
-    return networkErrorService.handleSuccess(response);
+    const response = await apiClient.put(`${KNOWLEDGE_BASE_ENDPOINT}/${kbId}/nodes/${nodeId}/`, nodeData);
+    return toSuccess(response);
   } catch (error) {
-    return networkErrorService.handleError(error, '更新节点失败');
+    return toFailure(error, '更新节点失败');
   }
 };
 

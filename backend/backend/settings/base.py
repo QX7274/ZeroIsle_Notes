@@ -41,6 +41,7 @@ INSTALLED_APPS = [
     'notes',
     'reminder',
     'knowledge_graph',
+    'knowledge_base',
     'mind_map',
     'ai_assistant',
     'voice_recognition',

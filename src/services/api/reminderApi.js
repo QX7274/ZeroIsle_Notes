@@ -354,7 +354,7 @@ export const importReminders = async (data) => {
 export const updateReminderCalendarInfo = async (id, calendarData) => {
   try {
     const response = await instance.post(
-      `${API_ENDPOINTS.REMINDER.DETAIL(id)}calendar_integration/`,
+      `${API_ENDPOINTS.REMINDER.DETAIL(id)}calendar-integration/`,
       calendarData
     );
     return {

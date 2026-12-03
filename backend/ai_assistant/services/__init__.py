@@ -15,3 +15,4 @@ from .prompt_service import PromptService
 from .whisper_service import WhisperService
 from .image_analysis_service import ImageAnalysisService
 from .text_processing_service import TextProcessingService
+from .assistant_service import AIAssistantService

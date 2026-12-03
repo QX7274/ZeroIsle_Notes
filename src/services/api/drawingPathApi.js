@@ -23,7 +23,7 @@ export const getDrawingPathsByNote = async (noteId) => {
     }
 
     // 在线模式：从服务器获取
-    const response = await instance.get(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}/by_note?note_id=${noteId}`);
+    const response = await instance.get(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}by_note/?note_id=${noteId}`);
 
     // 保存到本地存储
     const realm = await realmService.getRealm();
@@ -66,7 +66,7 @@ export const getDrawingPathsByCanvas = async (canvasId) => {
     }
 
     // 在线模式：从服务器获取
-    const response = await instance.get(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}/by_canvas?canvas_id=${canvasId}`);
+    const response = await instance.get(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}by_canvas/?canvas_id=${canvasId}`);
 
     return {
       success: true,
@@ -134,7 +134,7 @@ export const updateDrawingPath = async (id, pathData) => {
       throw new Error('离线模式下无法更新绘图路径，请连接网络后重试');
     }
 
-    const response = await instance.put(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}/${id}`, pathData);
+    const response = await instance.put(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}${id}/`, pathData);
 
     const noteId = pathData?.note_id || pathData?.noteId;
     if (noteId) {
@@ -181,7 +181,7 @@ export const deleteDrawingPath = async (id) => {
       throw new Error('离线模式下无法删除绘图路径，请连接网络后重试');
     }
 
-    const response = await instance.delete(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}/${id}`);
+    const response = await instance.delete(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}${id}/`);
 
     return {
       success: true,
@@ -204,7 +204,7 @@ export const batchCreateDrawingPaths = async (paths) => {
       throw new Error('离线模式下无法批量创建绘图路径，请连接网络后重试');
     }
 
-    const response = await instance.post(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}/batch_create`, { paths });
+    const response = await instance.post(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}batch_create/`, { paths });
 
     const createdPaths = response?.data?.created;
     if (Array.isArray(createdPaths) && createdPaths.length > 0) {
@@ -262,7 +262,7 @@ export const batchDeleteDrawingPaths = async (pathIds) => {
       throw new Error('离线模式下无法批量删除绘图路径，请连接网络后重试');
     }
 
-    const response = await instance.delete(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}/batch_delete`, {
+    const response = await instance.delete(`${API_ENDPOINTS.NOTES.DRAWING_PATHS}batch_delete/`, {
       data: { path_ids: pathIds },
     });
 
