@@ -4340,6 +4340,7 @@ const AllInOneToolbar = ({
             onStrokeWidthChange?.(width);
           }}
           fillEnabled={shapeFillEnabled}
+          supportsFill={!(Platform.OS === 'ios' && mode === 'pdf')}
           onFillToggle={() => {
             const nextFill = !shapeFillEnabled;
             setShapeFillEnabled(nextFill);

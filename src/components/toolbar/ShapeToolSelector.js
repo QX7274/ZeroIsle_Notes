@@ -278,6 +278,9 @@ const ShapeToolSelector = ({
     onStrokeWidthChange,
     fillEnabled,
     onFillToggle,
+    // iOS PDF 的墨迹注释由 PDFKit 承载，不支持填充；此时隐藏开关，
+    // 而不是给用户一个拨了没有任何效果的按钮。
+    supportsFill = true,
     color,
 }) => {
     const { colors, dark } = useTheme();
@@ -321,6 +324,7 @@ const ShapeToolSelector = ({
 
                     <ScrollView showsVerticalScrollIndicator={false}>
                         {/* 填充选项 */}
+                        {supportsFill && (
                         <View style={[styles.section, { borderBottomColor: borderColor }]}>
                             <View style={styles.optionRow}>
                                 <Text style={[styles.optionLabel, { color: textColor }]}>填充</Text>
@@ -342,6 +346,7 @@ const ShapeToolSelector = ({
                                 </TouchableOpacity>
                             </View>
                         </View>
+                        )}
 
                         {/* 各分类形状 */}
                         {Object.entries(shapesByCategory).map(([key, category]) => (
