@@ -28,6 +28,17 @@ const logGroupApiFailure = (label, error) => {
 };
 
 /**
+ * apiClient 的响应拦截器已经把常见响应解包为 payload；部分带 `{code,data}`
+ * 包装的响应会原样返回 axios response。这里统一取出真实数据，避免二次 `.data`。
+ */
+const unwrapResponse = response => {
+  if (response && typeof response === 'object' && 'data' in response) {
+    return response.data;
+  }
+  return response;
+};
+
+/**
  * 获取用户的群组列表
  * @returns {Promise} 群组列表
  */
@@ -40,7 +51,7 @@ export const getUserGroups = async (requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data || [],
+      data: unwrapResponse(response) || [],
     };
   } catch (error) {
     logGroupApiFailure('获取群组列表失败', error);
@@ -69,7 +80,7 @@ export const getGroupDetail = async (groupId, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('获取群组详情失败', error);
@@ -98,7 +109,7 @@ export const createGroup = async (groupData, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('创建群组失败', error);
@@ -120,7 +131,7 @@ export const updateGroup = async (groupId, groupData) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('更新群组失败', error);
@@ -164,7 +175,7 @@ export const generateJoinCode = async (groupId, expiresIn = 30, requestOptions =
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('生成加入码失败', error);
@@ -185,7 +196,7 @@ export const joinGroupByCode = async (joinCode) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('加入群组失败', error);
@@ -207,7 +218,7 @@ export const inviteUserToGroup = async (groupId, userId) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('邀请用户失败', error);
@@ -228,7 +239,7 @@ export const searchGroupInviteCandidates = async (groupId, keyword) => {
     );
     return {
       success: true,
-      data: response.data || [],
+      data: unwrapResponse(response) || [],
     };
   } catch (error) {
     logGroupApiFailure('搜索群组邀请候选失败', error);
@@ -245,7 +256,7 @@ export const getGroupMembers = async (groupId, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('获取群组成员失败', error);
@@ -267,7 +278,7 @@ export const leaveGroup = async (groupId, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('离开群组失败', error);
@@ -288,7 +299,7 @@ export const getGroupInvitations = async (requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('获取群组邀请失败', error);
@@ -308,7 +319,7 @@ export const acceptGroupInvitation = async (invitationId) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('接受邀请失败', error);
@@ -328,7 +339,7 @@ export const rejectGroupInvitation = async (invitationId) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     logGroupApiFailure('拒绝邀请失败', error);
@@ -350,7 +361,7 @@ export const createScreenShare = async (groupId, title) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('创建屏幕共享失败:', error);
@@ -367,7 +378,7 @@ export const getScreenShares = async () => {
     const response = await instance.get(API_ENDPOINTS.GROUPS.SHARED_SCREENS);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('获取屏幕共享列表失败:', error);
@@ -387,7 +398,7 @@ export const joinScreenShare = async (shareId) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('加入屏幕共享失败:', error);
@@ -407,7 +418,7 @@ export const pauseScreenShare = async (shareId) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('暂停屏幕共享失败:', error);
@@ -427,7 +438,7 @@ export const resumeScreenShare = async (shareId) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('恢复屏幕共享失败:', error);
@@ -447,7 +458,7 @@ export const endScreenShare = async (shareId) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('结束屏幕共享失败:', error);

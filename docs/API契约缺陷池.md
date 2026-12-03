@@ -222,3 +222,12 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - 新增 `backend/knowledge_base/tests/test_nodes_and_analysis.py`（6 用例：创建/列表/更新节点、分析输出、用户隔离、知识库创建+分页列表）。
 
 测试：`backend/notes/tests + backend/knowledge_base/tests` **98 passed, 3 skipped**；契约 `total=300 ok=299 miss=0 double=0 slash=0 root_only=1`。
+
+## 第十四轮已修复（groupApi 响应解包）
+
+- 现象：`src/services/api/groupApi.js`（456 行）所有方法都返回 `data: response.data`，但 `apiClient` 响应拦截器已把常见响应解包为 payload。于是 `getUserGroups()` 拿到 `undefined`（`response.data || []` → 空数组），群组列表、详情、成员、邀请、屏幕共享等全部拿不到数据。
+- 修复：新增 `unwrapResponse(response)`（有 `data` 键才取内层，否则原样返回），全部 20 处 `response.data` 改为 `unwrapResponse(response)`，兼容裸数组、裸对象、axios response 与 `{success,data}` envelope。
+- 新增 `src/services/api/__tests__/groupApi.test.js`（5 用例：裸数组、裸对象、axios response、`{success,data}` 成员列表、删除无 data）。
+- 消费者链：`src/redux/slices/groupsSlice.js` 的 `fetchGroups` / `fetchGroupDetail` / `createGroup` / `updateGroup` / `generateJoinCode` / `joinGroupByCode` 均读 `response.data`，此前同样拿到 `undefined`；`GroupList` / `CreateGroup` / `JoinGroup` / `ScreenShare` 等真实页面已接线。
+
+测试：全量 Jest **123 套件 / 1110 用例通过**；契约 `total=300 ok=299 miss=0 double=0 slash=0 root_only=1`。
