@@ -19,7 +19,6 @@
 - `SyncSettingsScreen.js`：同步设置
 - `HelpScreen.js`：帮助与反馈
 - `AboutScreen.js`：关于页面
-- `PrivacyPolicyScreen.js`：隐私政策
 - `TermsOfServiceScreen.js`：服务条款
 - `AIAssistantSettingsScreen.js`：AI 助手配置
 

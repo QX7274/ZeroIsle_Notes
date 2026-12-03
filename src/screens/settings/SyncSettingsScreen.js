@@ -208,7 +208,7 @@ const SyncSettingsScreen = ({ navigation }) => {
   );
 
   const formatLastSyncTime = () => {
-    if (!syncStatus.lastSyncTime) return '从未同步';
+    if (!syncStatus.lastSyncTime) {return '从未同步';}
     try {
       const date = new Date(syncStatus.lastSyncTime);
       return `${format(date, 'yyyy-MM-dd HH:mm:ss')}（${formatDistanceToNow(date, { addSuffix: true, locale: zhCN })}）`;

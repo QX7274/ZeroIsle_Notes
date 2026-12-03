@@ -12,8 +12,10 @@ import {
 
 // 创建一个临时的提醒列表屏幕
 import { ReminderListView } from '../components/reminder';
-import { View, StyleSheet, Text } from 'react-native';
+import { View, StyleSheet, Text, TouchableOpacity } from 'react-native';
 import ScreenHeaderBackButton from '../components/common/ScreenHeaderBackButton';
+import Icon from 'react-native-vector-icons/MaterialIcons';
+import VoiceReminderScreen from '../screens/voice/VoiceReminderScreen';
 
 const ReminderScreen = ({ navigation, route }) => {
   const { theme } = useTheme();
@@ -50,7 +52,15 @@ const ReminderScreen = ({ navigation, route }) => {
           style={[styles.backButton, { marginLeft: 0 }]}
         />
         <Text style={[styles.headerTitle, { color: text }]}>日程</Text>
-        <View style={styles.headerRight} />
+        {/* RISK-VOICE-001：语音提醒入口（此前 VoiceReminderScreen 无任何可达入口） */}
+        <TouchableOpacity
+          style={styles.headerRight}
+          onPress={() => navigation.navigate('ReminderVoice')}
+          accessibilityLabel="语音提醒"
+          testID="action.reminder.voiceEntry"
+        >
+          <Icon name="mic-none" size={22} color={primary} />
+        </TouchableOpacity>
       </View>
 
       <ReminderListView navigation={navigation} route={route} />
@@ -120,6 +130,12 @@ const ReminderNavigator = () => {
           headerBackTitleVisible: false,
         }}
       />
+      <Stack.Screen
+        name="ReminderVoice"
+        component={VoiceReminderScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '语音提醒', headerShown: false }}
+      />
     </Stack.Navigator>
   );
 };
@@ -144,6 +160,9 @@ const styles = StyleSheet.create({
   },
   headerRight: {
     width: 40,
+    height: 40,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   devSampleButton: {
     paddingHorizontal: 14,

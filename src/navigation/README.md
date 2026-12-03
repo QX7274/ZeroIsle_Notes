@@ -4,10 +4,14 @@
 
 ## 导航结构
 
-- **AppNavigator.js**：应用的主导航器，整合所有导航堆栈
+- **AppNavigator.js**：应用的主导航器（`src/App.js` 实际渲染的唯一入口），整合底部 Tab 与各业务堆栈
 - **AuthNavigator.js**：认证相关的导航堆栈
-- **MainNavigator.js**：主要功能的导航堆栈
-- **TabNavigator.js**：底部标签导航
+- **ReminderNavigator.js / SettingsNavigator.js / KnowledgeNavigator.js / GroupsNavigator.js**：各业务子栈
+- **navigationRef.js**：全局导航引用与导航队列
+
+> 说明（RISK-NAV-001）：此前的 `MainNavigator.js` 从未被任何入口渲染，且 import 了不存在的
+> `../screens/notes`、注册了无 schema 的 `TemplateEditor`。它已删除；原先只在它里面登记的
+> `NoteEditor`/`NoteList`/`TagNotes` 已在 `AppNavigator.js` 的 HomeStack 中登记为真实可达路由。
 
 ## 导航类型
 

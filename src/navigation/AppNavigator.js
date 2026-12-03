@@ -3,14 +3,13 @@
  */
 
 import React, { useEffect } from 'react';
-import { View, Text, TouchableOpacity } from 'react-native';
+import { View, TouchableOpacity } from 'react-native';
 import { createStackNavigator } from '@react-navigation/stack';
 import { useSelector, useDispatch } from 'react-redux';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { getFocusedRouteNameFromRoute } from '@react-navigation/native';
 import { useTheme } from '../context/ThemeContext';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { navigationRef } from './navigationRef';
 
 // 导入Redux操作
 // 注意：authSlice中没有getProfile函数，暂时注释掉
@@ -22,16 +21,12 @@ import SplashScreen from '../screens/common/SplashScreen';
 // 导入导航
 import AuthNavigator from './AuthNavigator';
 import SettingsNavigator from './SettingsNavigator';
-import ReminderNavigator from './ReminderNavigator';
 
 // 导入屏幕
 import { HomeScreen } from '../screens/common';
 import { AddReminderScreen, ReminderDetailScreen } from '../screens/reminder';
-import { SettingsScreen, ThemeSettingsScreen, AIAssistantSettingsScreen } from '../screens/settings';
-import { ThemeCustomizationScreen } from '../screens/theme';
 import { AnalyticsScreen } from '../screens/analytics';
 // 移除旧的 GroupScreen 入口，统一使用 GroupsNavigator
-import { CodeEditorScreen } from '../screens/code';
 // 导入文件查看器组件（直接使用原生实现）
 import PDFViewerNative from '../screens/viewers/PDFViewerNative';
 import DocViewer from '../screens/viewers/DocViewer';
@@ -40,9 +35,13 @@ import PPTViewer from '../screens/viewers/PPTViewer';
 import FluidInfiniteCanvasScreenNative from '../screens/canvas/FluidInfiniteCanvasScreenNative';
 import SkiaPagedCanvasScreenNative from '../screens/note/SkiaPagedCanvasScreenNative';
 import CardNoteScreen from '../screens/note/CardNoteScreen';
+import NoteEditorScreen from '../screens/note/NoteEditorScreen';
+import NoteListScreen from '../screens/note/NoteListScreen';
 import { CategoryScreen } from '../screens/category';
 import { AIAssistantScreen } from '../screens/ai';
 import { SearchResultsScreen } from '../screens/search';
+import { FileViewerScreen } from '../screens/common';
+import VoiceSearchScreen from '../screens/voice/VoiceSearchScreen';
 import { CommunityScreen, PostDetailScreen, CreatePostScreen, FollowersScreen, FollowingScreen, NotificationsScreen, ActivityScreen, UserProfileScreen } from '../screens/community';
 import ApiTest from '../screens/community/ApiTest';
 import CommunitySearchScreen from '../screens/community/CommunitySearchScreen';
@@ -56,12 +55,10 @@ import { MindMapScreen, MindMapEditScreen, MindMapTemplateScreen } from '../scre
 // 导入群组导航
 
 // 导入知识库导航
-import KnowledgeNavigator from './KnowledgeNavigator';
 // 导入个人纪录相关页面
 import PersonalActivityScreen from '../screens/personal_activity/PersonalActivityScreen';
 import CategoryManagerScreen from '../screens/personal_activity/CategoryManagerScreen';
 import GoalManagerScreen from '../screens/personal_activity/GoalManagerScreen';
-import PAAnalyticsScreen from '../screens/personal_activity/AnalyticsScreen';
 import ActivityFormScreen from '../screens/personal_activity/ActivityFormScreen';
 import { DEV_MODE_CONFIG } from '../config';
 
@@ -686,6 +683,40 @@ const HomeStack = () => {
           gestureEnabled: true,
         })}
       />
+      {/* RISK-NAV-001：NoteEditor 是运行时唯一可达的笔记详情/编辑屏幕。
+          MainNavigator 已删除，此处登记真实路由，供 PDFViewer/搜索结果/节点详情跳转。 */}
+      <Stack.Screen
+        name="NoteEditor"
+        component={NoteEditorScreen}
+        initialParams={{ hideTabBar: true }}
+        options={({ route }) => ({
+          title: route.params?.title || '笔记',
+          headerShown: false,
+          gestureEnabled: true,
+        })}
+      />
+      {/* RISK-NAV-001：NoteList/TagNotes 此前只在未被渲染的 MainNavigator 里登记。
+          搜索结果、标签、思维导图「从笔记生成」与语音搜索都会导航到它们。 */}
+      <Stack.Screen
+        name="NoteList"
+        component={NoteListScreen}
+        initialParams={{ hideTabBar: true }}
+        options={({ route }) => ({
+          title: route.params?.tagName || '我的笔记',
+          headerShown: false,
+          gestureEnabled: true,
+        })}
+      />
+      <Stack.Screen
+        name="TagNotes"
+        component={NoteListScreen}
+        initialParams={{ hideTabBar: true }}
+        options={({ route }) => ({
+          title: route.params?.tagName || '标签笔记',
+          headerShown: false,
+          gestureEnabled: true,
+        })}
+      />
 
       {/* ReminderScreen已移除，使用AddReminderScreen */}
       <Stack.Screen
@@ -773,6 +804,26 @@ const HomeStack = () => {
           headerShown: false,
           gestureEnabled: true,
         })}
+      />
+      {/* RISK-NAV-001：FileViewer 此前只在未被渲染的 MainNavigator 登记，
+          但 HomeScreen 的创建内容弹窗、知识库问答与知识库搜索都会导航到它。 */}
+      <Stack.Screen
+        name="FileViewer"
+        component={FileViewerScreen}
+        initialParams={{ hideTabBar: true }}
+        options={({ route }) => ({
+          title: route.params?.title || route.params?.name || '文件查看器',
+          headerShown: false,
+          gestureEnabled: true,
+        })}
+      />
+      {/* RISK-VOICE-001：语音搜索 / 语音提醒此前没有任何可达入口（只在未渲染的
+          MainNavigator 里引用过不存在的 ../screens/notes）。 */}
+      <Stack.Screen
+        name="VoiceSearch"
+        component={VoiceSearchScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '语音搜索', headerShown: false, gestureEnabled: true }}
       />
     </Stack.Navigator>
   );

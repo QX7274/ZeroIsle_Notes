@@ -535,7 +535,7 @@ const OfflineDataScreen = ({ navigation }) => {
   };
 
   const formatLastSyncTime = () => {
-    if (!status.lastSyncTime) return '从未同步';
+    if (!status.lastSyncTime) {return '从未同步';}
     return new Date(status.lastSyncTime).toLocaleString();
   };
 

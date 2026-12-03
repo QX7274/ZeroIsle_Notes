@@ -33,7 +33,7 @@ const ThemeEditorScreen = () => {
     if (editingColor) {
       const nextColors = { ...localCustomColors, [editingColor]: color };
       setLocalCustomColors(nextColors);
-      if (setCustomColors) setCustomColors(nextColors);
+      if (setCustomColors) {setCustomColors(nextColors);}
     }
     setShowColorPicker(false);
     setEditingColor(null);
@@ -47,7 +47,7 @@ const ThemeEditorScreen = () => {
         style: 'destructive',
         onPress: () => {
           setLocalCustomColors({});
-          if (setCustomColors) setCustomColors({});
+          if (setCustomColors) {setCustomColors({});}
         },
       },
     ]);

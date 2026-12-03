@@ -131,7 +131,7 @@ const SettingsScreen = ({ navigation }) => {
 
   const updateSetting = useCallback((key, value) => {
     dispatch(updateSettings({ ...settings, [key]: value }));
-    if (key === 'theme') setThemeType(value);
+    if (key === 'theme') {setThemeType(value);}
   }, [dispatch, settings, setThemeType]);
 
   const closeDialog = useCallback(() => {
