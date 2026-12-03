@@ -547,14 +547,19 @@ class DataService {
 
   /**
    * 获取最后同步时间
+   *
+   * RISK-SYNC-005：集合名统一为 canonical `SyncInfo`（此前写作 `sync_info`，Realm 里并不存在，
+   * 一旦被调用必然抛 "Schema not found"）。完成时间读取 `completed_at` 并回退 `synced_at`。
    * @param {string} collectionName 集合名称
    * @returns {Promise<Date|null>} 最后同步时间
    * @private
    */
   async getLastSyncTime(collectionName) {
     try {
-      const syncInfo = await realmService.findOne('sync_info', { entity_type: collectionName });
-      return syncInfo ? new Date(syncInfo.synced_at) : null;
+      const syncInfo = await realmService.findOne('SyncInfo', { entity_type: collectionName });
+      if (!syncInfo) {return null;}
+      const stamp = syncInfo.completed_at || syncInfo.synced_at;
+      return stamp ? new Date(stamp) : null;
     } catch (error) {
       console.error(`获取最后同步时间失败 ${collectionName}`, error);
       throw error;
@@ -570,14 +575,20 @@ class DataService {
    */
   async setLastSyncTime(collectionName, time) {
     try {
-      const syncInfo = await realmService.findOne('sync_info', { entity_type: collectionName });
+      const syncInfo = await realmService.findOne('SyncInfo', { entity_type: collectionName });
 
       if (syncInfo) {
-        await realmService.update('sync_info', syncInfo._id, { synced_at: time });
+        await realmService.update('SyncInfo', syncInfo._id, { completed_at: time, synced_at: time, status: 'synced', updated_at: time });
       } else {
-        await realmService.create('sync_info', {
+        await realmService.create('SyncInfo', {
+          entity_id: `sync_state_${collectionName}`,
           entity_type: collectionName,
+          operation: 'sync',
+          status: 'synced',
           synced_at: time,
+          completed_at: time,
+          created_at: time,
+          updated_at: time,
         });
       }
 
@@ -804,4 +815,3 @@ module.exports.dataService = dataService;
 module.exports.DataService = DataService;
 
 export default dataService;
-

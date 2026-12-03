@@ -12,8 +12,8 @@ describe('Note.last_opened_at schema 与 v20 迁移契约（WS-T）', () => {
     expect(NoteSchema.properties.last_opened_at).toBe('date?');
   });
 
-  test('schemaVersion 提升到 20', () => {
-    expect(getRealmConfig().schemaVersion).toBe(20);
+  test('schemaVersion 至少提升到 20（当前为 21）', () => {
+    expect(getRealmConfig().schemaVersion).toBeGreaterThanOrEqual(20);
   });
 
   test('v19 → v20 迁移分支存在：只记录日志，不遍历全表写值', () => {

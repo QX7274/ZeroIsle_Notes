@@ -10,6 +10,7 @@ import dataIntegrityService from '../data/dataIntegrityService';
 import autoBackupService from '../backup/autoBackupService';
 import { assignNoteWithPreviewMetadata } from '../../models/utils/notePreview';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { resolveLocalOwnerId } from '../offline/getNotes';
 
 const isVirtualNoteUri = filePath => (
   typeof filePath === 'string' && filePath.startsWith('paged_note://')
@@ -194,15 +195,21 @@ class DataRecoveryService {
         }
       }
 
-      // 检测孤立的笔记记录（没有用户ID的笔记）
+      // 无主笔记（user_id 为空）**不是**可清理的孤立记录。
+      //
+      // RISK-DATA-001：历史/本地写入路径会留下 user_id 为 null 的笔记，读取侧（getNotes）
+      // 明确把它们当作「当前用户可见」处理。此前这里把「缺少 user_id」列为 orphaned，
+      // 随后 cleanupOrphanedRecords 直接把这些笔记 is_deleted=true 软删除 —— 会静默删掉
+      // 用户真实笔记。现在改为**只上报、不删除**（见 cleanupOrphanedRecords 的 note_ownerless 分支），
+      // 并给它们一次补 owner 的机会。
       const notes = realm.objects('Note').filtered('is_deleted == false');
       for (const note of notes) {
         if (!note.user_id) {
           orphanedRecords.push({
-            type: 'note',
+            type: 'note_ownerless',
             id: note._id,
             title: note.title,
-            reason: '缺少用户ID',
+            reason: '缺少用户ID（不可自动删除，仅补 owner 或保留）',
           });
         }
       }
@@ -404,6 +411,15 @@ class DataRecoveryService {
         const validation = await dataIntegrityService.validateNote(note);
         const repairedNote = await dataIntegrityService.repairNote(note, validation);
 
+        // 无主笔记补 owner：与读取侧（getNotes 的 user_id == nil 可见）口径一致，
+        // 避免恢复后仍长期处于「无主」状态（RISK-DATA-001）。
+        if (!note.user_id) {
+          const ownerId = await resolveLocalOwnerId();
+          if (ownerId) {
+            repairedNote.user_id = ownerId;
+          }
+        }
+
         // 更新笔记（守卫：repairedNote 可能带 metadata，不能覆盖已打标的预览元数据）
         realm.write(() => {
           assignNoteWithPreviewMetadata(note, repairedNote);
@@ -478,11 +494,12 @@ class DataRecoveryService {
         return false;
       }
 
-      // 这里应该实现实际的文件恢复逻辑
-      // 由于文件可能很大，这里只是标记恢复成功
-      logService.info(`从备份恢复文件: ${missingFile.filePath}`);
+      // RISK-DATA-001：备份里只有**文件元数据**（exportFiles 只序列化 File 记录字段，
+      // 不含二进制内容），因此这里无法真正恢复文件字节。此前无条件 `return true` 是假成功，
+      // 会让上层把「未恢复」记成「已恢复」。现在诚实返回 false，由调用方走 markFileAsMissing。
+      logService.warn(`备份仅含文件元数据，无法恢复文件字节: ${missingFile.filePath}`);
 
-      return true;
+      return false;
 
     } catch (error) {
       logService.error('从备份恢复文件失败', error);
@@ -528,6 +545,14 @@ class DataRecoveryService {
       errors: [],
     };
 
+    // 解析一次 owner，供无主笔记补写（失败保持 null，不阻断）。
+    let ownerId = null;
+    try {
+      ownerId = await resolveLocalOwnerId();
+    } catch (e) {
+      ownerId = null;
+    }
+
     for (const orphanedRecord of orphanedRecords) {
       try {
         const realm = await realmService.getRealm();
@@ -539,17 +564,18 @@ class DataRecoveryService {
               file.is_deleted = true;
               file.deleted_at = new Date();
             }
-          } else if (orphanedRecord.type === 'note') {
+          } else if (orphanedRecord.type === 'note' || orphanedRecord.type === 'note_ownerless') {
+            // RISK-DATA-001：无主笔记是读取侧可见的真实用户数据，
+            // 只补 owner，**绝不**软删除。
             const note = realm.objectForPrimaryKey('Note', orphanedRecord.id);
-            if (note) {
-              note.is_deleted = true;
-              note.deleted_at = new Date();
+            if (note && !note.user_id && ownerId) {
+              note.user_id = ownerId;
             }
           }
         });
 
         result.cleaned++;
-        logService.info(`清理孤立记录: ${orphanedRecord.type} ${orphanedRecord.id}`);
+        logService.info(`处理孤立记录: ${orphanedRecord.type} ${orphanedRecord.id}`);
 
       } catch (error) {
         result.errors.push(`清理孤立记录失败 ${orphanedRecord.id}: ${error.message}`);
@@ -698,7 +724,3 @@ const dataRecoveryService = new DataRecoveryService();
 
 export default dataRecoveryService;
 export { DataRecoveryService };
-
-
-
-

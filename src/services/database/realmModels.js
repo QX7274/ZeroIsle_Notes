@@ -4,6 +4,7 @@
  */
 
 import OfflineQueueSchema from '../../schemas/offlineQueueSchema.js';
+import SyncInfoSchema from '../../schemas/syncInfoSchema.js';
 import SearchIndex from '../../models/SearchIndex.js';
 
 /**
@@ -373,29 +374,12 @@ export const KnowledgeEdgeSchema = {
 
 /**
  * 同步信息模型
+ *
+ * RISK-SYNC-005：schema 单一来源，直接复用 `src/schemas/syncInfoSchema.js`。
+ * 之前这里内联了一份字段子集（且缺 `completed_at`，而 offlineSyncService 成功时会写它，
+ * 真机必然抛错）；现在运行时与 schemas 口径一致。
  */
-export const SyncInfoSchema = {
-  name: 'SyncInfo',
-  primaryKey: '_id',
-  properties: {
-    _id: 'string',
-    entity_id: 'string',
-    entity_type: 'string',
-    operation: 'string', // create, update, delete
-    data: 'string?', // JSON 字符串
-    status: 'string', // pending, synced, failed
-    error: 'string?',
-    created_at: 'date',
-    updated_at: 'date',
-    updatedAt: 'date?',
-    deviceId: 'string?',
-    clientOpId: 'string?',
-    synced_at: 'date?',
-    priority: { type: 'int', default: 0 },
-    user_id: 'string?',
-    device_id: 'string?',
-  },
-};
+export { SyncInfoSchema };
 
 /**
  * 存储项模型

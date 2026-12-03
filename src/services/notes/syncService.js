@@ -1,186 +1,146 @@
 /**
- * 笔记同步服务 - 负责在本地存储和MongoDB之间同步笔记数据
+ * 笔记同步服务（已废弃 / DEPRECATED）
+ *
+ * 历史实现把 `mongoDBService`（MongoDBAdapter，实际写入的是本地 Realm）当作“服务器”来
+ * 读写，即 `findOne/updateOne/insertOne/find` 全部落到本地 Realm：从不向后端发起任何请求，
+ * 却返回 `{ success: true }` —— 属于典型的“假成功”。
+ *
+ * 事实上的同步链路是：
+ * - 全量/多资源同步：`src/services/sync/syncService.js`（走 `/sync/notes/`、`/sync/data/` 等接口）
+ * - 单条笔记上行：`src/services/notes/noteUplink.js`（确定性 UUID + PUT/404→POST + 回写 server_id）
+ *
+ * 本模块已无任何线上消费者（仅被 `src/services/notes/index.js` 桶文件再导出，而该桶本身无人 import）。
+ * 为避免“死代码假成功”，这里把它收敛为**显式废弃桩**：
+ * - `syncNotes` 委托 `noteUplink.pushNote` 逐条上行，失败如实上报，绝不伪造 `success:true`；
+ * - `pullNotes` 直接 reject，指向真正的同步服务；
+ * - 任何本地 id 都不会被当成服务端 id，也不会被随机 UUID 替换（沿用 noteUplink 的确定性派生）。
+ *
+ * 若今后仍有调用方，请迁移到 `noteUplink` 或 `src/services/sync/syncService.js`。
  */
-
-import { mongoDBService } from '../database/mongoDBAdapter';
-// 已移除 offlineStorageService 导入，现在直接使用 realmService
 import realmService from '../database/realmService';
-import { withPreviewMetadata } from '../../models/utils/notePreview';
 import { networkService } from '../network/networkService';
+import { pushNote } from './noteUplink';
 import { logService } from '../../utils/logService';
 
 class SyncService {
   constructor() {
     this.initialized = false;
     this.initializationPromise = null;
-    this.collection = 'notes';
     this.isSyncing = false;
     this.lastSyncTime = null;
   }
 
-  /**
-   * 初始化同步服务
-   */
+  /** 初始化：只确保本地 Realm 就绪（本模块不再触碰 mongodb 适配器）。 */
   async initialize() {
-    if (this.initialized) return Promise.resolve();
+    if (this.initialized) {return Promise.resolve();}
+    if (this.initializationPromise) {return this.initializationPromise;}
 
-    if (this.initializationPromise) {
-      return this.initializationPromise;
-    }
-
-    this.initializationPromise = new Promise(async (resolve, reject) => {
+    this.initializationPromise = (async () => {
       try {
-        // 确保MongoDB服务已初始化
-        await mongoDBService.initialize();
-
-        // 设置已初始化标志
+        await realmService.initialize();
         this.initialized = true;
-        logService.info('同步服务初始化成功');
-        resolve();
+        logService.info('笔记上行同步服务初始化成功（deprecated shim）');
       } catch (error) {
-        logService.error('同步服务初始化失败', error);
-        reject(error);
+        logService.error('笔记上行同步服务初始化失败', error);
+        throw error;
       }
-    });
+    })();
 
     return this.initializationPromise;
   }
 
   /**
-   * 同步所有未同步的笔记
-   * @returns {Promise<Object>} 同步结果
+   * 将本地未同步笔记逐条上行。
+   *
+   * 语义变化：不再“写本地再假装写服务器”。每条笔记交给 `noteUplink.pushNote`
+   * （确定性 UUID + PUT/404→POST + 回写 metadata.server_id）。
+   *
+   * @returns {Promise<Object>} 含真实计数与逐条结果的同步结果。
+   *          只要存在失败，`success` 即为 false，且 `details[i].error` 保留真实错误。
    */
   async syncNotes() {
     if (this.isSyncing) {
       throw new Error('同步已在进行中');
     }
-
     if (!networkService.isOnline()) {
       throw new Error('离线模式无法同步');
     }
 
+    await this.initialize();
+    this.isSyncing = true;
+
     try {
-      await this.initialize();
-      this.isSyncing = true;
-
-      // 获取所有未同步的笔记
       const realm = await realmService.getRealm();
-      const unsyncedNotes = realm.objects('Note').filtered('is_synced = false AND is_deleted = false');
+      const results = realm
+        .objects('Note')
+        .filtered('is_synced = false AND is_deleted = false');
 
-      if (unsyncedNotes.length === 0) {
-        this.isSyncing = false;
-        this.lastSyncTime = new Date();
-        return { success: true, message: '没有需要同步的笔记', syncedCount: 0 };
+      // 先同步快照为普通对象，避免等待网络时长期持有 Realm 托管对象。
+      const snapshots = [];
+      for (let i = 0; i < results.length; i++) {
+        const note = results[i];
+        snapshots.push({
+          _id: note._id,
+          title: note.title,
+          content: note.content,
+          is_favorite: note.is_favorite,
+          metadata: note.metadata ? { ...note.metadata } : undefined,
+        });
       }
 
-      // 同步每个笔记
-      const syncResults = await Promise.all(
-        unsyncedNotes.map(async (note) => {
-          try {
-            // 检查笔记是否已存在于MongoDB
-            const existingNote = await mongoDBService.findOne(
-              this.collection,
-              { _id: note._id }
-            );
+      if (snapshots.length === 0) {
+        this.lastSyncTime = new Date();
+        return {
+          success: true,
+          message: '没有需要同步的笔记',
+          syncedCount: 0,
+          failedCount: 0,
+          details: [],
+        };
+      }
 
-            if (existingNote) {
-              // 更新现有笔记
-              await mongoDBService.updateOne(
-                this.collection,
-                { _id: note._id },
-                { $set: { ...note, is_synced: true } }
-              );
-            } else {
-              // 创建新笔记
-              await mongoDBService.insertOne(
-                this.collection,
-                { ...note, is_synced: true }
-              );
-            }
+      const details = [];
+      for (const snapshot of snapshots) {
+        try {
+          const res = await pushNote(snapshot, realm);
+          details.push({ noteId: String(snapshot._id), ...res });
+        } catch (error) {
+          logService.error(`同步笔记(ID: ${snapshot._id})失败`, error);
+          details.push({
+            noteId: String(snapshot._id),
+            pushed: false,
+            reason: 'error',
+            error,
+          });
+        }
+      }
 
-            // 更新本地笔记的同步状态
-            const localRealm = await realmService.getRealm();
-            localRealm.write(() => {
-              const noteObj = localRealm.objectForPrimaryKey('Note', note._id);
-              if (noteObj) {
-                noteObj.is_synced = true;
-              }
-            });
+      const syncedCount = details.filter(item => item.pushed).length;
+      const failedCount = details.length - syncedCount;
 
-            return { succeeded: true, noteId: note._id };
-          } catch (error) {
-            logService.error(`同步笔记(ID: ${note._id})失败`, error);
-            return { succeeded: false, noteId: note._id, error };
-          }
-        })
-      );
-
-      // 计算同步结果
-      const successCount = syncResults.filter(result => result.succeeded).length;
-      const failureCount = syncResults.length - successCount;
-
-      this.isSyncing = false;
       this.lastSyncTime = new Date();
 
+      // 绝不无条件 success:true —— 有失败即如实暴露。
       return {
-        success: true,
-        message: `同步完成: ${successCount}个成功, ${failureCount}个失败`,
-        syncedCount: successCount,
-        failedCount: failureCount,
-        details: syncResults
+        success: failedCount === 0,
+        message: `同步完成: ${syncedCount}个成功, ${failedCount}个失败`,
+        syncedCount,
+        failedCount,
+        details,
       };
-    } catch (error) {
+    } finally {
       this.isSyncing = false;
-      logService.error('同步笔记失败', error);
-      throw error;
     }
   }
 
   /**
-   * 从服务器拉取最新笔记
-   * @returns {Promise<Object>} 拉取结果
+   * @deprecated 本模块不访问后端，无法真正拉取。请使用 `src/services/sync/syncService.js`。
+   * 显式 reject，避免“从本地 Realm 拉取后返回 success:true”的假成功。
    */
   async pullNotes() {
-    if (!networkService.isOnline()) {
-      throw new Error('离线模式无法拉取');
-    }
-
-    try {
-      await this.initialize();
-
-      // 获取本地最后更新时间
-      const lastUpdateRealm = await realmService.getRealm();
-      const item = lastUpdateRealm.objects('StorageItem').filtered('key = "last_update_time"');
-      const lastUpdateTime = item.length > 0 ? item[0].value : null;
-
-      // 从MongoDB获取最新的笔记
-      const latestNotes = await mongoDBService.find(
-        this.collection,
-        { updated_at: { $gt: lastUpdateTime } }
-      );
-
-      if (latestNotes.length === 0) {
-        return { success: true, message: '没有新的笔记需要拉取', pulledCount: 0 };
-      }
-
-      // 更新本地存储
-      const updateRealm = await realmService.getRealm();
-      updateRealm.write(() => {
-        for (const note of latestNotes) {
-          // 使用'modified'模式：如果Note已存在则更新，不存在则创建
-          updateRealm.create('Note', withPreviewMetadata(note), 'modified');
-        }
-      });
-
-      return {
-        success: true,
-        message: `成功拉取${latestNotes.length}个笔记`,
-        pulledCount: latestNotes.length
-      };
-    } catch (error) {
-      logService.error('拉取笔记失败', error);
-      throw error;
-    }
+    throw new Error(
+      'notes/syncService.pullNotes 已废弃：本模块不会访问后端。请使用 src/services/sync/syncService.js 进行真实同步。'
+    );
   }
 
   /**
@@ -191,7 +151,7 @@ class SyncService {
     return {
       isSyncing: this.isSyncing,
       lastSyncTime: this.lastSyncTime,
-      isOnline: networkService.isOnline()
+      isOnline: networkService.isOnline(),
     };
   }
 }

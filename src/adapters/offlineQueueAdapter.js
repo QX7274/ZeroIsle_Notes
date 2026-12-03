@@ -3,7 +3,6 @@
  * 用于在前端和后端模型之间进行转换
  */
 
-import { OfflineQueue } from '../models';
 import realmService from '../services/database/realmService';
 import { logService } from '../utils/logService';
 
@@ -28,7 +27,9 @@ export const toFrontendQueue = (queue) => {
       error: queue.error,
       createdAt: queue.created_at ? new Date(queue.created_at) : new Date(),
       updatedAt: queue.updated_at ? new Date(queue.updated_at) : new Date(),
-      syncedAt: queue.synced_at ? new Date(queue.synced_at) : null,
+      // RISK-SYNC-005：完成时间统一用 canonical 字段 completed_at（synced_at 已废弃）。
+      syncedAt: queue.completed_at ? new Date(queue.completed_at) : null,
+      completedAt: queue.completed_at ? new Date(queue.completed_at) : null,
     };
   } catch (error) {
     logService.error('转换离线队列模型失败', error);
@@ -57,7 +58,7 @@ export const toBackendQueue = (queue) => {
       error: queue.error,
       created_at: queue.createdAt || new Date(),
       updated_at: queue.updatedAt || new Date(),
-      synced_at: queue.syncedAt,
+      completed_at: queue.completedAt || queue.syncedAt || null,
     };
   } catch (error) {
     logService.error('转换离线队列对象失败', error);
@@ -88,7 +89,7 @@ export const createQueueItem = async (queueData) => {
       error: queueData.error || null,
       created_at: now,
       updated_at: now,
-      synced_at: null,
+      completed_at: null,
     };
 
     // 创建队列模型
@@ -122,21 +123,20 @@ export const updateQueueItem = async (queueId, queueData) => {
       throw new Error(`离线队列项不存在: ${queueId}`);
     }
 
-    // 更新队列项属性
-    if (queueData.status !== undefined) {queue.status = queueData.status;}
-    if (queueData.retryCount !== undefined) {queue.retry_count = queueData.retryCount;}
-    if (queueData.error !== undefined) {queue.error = queueData.error;}
+    // 更新队列项属性（必须在 write 事务内；Realm.Object 没有 save()）
+    realm.write(() => {
+      if (queueData.status !== undefined) {queue.status = queueData.status;}
+      if (queueData.retryCount !== undefined) {queue.retry_count = queueData.retryCount;}
+      if (queueData.error !== undefined) {queue.error = queueData.error;}
 
-    // 如果状态为已同步，设置同步时间
-    if (queueData.status === 'synced' && !queue.synced_at) {
-      queue.synced_at = new Date();
-    }
+      // 如果状态为已同步，设置完成时间（canonical completed_at）
+      if (queueData.status === 'synced' && !queue.completed_at) {
+        queue.completed_at = new Date();
+      }
 
-    // 更新时间
-    queue.updated_at = new Date();
-
-    // 保存队列项
-    await queue.save();
+      // 更新时间
+      queue.updated_at = new Date();
+    });
 
     // 返回前端队列对象
     return toFrontendQueue(queue);
@@ -161,8 +161,10 @@ export const deleteQueueItem = async (queueId) => {
       throw new Error(`离线队列项不存在: ${queueId}`);
     }
 
-    // 删除队列项
-    await queue.remove();
+    // 删除队列项（Realm.Object 没有 remove()，必须用 realm.delete）
+    realm.write(() => {
+      realm.delete(queue);
+    });
 
     return true;
   } catch (error) {
@@ -290,12 +292,12 @@ export const cleanupSyncedItems = async (userId, days = 7) => {
     const realm = await realmService.getRealm();
     let result = 0;
     realm.write(() => {
-      const itemsToDelete = realm.objects('OfflineQueue').filtered(`user_id = "${userId}" AND status = "synced" AND synced_at < $0`, cutoffDate);
+      const itemsToDelete = realm.objects('OfflineQueue').filtered(`user_id = "${userId}" AND status = "synced" AND completed_at < $0`, cutoffDate);
       result = itemsToDelete.length;
       realm.delete(itemsToDelete);
     });
 
-    return result.deletedCount;
+    return result;
   } catch (error) {
     logService.error(`清理已同步队列项失败: ${userId}`, error);
     throw error;

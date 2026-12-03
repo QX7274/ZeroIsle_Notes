@@ -44,8 +44,13 @@ const DELETE_REALM_IF_MIGRATION_NEEDED_DEV = false;
  * 现在统一引用本常量。
  *
  * 20：新增 Note.last_opened_at（「最近访问」排序落库，WS-T）。
+ * 21：RISK-SYNC-005 统一离线队列/SyncInfo schema ——
+ *     - SyncInfo 以 `src/schemas/syncInfoSchema.js` 为单一来源，新增可选 `completed_at`
+ *       （离线同步成功时会写它，此前 schema 未声明 → 真机必抛错）；
+ *     - OfflineQueue 以 `src/schemas/offlineQueueSchema.js` 为单一来源（字段不变，仅去重口径）。
+ *     两个新增字段均为可选 date，Realm 自动补 null，无需遍历写入。
  */
-const SCHEMA_VERSION = 20;
+const SCHEMA_VERSION = 21;
 
 /**
  * 获取Realm配置
@@ -97,6 +102,15 @@ export const getRealmConfig = () => {
         // - 兼容性风险：Realm 不允许 schemaVersion 回退，旧客户端（19）直接读新库会因属性未知而打不开，
         //   降级安装需清库或使用同版本客户端；升级路径本身无数据丢失。
         console.log('✅ [安全迁移] 添加 Note.last_opened_at 可选字段（历史笔记为 null，按 updated_at 兜底）');
+      }
+
+      if (oldRealm.schemaVersion < 21) {
+        console.log('✅ [安全迁移] 从版本', oldRealm.schemaVersion, '迁移到版本 21');
+        console.log('✅ [安全迁移] 统一 SyncInfo/OfflineQueue schema（RISK-SYNC-005）：新增可选 SyncInfo.completed_at');
+        // 只新增「可选属性」SyncInfo.completed_at（date?）：
+        // - Realm 会为既有对象自动补 null，无需遍历全表写值（避免大库迁移阻塞）；
+        // - 对既有数据无损：completed_at 仅是同步完成时间的规范化字段，缺失时读取回退 synced_at；
+        // - OfflineQueue 的字段集在本轮未变化（仅收敛为单一来源），因此不需要数据搬运。
       }
 
       // 处理syncStatus和lastBackupAt字段添加的迁移

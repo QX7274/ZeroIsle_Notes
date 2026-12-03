@@ -25,7 +25,6 @@ jest.mock('realm', () => {
 
 import OfflineSyncService, { SyncOperationType, SyncStatus } from '../offlineSync';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import NetInfo from '@react-native-community/netinfo';
 
 // Mocks
 jest.mock('@react-native-async-storage/async-storage', () => ({

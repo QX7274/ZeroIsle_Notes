@@ -460,9 +460,10 @@ class OfflineSyncService {
           }
 
           // 标记完成 + 去重收敛（同 clientOpId 或同实体同操作）
+          // RISK-SYNC-005：OfflineQueue canonical schema 没有 synced_at，写它会直接抛错；
+          // 完成时间统一写 completed_at。
           realm.write(() => {
             item.status = this.SYNC_STATUS.SYNCED;
-            item.synced_at = new Date();
             item.completed_at = new Date();
             item.updated_at = new Date();
             item.error = null;
@@ -511,7 +512,7 @@ class OfflineSyncService {
 
   _toPositiveInt(value, fallback = 0) {
     const parsed = Number(value);
-    if (Number.isNaN(parsed) || parsed < 0) return fallback;
+    if (Number.isNaN(parsed) || parsed < 0) {return fallback;}
     return Math.floor(parsed);
   }
 
@@ -527,7 +528,7 @@ class OfflineSyncService {
     const entityId = item?.entity_id ? String(item.entity_id) : '';
     const operation = item?.operation ? String(item.operation) : '';
 
-    if (opId) return `op:${opId}`;
+    if (opId) {return `op:${opId}`;}
     return `fallback:${entityType}:${entityId}:${operation}`;
   }
 
@@ -555,7 +556,7 @@ class OfflineSyncService {
 
   _markDuplicatesAsSynced(realm, item) {
     const duplicates = this._getPendingDuplicateItems(realm, item);
-    if (!duplicates || duplicates.length === 0) return 0;
+    if (!duplicates || duplicates.length === 0) {return 0;}
 
     const now = new Date();
     let count = 0;

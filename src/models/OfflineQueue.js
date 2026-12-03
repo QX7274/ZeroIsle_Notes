@@ -1,33 +1,23 @@
 /**
  * 离线队列模型 - Realm版本
  * 用于存储离线操作队列
+ *
+ * RISK-SYNC-005：schema 单一来源。运行时真正注册的 OfflineQueue 定义在
+ * `src/schemas/offlineQueueSchema.js`（由 `services/database/realmModels.js` 引入并注册）。
+ * 本类此前自带一份字段不一致的 schema（缺 deviceId/clientOpId/priority/completed_at，
+ * 却要求 user_id/entity_id 非空、另有 synced_at），会造成「同一张表两套口径」。
+ * 现在直接复用同一份 schema，只保留 Realm.Object 类方法。
  */
 
 import Realm from 'realm';
+import OfflineQueueSchema from '../schemas/offlineQueueSchema';
 const { materializePage } = require('./utils/queryPagination');
 
 /**
  * 离线队列模型定义
  */
 class OfflineQueue extends Realm.Object {
-  static schema = {
-    name: 'OfflineQueue',
-    primaryKey: '_id',
-    properties: {
-      _id: 'string',
-      entity_id: 'string',
-      entity_type: 'string',
-      operation: 'string', // 'create', 'update', 'delete'
-      data: { type: 'string', default: '{}' }, // 存储为JSON字符串
-      user_id: 'string',
-      status: { type: 'string', default: 'pending' }, // 'pending', 'syncing', 'synced', 'failed'
-      retry_count: { type: 'int', default: 0 },
-      error: { type: 'string', optional: true },
-      created_at: 'date',
-      updated_at: 'date',
-      synced_at: { type: 'date', optional: true },
-    },
-  };
+  static schema = OfflineQueueSchema;
 
   /**
    * 转换为JSON
@@ -49,7 +39,11 @@ class OfflineQueue extends Realm.Object {
       error: this.error,
       created_at: this.created_at,
       updated_at: this.updated_at,
-      synced_at: this.synced_at,
+      synced_at: this.completed_at,
+      completed_at: this.completed_at,
+      priority: this.priority,
+      deviceId: this.deviceId,
+      clientOpId: this.clientOpId,
     };
   }
 
@@ -61,7 +55,7 @@ class OfflineQueue extends Realm.Object {
   markAsSynced(realm) {
     realm.write(() => {
       this.status = 'synced';
-      this.synced_at = new Date();
+      this.completed_at = new Date();
       this.updated_at = new Date();
     });
 
@@ -196,7 +190,7 @@ class OfflineQueue extends Realm.Object {
     let results = realm.objects('OfflineQueue').filtered(queryStr);
 
     // 排序
-    results = results.sorted('synced_at', true);
+    results = results.sorted('completed_at', true);
 
     // 分页
     if (options.limit) {
@@ -217,7 +211,7 @@ class OfflineQueue extends Realm.Object {
     const cutoffDate = new Date();
     cutoffDate.setDate(cutoffDate.getDate() - days);
 
-    let queryStr = 'status = "synced" AND synced_at < $0';
+    let queryStr = 'status = "synced" AND completed_at < $0';
 
     if (query.user_id) {
       queryStr += ` AND user_id = "${query.user_id}"`;

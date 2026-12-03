@@ -3,7 +3,6 @@
  * 用于在前端和后端模型之间进行转换
  */
 
-import { SyncInfo } from '../models';
 import realmService from '../services/database/realmService';
 import { logService } from '../utils/logService';
 
@@ -92,6 +91,7 @@ export const createSyncInfo = async (syncInfoData) => {
       created_at: now,
       updated_at: now,
       synced_at: null,
+      completed_at: null,
     };
 
     // 创建同步信息模型
@@ -125,22 +125,22 @@ export const updateSyncInfo = async (syncInfoId, syncInfoData) => {
       throw new Error(`同步信息不存在: ${syncInfoId}`);
     }
 
-    // 更新同步信息属性
-    if (syncInfoData.status !== undefined) {syncInfo.status = syncInfoData.status;}
-    if (syncInfoData.retryCount !== undefined) {syncInfo.retry_count = syncInfoData.retryCount;}
-    if (syncInfoData.error !== undefined) {syncInfo.error = syncInfoData.error;}
-    if (syncInfoData.priority !== undefined) {syncInfo.priority = syncInfoData.priority;}
+    // 更新同步信息属性（必须在 write 事务内；Realm.Object 没有 save()）
+    realm.write(() => {
+      if (syncInfoData.status !== undefined) {syncInfo.status = syncInfoData.status;}
+      if (syncInfoData.retryCount !== undefined) {syncInfo.retry_count = syncInfoData.retryCount;}
+      if (syncInfoData.error !== undefined) {syncInfo.error = syncInfoData.error;}
+      if (syncInfoData.priority !== undefined) {syncInfo.priority = syncInfoData.priority;}
 
-    // 如果状态为已同步，设置同步时间
-    if (syncInfoData.status === 'synced' && !syncInfo.synced_at) {
-      syncInfo.synced_at = new Date();
-    }
+      // 如果状态为已同步，设置同步时间（canonical synced_at + completed_at）
+      if (syncInfoData.status === 'synced' && !syncInfo.synced_at) {
+        syncInfo.synced_at = new Date();
+        syncInfo.completed_at = new Date();
+      }
 
-    // 更新时间
-    syncInfo.updated_at = new Date();
-
-    // 保存同步信息
-    await syncInfo.save();
+      // 更新时间
+      syncInfo.updated_at = new Date();
+    });
 
     // 返回前端同步信息对象
     return toFrontendSyncInfo(syncInfo);
@@ -293,12 +293,12 @@ export const cleanupSyncedInfo = async (userId, days = 7) => {
     const realm = await realmService.getRealm();
     let result = 0;
     realm.write(() => {
-      const itemsToDelete = realm.objects('SyncInfo').filtered(`user_id = "${userId}" AND status = "synced" AND synced_at < $0`, cutoffDate);
+      const itemsToDelete = realm.objects('SyncInfo').filtered(`user_id = "${userId}" AND status = "synced" AND completed_at < $0`, cutoffDate);
       result = itemsToDelete.length;
       realm.delete(itemsToDelete);
     });
 
-    return result.deletedCount;
+    return result;
   } catch (error) {
     logService.error(`清理已同步信息失败: ${userId}`, error);
     throw error;

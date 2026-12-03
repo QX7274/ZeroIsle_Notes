@@ -34,6 +34,47 @@ class DataIntegrityService {
    * 设置验证规则
    */
   setupValidationRules() {
+    // Markdown 笔记验证规则（RISK-DATA-001）
+    //
+    // 首页/编辑器新建的笔记 type 就是 markdown（HomeScreen/SaveButton/MarkdownViewer），
+    // 此前这里没有 markdown 规则 → 每条正常 markdown 笔记都被判「未知的笔记类型」并扣分，
+    // 恢复流程因此会把健康笔记当成损坏笔记处理。markdown 允许空正文（新建空笔记）。
+    this.validationRules.set('markdown', {
+      requiredFields: ['title'],
+      optionalFields: ['content', 'tags', 'category_id', 'color'],
+      maxContentLength: 1000000, // 1MB
+      validateContent: (content) => content.content === undefined
+        || content.content === null
+        || typeof content.content === 'string',
+    });
+
+    // 代码笔记验证规则（RISK-DATA-001）：content 存代码文本，允许为空
+    this.validationRules.set('code', {
+      requiredFields: ['title'],
+      optionalFields: ['content', 'language', 'tags'],
+      maxContentLength: 1000000,
+      validateContent: (content) => content.content === undefined
+        || content.content === null
+        || typeof content.content === 'string',
+    });
+
+    // 卡片笔记验证规则（RISK-DATA-001）：正文/卡片数据可空，靠 metadata 承载卡片
+    this.validationRules.set('card', {
+      requiredFields: ['title'],
+      optionalFields: ['content', 'metadata', 'tags', 'color'],
+      maxContentLength: 1000000,
+      validateContent: (content) => {
+        try {
+          if (content.metadata) {
+            JSON.parse(content.metadata);
+          }
+          return true;
+        } catch (error) {
+          return false;
+        }
+      },
+    });
+
     // 文本笔记验证规则
     this.validationRules.set('text', {
       requiredFields: ['title', 'content'],
@@ -428,7 +469,7 @@ class DataIntegrityService {
     }
 
     // 基本路径格式检查
-    const pathPattern = /^[a-zA-Z0-9\/\.\-\_]+$/;
+    const pathPattern = /^[a-zA-Z0-9/.\-_]+$/;
     return pathPattern.test(path) && path.length > 0 && path.length < 1000;
   }
 
@@ -572,7 +613,5 @@ const dataIntegrityService = new DataIntegrityService();
 
 export default dataIntegrityService;
 export { DataIntegrityService };
-
-
 
 
