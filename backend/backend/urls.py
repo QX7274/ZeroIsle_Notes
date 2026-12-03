@@ -202,6 +202,7 @@ urlpatterns = [
 
 optional_routes = [
     (f'{api_prefix}', 'knowledge_base.urls'),
+    (f'{api_prefix}support/', 'support.urls'),
     (f'{api_prefix}code/', 'code_editor.urls'),
     (f'{api_prefix}notes/', 'notes.urls'),
     (f'{api_prefix}reminders/', 'reminder.urls'),

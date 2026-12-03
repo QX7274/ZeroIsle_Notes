@@ -20,6 +20,7 @@ import { Button } from '../../components/common';
 import { analyticsService } from '../../services/analytics/analyticsService';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { showToast } from '../../components/common/ToastHelper';
+import supportApi from '../../services/api/supportApi';
 
 const FAQ_LIST = [
   {
@@ -108,7 +109,11 @@ const HelpScreen = ({ navigation }) => {
 
     setIsSubmitting(true);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await supportApi.submitFeedback({
+        type: feedbackType,
+        content: feedbackContent.trim(),
+        contact: contactInfo.trim(),
+      });
 
       analyticsService.trackEvent('feedback_submitted', {
         type: feedbackType,
@@ -119,7 +124,11 @@ const HelpScreen = ({ navigation }) => {
       showToast.success('感谢你的反馈，我们会尽快处理');
     } catch (error) {
       console.error('提交反馈失败:', error);
-      showToast.error('提交失败，请稍后重试');
+      const message =
+        error?.response?.data?.message ||
+        error?.message ||
+        '提交失败，请稍后重试';
+      showToast.error(message);
       analyticsService.trackError(error, { operation: 'submit_feedback' });
     } finally {
       setIsSubmitting(false);
