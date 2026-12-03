@@ -129,7 +129,7 @@ export const updateNoteShare = (shareId, updateData = {}) => {
     body.note = resolveNoteId(body.note_id);
   }
   delete body.note_id;
-  return apiClient.patch(`/notes/shares/${shareId}/`, body);
+  return apiClient.put(`/notes/shares/${shareId}/`, body);
 };
 
 /**

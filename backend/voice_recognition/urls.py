@@ -53,6 +53,11 @@ router.register(r'speakers', SpeakerViewSet, basename='speaker')
 
 # API端点
 urlpatterns = [
+    # 固定路径必须放在 router 之前：router 的 `speakers/<pk>/` 会吞掉
+    # `speakers/merge/` 与 `speakers/rename/`，导致合并/重命名 405。
+    path('speakers/rename/', rename_speaker, name='rename_speaker'),
+    path('speakers/merge/', merge_speakers, name='merge_speakers'),
+
     # API路由
     path('', include(router.urls)),
 
@@ -81,8 +86,6 @@ urlpatterns = [
 
     # 说话人管理
     path('speakers/', list_speakers, name='list_speakers'),
-    path('speakers/rename/', rename_speaker, name='rename_speaker'),
-    path('speakers/merge/', merge_speakers, name='merge_speakers'),
 
     # 实时转写
     path('realtime/create-session/', create_session, name='create_session'),

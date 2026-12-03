@@ -29,7 +29,7 @@ describe('noteShareApi 端点契约', () => {
     jest.clearAllMocks();
     api.get.mockResolvedValue([]);
     api.post.mockResolvedValue({});
-    api.patch.mockResolvedValue({});
+    api.put.mockResolvedValue({});
     api.delete.mockResolvedValue({});
   });
 
@@ -44,6 +44,13 @@ describe('noteShareApi 端点契约', () => {
     await noteShareApi.getNoteShares(KNOWN_UUID);
     const [, opts] = api.get.mock.calls[0];
     expect(opts.params.note_id).toBe(KNOWN_UUID);
+  });
+
+  test('updateNoteShare 用 PUT（后端只注册了 update→PUT）', async () => {
+    await noteShareApi.updateNoteShare('share-1', { is_active: false });
+    const [url] = api.put.mock.calls[0];
+    expect(url).toBe('/notes/shares/share-1/');
+    expect(api.patch).not.toHaveBeenCalled();
   });
 
   test('createNoteShare 用真实字段 note/share_type，且 note 派生为 UUID', async () => {
