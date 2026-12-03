@@ -2,6 +2,7 @@
  * 认证API服务
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 import { API_URL } from '../../config';
 import realmService from '../database/realmService';
@@ -100,7 +101,7 @@ export const login = async (loginData) => {
     }
 
     // 检查响应数据
-    const responseData = response.data || response;
+    const responseData = unwrapResponse(response) || response;
     console.log('处理后的登录响应数据:', responseData);
 
     // 检查是否是离线模式的错误响应
@@ -209,30 +210,30 @@ export const register = async (userData) => {
 
     const response = await instance.post(API_ENDPOINTS.AUTH.REGISTER, completeUserData);
 
-    console.log('注册响应数据:', response.data);
+    console.log('注册响应数据:', unwrapResponse(response));
 
     // 检查响应数据格式
-    if (!response.data || !response.data.access || !response.data.refresh || !response.data.user) {
+    if (!unwrapResponse(response) || !unwrapResponse(response).access || !unwrapResponse(response).refresh || !unwrapResponse(response).user) {
       throw new Error('服务器返回数据格式错误');
     }
 
     // 确保token是字符串且不为空
-    const accessToken = response.data.access?.toString()?.trim();
-    const refreshToken = response.data.refresh?.toString()?.trim();
+    const accessToken = unwrapResponse(response).access?.toString()?.trim();
+    const refreshToken = unwrapResponse(response).refresh?.toString()?.trim();
 
     if (!accessToken || !refreshToken) {
       throw new Error('无效的token格式');
     }
 
     // 保存令牌和用户信息
-    await saveAuthInfo(accessToken, refreshToken, response.data.user);
+    await saveAuthInfo(accessToken, refreshToken, unwrapResponse(response).user);
 
     return {
       success: true,
       data: {
         token: accessToken,
         refreshToken: refreshToken,
-        user: response.data.user,
+        user: unwrapResponse(response).user,
       },
     };
   } catch (error) {
@@ -322,15 +323,15 @@ export const registerWithUsername = async (userData) => {
     }
 
     // 检查响应数据
-    const responseData = response.data;
+    const responseData = unwrapResponse(response);
     console.log('处理后的注册响应数据:', responseData);
 
     // 打印更详细的调试信息
     console.log('response类型:', typeof response);
-    console.log('response.data类型:', typeof response.data);
+    console.log('unwrapResponse(response)类型:', typeof unwrapResponse(response));
     console.log('response属性:', Object.keys(response));
 
-    // 如果response.data是undefined，尝试直接使用response
+    // 如果unwrapResponse(response)是undefined，尝试直接使用response
     if (!responseData && response) {
       console.log('尝试直接使用response作为响应数据');
       return {
@@ -423,15 +424,15 @@ export const refreshToken = async (refreshToken) => {
       refresh: refreshToken,
     });
 
-    console.log('刷新令牌响应数据:', response.data);
+    console.log('刷新令牌响应数据:', unwrapResponse(response));
 
     // 保存新的访问令牌
     try {
-      await tokenService.saveAccessToken(response.data.access);
+      await tokenService.saveAccessToken(unwrapResponse(response).access);
 
       // 如果响应中包含新的刷新令牌，也保存它
-      if (response.data.refresh) {
-        await tokenService.saveRefreshToken(response.data.refresh);
+      if (unwrapResponse(response).refresh) {
+        await tokenService.saveRefreshToken(unwrapResponse(response).refresh);
       }
 
       console.log('访问令牌刷新成功');
@@ -442,7 +443,7 @@ export const refreshToken = async (refreshToken) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('刷新令牌失败:', error);
@@ -460,11 +461,11 @@ export const getProfile = async () => {
 
     const response = await instance.get(API_ENDPOINTS.AUTH.PROFILE);
 
-    console.log('获取用户资料响应数据:', response.data);
+    console.log('获取用户资料响应数据:', unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('获取用户资料失败:', error);
@@ -483,14 +484,14 @@ export const updateProfile = async (profileData) => {
 
     const response = await instance.put(API_ENDPOINTS.AUTH.PROFILE, profileData);
 
-    console.log('更新用户资料响应数据:', response.data);
+    console.log('更新用户资料响应数据:', unwrapResponse(response));
 
     // 更新本地存储的用户信息
-    await authStorage.saveUser(response.data);
+    await authStorage.saveUser(unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('更新用户资料失败:', error);
@@ -513,11 +514,11 @@ export const changePassword = async (oldPassword, newPassword) => {
       new_password: newPassword,
     });
 
-    console.log('修改密码响应数据:', response.data);
+    console.log('修改密码响应数据:', unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('修改密码失败:', error);
@@ -539,11 +540,11 @@ export const sendResetCode = async (data) => {
       type: 'reset_password',
     });
 
-    console.log('发送密码重置验证码响应数据:', response.data);
+    console.log('发送密码重置验证码响应数据:', unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('发送密码重置验证码失败:', error);
@@ -576,11 +577,11 @@ export const resetPassword = async (data) => {
 
     const response = await instance.post(API_ENDPOINTS.AUTH.RESET_PASSWORD, data);
 
-    console.log('重置密码响应数据:', response.data);
+    console.log('重置密码响应数据:', unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('重置密码失败:', error);
@@ -688,25 +689,25 @@ export const registerWithPhone = async (userData) => {
     // 检查是否是离线模式的响应
     if (response.offline === true) {
       console.log('检测到离线模式响应');
-      throw new Error(response.data?.message || '网络连接失败，请检查网络设置后重试');
+      throw new Error(unwrapResponse(response)?.message || '网络连接失败，请检查网络设置后重试');
     }
 
     // 检查响应数据中是否包含离线标记
-    if (response.data && response.data.offline === true) {
+    if (unwrapResponse(response) && unwrapResponse(response).offline === true) {
       console.log('响应数据中包含离线标记');
-      throw new Error(response.data.message || '网络连接失败，请检查网络设置后重试');
+      throw new Error(unwrapResponse(response).message || '网络连接失败，请检查网络设置后重试');
     }
 
-    console.log('手机号注册响应数据:', response.data);
+    console.log('手机号注册响应数据:', unwrapResponse(response));
 
     // 保存令牌和用户信息
-    if (response.data && response.data.access && response.data.refresh && response.data.user) {
-      await saveAuthInfo(response.data.access, response.data.refresh, response.data.user);
+    if (unwrapResponse(response) && unwrapResponse(response).access && unwrapResponse(response).refresh && unwrapResponse(response).user) {
+      await saveAuthInfo(unwrapResponse(response).access, unwrapResponse(response).refresh, unwrapResponse(response).user);
     }
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('手机号注册失败:', error);
@@ -737,25 +738,25 @@ export const registerWithEmail = async (userData) => {
     // 检查是否是离线模式的响应
     if (response.offline === true) {
       console.log('检测到离线模式响应');
-      throw new Error(response.data?.message || '网络连接失败，请检查网络设置后重试');
+      throw new Error(unwrapResponse(response)?.message || '网络连接失败，请检查网络设置后重试');
     }
 
     // 检查响应数据中是否包含离线标记
-    if (response.data && response.data.offline === true) {
+    if (unwrapResponse(response) && unwrapResponse(response).offline === true) {
       console.log('响应数据中包含离线标记');
-      throw new Error(response.data.message || '网络连接失败，请检查网络设置后重试');
+      throw new Error(unwrapResponse(response).message || '网络连接失败，请检查网络设置后重试');
     }
 
-    console.log('邮箱注册响应数据:', response.data);
+    console.log('邮箱注册响应数据:', unwrapResponse(response));
 
     // 保存令牌和用户信息
-    if (response.data && response.data.access && response.data.refresh && response.data.user) {
-      await saveAuthInfo(response.data.access, response.data.refresh, response.data.user);
+    if (unwrapResponse(response) && unwrapResponse(response).access && unwrapResponse(response).refresh && unwrapResponse(response).user) {
+      await saveAuthInfo(unwrapResponse(response).access, unwrapResponse(response).refresh, unwrapResponse(response).user);
     }
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('邮箱注册失败:', error);
@@ -776,15 +777,15 @@ export const wechatLogin = async (code) => {
       code,
     });
 
-    console.log('微信登录响应数据:', response.data);
+    console.log('微信登录响应数据:', unwrapResponse(response));
 
     // 保存令牌和用户信息
-    const { access, refresh, user } = response.data;
+    const { access, refresh, user } = unwrapResponse(response);
     await saveAuthInfo(access, refresh, user);
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('微信登录失败:', error);
@@ -805,15 +806,15 @@ export const qqLogin = async (code) => {
       code,
     });
 
-    console.log('QQ登录响应数据:', response.data);
+    console.log('QQ登录响应数据:', unwrapResponse(response));
 
     // 保存令牌和用户信息
-    const { access, refresh, user } = response.data;
+    const { access, refresh, user } = unwrapResponse(response);
     await saveAuthInfo(access, refresh, user);
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('QQ登录失败:', error);
@@ -842,11 +843,11 @@ export const bindEmail = async (bindData, token = null) => {
     // 发送请求
     const response = await instance.post(API_ENDPOINTS.AUTH.BIND_EMAIL, bindData, config);
 
-    console.log('绑定邮箱响应数据:', response.data);
+    console.log('绑定邮箱响应数据:', unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('绑定邮箱失败:', error);
@@ -875,11 +876,11 @@ export const bindPhone = async (bindData, token = null) => {
     // 发送请求
     const response = await instance.post(API_ENDPOINTS.AUTH.BIND_PHONE, bindData, config);
 
-    console.log('绑定手机号响应数据:', response.data);
+    console.log('绑定手机号响应数据:', unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('绑定手机号失败:', error);
@@ -908,11 +909,11 @@ export const bindWechat = async (code, token = null) => {
     // 发送请求
     const response = await instance.post(API_ENDPOINTS.AUTH.BIND_WECHAT, { code }, config);
 
-    console.log('绑定微信响应数据:', response.data);
+    console.log('绑定微信响应数据:', unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('绑定微信失败:', error);
@@ -941,11 +942,11 @@ export const bindQQ = async (code, token = null) => {
     // 发送请求
     const response = await instance.post(API_ENDPOINTS.AUTH.BIND_QQ, { code }, config);
 
-    console.log('绑定QQ响应数据:', response.data);
+    console.log('绑定QQ响应数据:', unwrapResponse(response));
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('绑定QQ失败:', error);
@@ -965,7 +966,7 @@ export const unbindWechat = async (bindingId) => {
     const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   }
   throw new Error(
@@ -985,7 +986,7 @@ export const unbindQQ = async (bindingId) => {
     const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   }
   throw new Error(

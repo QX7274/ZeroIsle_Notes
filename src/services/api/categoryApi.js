@@ -3,6 +3,7 @@
  * 提供分类相关的API调用功能
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 
 /**
@@ -18,7 +19,7 @@ export const getCategories = async (params = {}) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('分类API: 获取分类列表失败:', error);
@@ -38,7 +39,7 @@ export const getCategoryTree = async () => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('分类API: 获取分类树失败:', error);
@@ -59,7 +60,7 @@ export const getCategoryDetail = async (id) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('分类API: 获取分类详情失败:', error);
@@ -85,7 +86,7 @@ export const createCategory = async (data) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
       message: '分类创建成功',
     };
   } catch (error) {
@@ -108,7 +109,7 @@ export const updateCategory = async (id, data) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
       message: '分类更新成功',
     };
   } catch (error) {
@@ -130,7 +131,7 @@ export const deleteCategory = async (id) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
       message: '分类删除成功',
     };
   } catch (error) {
@@ -153,7 +154,7 @@ export const getCategoryNotes = async (id, params = {}) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('分类API: 获取分类下的笔记失败:', error);
@@ -174,7 +175,7 @@ export const getCategoryStatistics = async (id) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('分类API: 获取分类统计失败:', error);
@@ -198,7 +199,7 @@ export const batchDeleteCategories = async (ids) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
       message: '批量删除成功',
     };
   } catch (error) {
@@ -224,7 +225,7 @@ export const moveNotesToCategory = async (categoryId, noteIds) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
       message: '笔记移动成功',
     };
   } catch (error) {
@@ -250,7 +251,7 @@ export const mergeCategories = async (sourceId, targetId) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
       message: '分类合并成功',
     };
   } catch (error) {

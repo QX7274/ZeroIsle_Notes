@@ -2,6 +2,7 @@
  * 知识图谱API服务
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../constants/api';
 import networkService from '../network/networkService';
 import authService from '../auth/authService';
@@ -63,11 +64,11 @@ export const getKnowledgeGraph = async (params = {}) => {
     console.log('知识图谱API: 获取知识图谱数据成功');
 
     // 检查响应数据格式
-    if (response.data && (response.data.nodes !== undefined || response.data.edges !== undefined)) {
+    if (unwrapResponse(response) && (unwrapResponse(response).nodes !== undefined || unwrapResponse(response).edges !== undefined)) {
       // 如果响应已经包含nodes和edges，直接返回
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } else {
       // 如果响应不包含nodes和edges，但响应本身就是数据
@@ -130,7 +131,7 @@ export const getAllNodes = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.NODES, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     // 特殊处理401错误
@@ -153,7 +154,7 @@ export const getNodeById = async (id) => {
     const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.NODE_DETAIL(id));
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -170,7 +171,7 @@ export const createNode = async (nodeData) => {
     const response = await instance.post(API_ENDPOINTS.KNOWLEDGE_GRAPH.NODES, nodeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -188,7 +189,7 @@ export const updateNode = async (id, nodeData) => {
     const response = await instance.put(API_ENDPOINTS.KNOWLEDGE_GRAPH.NODE_DETAIL(id), nodeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -221,7 +222,7 @@ export const getAllEdges = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.EDGES, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -238,7 +239,7 @@ export const getEdgeById = async (id) => {
     const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.EDGE_DETAIL(id));
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -255,7 +256,7 @@ export const createEdge = async (edgeData) => {
     const response = await instance.post(API_ENDPOINTS.KNOWLEDGE_GRAPH.EDGES, edgeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -273,7 +274,7 @@ export const updateEdge = async (id, edgeData) => {
     const response = await instance.put(API_ENDPOINTS.KNOWLEDGE_GRAPH.EDGE_DETAIL(id), edgeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -314,7 +315,7 @@ export const findPath = async (sourceId, targetId, params = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -331,7 +332,7 @@ export const analyzeGraph = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.ANALYZE, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -348,7 +349,7 @@ export const generateTags = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.GENERATE_TAGS, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -366,7 +367,7 @@ export const getRelatedConcepts = async (id, params = {}) => {
     const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.RELATED_CONCEPTS(id), { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

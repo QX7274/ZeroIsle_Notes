@@ -2,6 +2,7 @@
  * 提醒API服务
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 
 /**
@@ -19,7 +20,7 @@ export const getAllReminders = async (params = {}, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -40,7 +41,7 @@ export const getReminderById = async (id, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -61,7 +62,7 @@ export const createReminder = async (reminderData, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -83,7 +84,7 @@ export const updateReminder = async (id, reminderData, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -124,7 +125,7 @@ export const completeReminder = async (id, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -145,7 +146,7 @@ export const reopenReminder = async (id, requestOptions = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -162,7 +163,7 @@ export const getUpcomingReminders = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.REMINDER.UPCOMING, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -179,7 +180,7 @@ export const getOverdueReminders = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.REMINDER.OVERDUE, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -196,7 +197,7 @@ export const getTodayReminders = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.REMINDER.TODAY, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -213,7 +214,7 @@ export const createReminderFromNote = async (data) => {
     const response = await instance.post(API_ENDPOINTS.REMINDER.BASE + 'from-note/', data);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('从笔记创建提醒失败:', error);
@@ -238,7 +239,7 @@ export const toggleEnableReminder = async (id, enabled, requestOptions = {}) => 
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -254,7 +255,7 @@ export const getReminderNotifications = async () => {
     const response = await instance.get(API_ENDPOINTS.REMINDER.BASE + 'notifications/');
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('获取提醒通知失败:', error);
@@ -271,7 +272,7 @@ export const getReminderStatistics = async () => {
     const response = await instance.get(API_ENDPOINTS.REMINDER.STATISTICS);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('获取提醒统计信息失败:', error);
@@ -292,7 +293,7 @@ export const getCalendarData = async (year, month) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('获取日历数据失败:', error);
@@ -315,8 +316,8 @@ export const exportReminders = async (options = {}) => {
     });
     return {
       success: true,
-      data: response.data,
-      headers: response.headers,
+      data: unwrapResponse(response),
+      headers: response?.headers,
     };
   } catch (error) {
     console.error('导出提醒数据失败:', error);
@@ -335,7 +336,7 @@ export const importReminders = async (data) => {
     const response = await instance.post(API_ENDPOINTS.REMINDER.IMPORT, payload);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('导入提醒数据失败:', error);
@@ -359,7 +360,7 @@ export const updateReminderCalendarInfo = async (id, calendarData) => {
     );
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     console.error('更新提醒日历集成信息失败:', error);

@@ -2,6 +2,7 @@
  * 语音API服务
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 
 /**
@@ -38,7 +39,7 @@ export const transcribeAudio = async (audio, noteId = null, params = {}) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -68,7 +69,7 @@ export const processVoiceCommand = async (audio) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -104,7 +105,7 @@ export const processMeetingAudio = async (audio, params = {}) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -121,7 +122,7 @@ export const generateMeetingSummary = async (text) => {
     const response = await instance.post('/voice-recognition/meeting-summary/', { text });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -137,7 +138,7 @@ export const getSupportedLanguages = async () => {
     const response = await instance.get('/voice-recognition/languages/');
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -154,7 +155,7 @@ export const getTranscriptionHistory = async (params = {}) => {
     const response = await instance.get('/voice-recognition/history/', { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -171,7 +172,7 @@ export const getTranscriptionById = async (id) => {
     const response = await instance.get(`/voice-recognition/transcriptions/${id}/`);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -226,9 +227,9 @@ export const transcribeFromRecording = async (audioBase64, noteId = null) => {
     const response = await instance.post(API_ENDPOINTS.VOICE.TRANSCRIBE, data);
     return {
       success: true,
-      text: response.data.text,
-      language: response.data.language,
-      id: response.data.id,
+      text: unwrapResponse(response).text,
+      language: unwrapResponse(response).language,
+      id: unwrapResponse(response).id,
     };
   } catch (error) {
     throw error;
@@ -256,7 +257,7 @@ export const getServiceStatus = async () => {
     const response = await instance.get(API_ENDPOINTS.VOICE.SERVICE_STATUS);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -272,7 +273,7 @@ export const getOfflineModels = async () => {
     const response = await instance.get(API_ENDPOINTS.VOICE.OFFLINE_MODELS);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -289,7 +290,7 @@ export const downloadOfflineModel = async (modelName) => {
     const response = await instance.post(API_ENDPOINTS.VOICE.DOWNLOAD_MODEL, { model_name: modelName });
     return {
       success: true,
-      message: response.data.message,
+      message: unwrapResponse(response).message,
     };
   } catch (error) {
     throw error;
@@ -306,7 +307,7 @@ export const deleteOfflineModel = async (modelName) => {
     const response = await instance.post(API_ENDPOINTS.VOICE.DELETE_MODEL, { model_name: modelName });
     return {
       success: true,
-      message: response.data.message,
+      message: unwrapResponse(response).message,
     };
   } catch (error) {
     throw error;
@@ -323,7 +324,7 @@ export const changeOfflineModel = async (modelName) => {
     const response = await instance.post(API_ENDPOINTS.VOICE.CHANGE_MODEL, { model_name: modelName });
     return {
       success: true,
-      message: response.data.message,
+      message: unwrapResponse(response).message,
     };
   } catch (error) {
     throw error;
@@ -340,8 +341,8 @@ export const toggleServiceMode = async (mode) => {
     const response = await instance.post(API_ENDPOINTS.VOICE.TOGGLE_MODE, { mode });
     return {
       success: true,
-      message: response.data.message,
-      currentMode: response.data.current_mode,
+      message: unwrapResponse(response).message,
+      currentMode: unwrapResponse(response).current_mode,
     };
   } catch (error) {
     throw error;
@@ -367,10 +368,10 @@ export const processDiarization = async (transcriptionId, mode = null) => {
     const response = await instance.post('/voice-recognition/diarization/', data);
     return {
       success: true,
-      message: response.data.message,
-      transcriptionId: response.data.transcription_id,
-      isSpeakerDiarization: response.data.is_speaker_diarization,
-      segmentsCount: response.data.segments_count,
+      message: unwrapResponse(response).message,
+      transcriptionId: unwrapResponse(response).transcription_id,
+      isSpeakerDiarization: unwrapResponse(response).is_speaker_diarization,
+      segmentsCount: unwrapResponse(response).segments_count,
     };
   } catch (error) {
     throw error;
@@ -386,7 +387,7 @@ export const getDiarizationStatus = async () => {
     const response = await instance.get('/voice-recognition/diarization-status/');
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -402,7 +403,7 @@ export const getSpeakers = async () => {
     const response = await instance.get('/voice-recognition/speakers/');
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -430,8 +431,8 @@ export const renameSpeaker = async (speakerId, newName, transcriptionId = null) 
     const response = await instance.put('/voice-recognition/speakers/rename/', data);
     return {
       success: true,
-      message: response.data.message,
-      speaker: response.data.speaker,
+      message: unwrapResponse(response).message,
+      speaker: unwrapResponse(response).speaker,
     };
   } catch (error) {
     throw error;
@@ -462,8 +463,8 @@ export const mergeSpeakers = async (speakerIds, newName = null, transcriptionId 
     const response = await instance.post('/voice-recognition/speakers/merge/', data);
     return {
       success: true,
-      message: response.data.message,
-      speaker: response.data.speaker,
+      message: unwrapResponse(response).message,
+      speaker: unwrapResponse(response).speaker,
     };
   } catch (error) {
     throw error;
@@ -480,8 +481,8 @@ export const createRealtimeSession = async (language = 'zh') => {
     const response = await instance.post('/voice-recognition/realtime/create-session/', { language });
     return {
       success: true,
-      sessionId: response.data.session_id,
-      message: response.data.message,
+      sessionId: unwrapResponse(response).session_id,
+      message: unwrapResponse(response).message,
     };
   } catch (error) {
     throw error;
@@ -502,7 +503,7 @@ export const addRealtimeAudioChunk = async (sessionId, audioChunk) => {
     });
     return {
       success: true,
-      message: response.data.message,
+      message: unwrapResponse(response).message,
     };
   } catch (error) {
     throw error;
@@ -519,8 +520,8 @@ export const getRealtimeResults = async (sessionId) => {
     const response = await instance.get(`/voice-recognition/realtime/get-results/?session_id=${sessionId}`);
     return {
       success: true,
-      results: response.data.results,
-      count: response.data.count,
+      results: unwrapResponse(response).results,
+      count: unwrapResponse(response).count,
     };
   } catch (error) {
     throw error;
@@ -539,8 +540,8 @@ export const finishRealtimeSession = async (sessionId) => {
     });
     return {
       success: true,
-      message: response.data.message,
-      finalResult: response.data.final_result,
+      message: unwrapResponse(response).message,
+      finalResult: unwrapResponse(response).final_result,
     };
   } catch (error) {
     throw error;
@@ -557,7 +558,7 @@ export const getRealtimeSessionStatus = async (sessionId) => {
     const response = await instance.get(`/voice-recognition/realtime/session-status/?session_id=${sessionId}`);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

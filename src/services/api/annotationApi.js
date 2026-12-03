@@ -4,6 +4,7 @@
  */
 
 import { instance } from './config';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../utils/constants';
 import realmService from '../database/realmService';
 import networkService from '../network/networkService';
@@ -41,12 +42,12 @@ export const getAnnotationsByNote = async (noteId) => {
     realm.write(() => {
       const existingItem = realm.objects('StorageItem').filtered(`key = "annotations_${noteId}"`);
       if (existingItem.length > 0) {
-        existingItem[0].value = JSON.stringify(response.data);
+        existingItem[0].value = JSON.stringify(unwrapResponse(response));
         existingItem[0].updated_at = new Date();
       } else {
         realm.create('StorageItem', {
           key: `annotations_${noteId}`,
-          value: JSON.stringify(response.data),
+          value: JSON.stringify(unwrapResponse(response)),
           createdAt: new Date(),
           updated_at: new Date(),
         });
@@ -55,7 +56,7 @@ export const getAnnotationsByNote = async (noteId) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -92,7 +93,7 @@ export const getAnnotationsByPage = async (noteId, page) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -171,7 +172,7 @@ export const createAnnotation = async (annotationData) => {
     realm.write(() => {
       const existingItem = realm.objects('StorageItem').filtered(`key = "annotations_${noteId}"`);
       const annotations = existingItem.length > 0 ? JSON.parse(existingItem[0].value) : [];
-      annotations.push(response.data);
+      annotations.push(unwrapResponse(response));
       if (existingItem.length > 0) {
         existingItem[0].value = JSON.stringify(annotations);
         existingItem[0].updated_at = new Date();
@@ -187,7 +188,7 @@ export const createAnnotation = async (annotationData) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -267,7 +268,7 @@ export const updateAnnotation = async (id, annotationData, noteIdParam) => {
       const annotations = existingItem.length > 0 ? JSON.parse(existingItem[0].value) : [];
       const index = annotations.findIndex(ann => ann.id === id);
       if (index >= 0) {
-        annotations[index] = { ...annotations[index], ...response.data };
+        annotations[index] = { ...annotations[index], ...unwrapResponse(response) };
         if (existingItem.length > 0) {
           existingItem[0].value = JSON.stringify(annotations);
           existingItem[0].updated_at = new Date();
@@ -284,7 +285,7 @@ export const updateAnnotation = async (id, annotationData, noteIdParam) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -449,7 +450,7 @@ export const batchCreateAnnotations = async (annotations) => {
     const response = await instance.post(`${API_ENDPOINTS.NOTES.ANNOTATIONS}batch/`, { annotations });
 
     // 保存到本地存储
-    await Promise.all(response.data.created.map(async (annotation) => {
+    await Promise.all(unwrapResponse(response).created.map(async (annotation) => {
       const realm = await realmService.getRealm();
       realm.write(() => {
         const existingItem = realm.objects('StorageItem').filtered(`key = "annotations_${noteId}"`);
@@ -471,7 +472,7 @@ export const batchCreateAnnotations = async (annotations) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

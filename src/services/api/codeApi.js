@@ -2,6 +2,7 @@
  * 代码API服务
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 
 /**
@@ -14,7 +15,7 @@ export const runCode = async (codeData) => {
     const response = await instance.post(API_ENDPOINTS.CODE.RUN, codeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -31,7 +32,7 @@ export const detectCodeLanguage = async (codeData) => {
     const response = await instance.post(API_ENDPOINTS.CODE.DETECT, codeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -48,7 +49,7 @@ export const completeCode = async (codeData) => {
     const response = await instance.post(API_ENDPOINTS.CODE.COMPLETE, codeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -65,7 +66,7 @@ export const formatCode = async (codeData) => {
     const response = await instance.post(API_ENDPOINTS.CODE.FORMAT, codeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -82,7 +83,7 @@ export const lintCode = async (codeData) => {
     const response = await instance.post(API_ENDPOINTS.CODE.LINT, codeData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -99,7 +100,7 @@ export const getAllSnippets = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.CODE.SNIPPETS, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -116,7 +117,7 @@ export const getSnippetById = async (id) => {
     const response = await instance.get(API_ENDPOINTS.CODE.SNIPPET_DETAIL(id));
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -133,7 +134,7 @@ export const createSnippet = async (snippetData) => {
     const response = await instance.post(API_ENDPOINTS.CODE.SNIPPETS, snippetData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -151,7 +152,7 @@ export const updateSnippet = async (id, snippetData) => {
     const response = await instance.put(API_ENDPOINTS.CODE.SNIPPET_DETAIL(id), snippetData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

@@ -15,8 +15,8 @@ const voiceApi = require('./voiceApi');
 describe('voiceApi 端点契约', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    api.get.mockResolvedValue({ data: {} });
-    api.post.mockResolvedValue({ data: { text: 'hi', language: 'zh', id: 't1' } });
+    api.get.mockResolvedValue({});
+    api.post.mockResolvedValue({ text: 'hi', language: 'zh', id: 't1' });
   });
 
   test('transcribeFromRecording 走 POST /voice-recognition/transcribe/，字段对齐后端', async () => {

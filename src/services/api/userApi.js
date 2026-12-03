@@ -1,4 +1,5 @@
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 import networkService from '../network/networkService';
 
@@ -15,7 +16,7 @@ const userApi = {
       const response = await instance.get(API_ENDPOINTS.AUTH.PROFILE);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -32,7 +33,7 @@ const userApi = {
       const response = await instance.put(API_ENDPOINTS.AUTH.PROFILE, data);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -53,7 +54,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -73,7 +74,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -90,7 +91,7 @@ const userApi = {
       const response = await instance.post(API_ENDPOINTS.AUTH.BIND_PHONE, data);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -110,7 +111,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -127,7 +128,7 @@ const userApi = {
       const response = await instance.post(API_ENDPOINTS.AUTH.BIND_EMAIL, data);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -144,7 +145,7 @@ const userApi = {
       const response = await instance.post(API_ENDPOINTS.AUTH.CHANGE_PASSWORD, data);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -165,7 +166,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -186,7 +187,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -215,7 +216,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -244,7 +245,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -275,7 +276,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -304,7 +305,7 @@ const userApi = {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -321,7 +322,7 @@ const userApi = {
       const response = await instance.post(API_ENDPOINTS.AUTH.BIND_WECHAT, data);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -339,7 +340,7 @@ const userApi = {
       const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     }
     throw new Error(
@@ -357,7 +358,7 @@ const userApi = {
       const response = await instance.post(API_ENDPOINTS.AUTH.BIND_QQ, data);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (error) {
       throw error;
@@ -375,7 +376,7 @@ const userApi = {
       const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     }
     throw new Error(

@@ -4,6 +4,7 @@
  */
 
 import { instance } from './config';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../utils/constants';
 import realmService from '../database/realmService';
 import networkService from '../network/networkService';
@@ -30,12 +31,12 @@ export const getDrawingPathsByNote = async (noteId) => {
     realm.write(() => {
       const existingItem = realm.objects('StorageItem').filtered(`key = "drawing_paths_${noteId}"`);
       if (existingItem.length > 0) {
-        existingItem[0].value = JSON.stringify(response.data);
+        existingItem[0].value = JSON.stringify(unwrapResponse(response));
         existingItem[0].updated_at = new Date();
       } else {
         realm.create('StorageItem', {
           key: `drawing_paths_${noteId}`,
-          value: JSON.stringify(response.data),
+          value: JSON.stringify(unwrapResponse(response)),
           createdAt: new Date(),
           updated_at: new Date(),
         });
@@ -44,7 +45,7 @@ export const getDrawingPathsByNote = async (noteId) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -70,7 +71,7 @@ export const getDrawingPathsByCanvas = async (canvasId) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -97,7 +98,7 @@ export const createDrawingPath = async (pathData) => {
       realm.write(() => {
         const existingItem = realm.objects('StorageItem').filtered(`key = "drawing_paths_${noteId}"`);
         const paths = existingItem.length > 0 ? JSON.parse(existingItem[0].value) : [];
-        paths.push(response.data);
+        paths.push(unwrapResponse(response));
         if (existingItem.length > 0) {
           existingItem[0].value = JSON.stringify(paths);
           existingItem[0].updated_at = new Date();
@@ -114,7 +115,7 @@ export const createDrawingPath = async (pathData) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -144,7 +145,7 @@ export const updateDrawingPath = async (id, pathData) => {
         const paths = existingItem.length > 0 ? JSON.parse(existingItem[0].value) : [];
         const index = paths.findIndex(path => path.id === id);
         if (index >= 0) {
-          paths[index] = { ...paths[index], ...response.data };
+          paths[index] = { ...paths[index], ...unwrapResponse(response) };
           if (existingItem.length > 0) {
             existingItem[0].value = JSON.stringify(paths);
             existingItem[0].updated_at = new Date();
@@ -162,7 +163,7 @@ export const updateDrawingPath = async (id, pathData) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -185,7 +186,7 @@ export const deleteDrawingPath = async (id) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -243,7 +244,7 @@ export const batchCreateDrawingPaths = async (paths) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -268,7 +269,7 @@ export const batchDeleteDrawingPaths = async (pathIds) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

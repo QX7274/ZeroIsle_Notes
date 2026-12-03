@@ -231,3 +231,12 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - 消费者链：`src/redux/slices/groupsSlice.js` 的 `fetchGroups` / `fetchGroupDetail` / `createGroup` / `updateGroup` / `generateJoinCode` / `joinGroupByCode` 均读 `response.data`，此前同样拿到 `undefined`；`GroupList` / `CreateGroup` / `JoinGroup` / `ScreenShare` 等真实页面已接线。
 
 测试：全量 Jest **123 套件 / 1110 用例通过**；契约 `total=300 ok=299 miss=0 double=0 slash=0 root_only=1`。
+
+### 第十四轮扩展：统一响应解包工具
+
+- 新增 `src/services/api/unwrapResponse.js`：用 `config` + 数字 `status` 识别真正的 axios response（仅 `{code,message,data}` 包装时拦截器才会返回它），其余裸数组/裸对象原样返回；避免业务代码一律 `.data` 或一律当作 payload。
+- 迁移模块：`groupApi`、`categoryApi`、`reminderApi`、`autoClassificationApi`、`notificationApi`、`annotationApi`、`drawingPathApi`、`canvasApi`、`voiceApi`、`knowledgeGraphApi`、`aiAssistantApi`、`codeApi`、`userApi`、`authApi`。这些模块此前对 DRF 裸响应（`GroupViewSet.list`、`ReminderViewSet.list`、`auto_classify_note`、`UserLoginView.create` 等）统一取 `response.data`，实际拿到 `undefined`：群组列表为空、提醒列表/导出为空、语音转写字段为空、注册接口报“服务器返回数据格式错误”。
+- `voiceApi.test.js` 的 mock 从错误的 axios 形态改为拦截器真实返回的裸 payload；新增 `src/services/api/__tests__/unwrapResponse.test.js`（4 用例）与 `groupApi.test.js`（5 用例）。
+- 错误分支 `error.response.data` 保持不动（那是真实 axios 错误响应）。
+
+测试：全量 Jest **124 套件 / 1114 用例通过**；ESLint 0 error；契约 `total=300 ok=299 miss=0 double=0 slash=0 root_only=1`。

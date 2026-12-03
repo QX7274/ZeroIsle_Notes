@@ -2,6 +2,7 @@
  * AI助手API服务
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 import AIAssistantModule from '../../native/AIAssistantModule';
 
@@ -15,7 +16,7 @@ export const sendChatMessage = async (chatData) => {
     const response = await instance.post(API_ENDPOINTS.AI_ASSISTANT.CHAT, chatData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -84,7 +85,7 @@ export const generateContent = async (generateData) => {
     const response = await instance.post(API_ENDPOINTS.AI_ASSISTANT.PROCESS, payload);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -105,7 +106,7 @@ export const summarizeText = async (summarizeData) => {
     const response = await instance.post(API_ENDPOINTS.AI_ASSISTANT.PROCESS, payload);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -126,7 +127,7 @@ export const translateText = async (translateData) => {
     const response = await instance.post(API_ENDPOINTS.AI_ASSISTANT.PROCESS, payload);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -147,7 +148,7 @@ export const analyzeSentiment = async (sentimentData) => {
     const response = await instance.post(API_ENDPOINTS.AI_ASSISTANT.PROCESS, payload);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -173,7 +174,7 @@ export const transcribeAudio = async (audioFile) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -198,7 +199,7 @@ export const analyzeImage = async (imageFile) => {
 
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -214,7 +215,7 @@ export const getAvailableModels = async () => {
     const response = await instance.get(API_ENDPOINTS.AI_ASSISTANT.MODELS);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -230,7 +231,7 @@ export const resetSession = async () => {
     const response = await instance.post(API_ENDPOINTS.AI_ASSISTANT.RESET_SESSION);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

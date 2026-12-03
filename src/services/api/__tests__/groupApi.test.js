@@ -36,20 +36,24 @@ describe('groupApi response unwrapping', () => {
     expect(response).toEqual({success: true, data: {id: 'g1', name: '组一'}});
   });
 
-  test('unwraps an axios-style response', async () => {
-    apiClient.post.mockResolvedValue({data: {id: 'g2', name: '新组'}});
+  test('unwraps a real axios response (wrapped envelope)', async () => {
+    apiClient.post.mockResolvedValue({
+      data: {id: 'g2', name: '新组'},
+      status: 200,
+      config: {url: '/groups/'},
+    });
 
     const response = await createGroup({name: '新组'});
 
     expect(response).toEqual({success: true, data: {id: 'g2', name: '新组'}});
   });
 
-  test('unwraps a {success,data} envelope for member lists', async () => {
-    apiClient.get.mockResolvedValue({success: true, data: [{user_id: 'u1'}]});
+  test('keeps a plain object that happens to have a data field', async () => {
+    apiClient.get.mockResolvedValue({id: 'g1', data: {theme: 'dark'}});
 
     const response = await getGroupMembers('g1');
 
-    expect(response).toEqual({success: true, data: [{user_id: 'u1'}]});
+    expect(response).toEqual({success: true, data: {id: 'g1', data: {theme: 'dark'}}});
   });
 
   test('delete returns success without a data field', async () => {

@@ -3,6 +3,7 @@
  * 提供自动分类、标签推荐、知识图谱构建等功能
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 
 /**
@@ -17,7 +18,7 @@ export const autoClassifyNote = async (noteId) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -38,7 +39,7 @@ export const suggestTags = async (noteId, count = 10) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -61,7 +62,7 @@ export const extractKeywords = async (text, title = '', count = 10) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -84,7 +85,7 @@ export const findSimilarNotes = async (noteId, threshold = 0.3, limit = 10) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -103,7 +104,7 @@ export const integrateWithExistingNotes = async (noteId) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -124,7 +125,7 @@ export const buildKnowledgeGraph = async (noteId, extractConcepts = true) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -142,7 +143,7 @@ export const buildUserKnowledgeGraph = async (limit = 100, extractConcepts = tru
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -163,7 +164,7 @@ export const buildKnowledgeGraphForUser = async (limit = 100, extractConcepts = 
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -182,7 +183,7 @@ export const analyzeNoteConnections = async (noteId) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -201,7 +202,7 @@ export const suggestRelatedContent = async (noteId) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

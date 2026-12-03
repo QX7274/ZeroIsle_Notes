@@ -2,6 +2,7 @@
  * 通知API服务
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 import networkErrorService from '../networkErrorService';
 
@@ -15,7 +16,7 @@ export const getNotifications = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.NOTIFICATION.BASE, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     if (networkErrorService.isNetworkError(error)) {
@@ -38,7 +39,7 @@ export const getNotificationDetail = async (id) => {
     const response = await instance.get(API_ENDPOINTS.NOTIFICATION.DETAIL(id));
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     if (networkErrorService.isNetworkError(error)) {
@@ -61,7 +62,7 @@ export const markAsRead = async (id) => {
     const response = await instance.post(API_ENDPOINTS.NOTIFICATION.MARK_AS_READ(id));
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     if (networkErrorService.isNetworkError(error)) {
@@ -83,7 +84,7 @@ export const markAllAsRead = async () => {
     const response = await instance.post(API_ENDPOINTS.NOTIFICATION.MARK_ALL_AS_READ);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     if (networkErrorService.isNetworkError(error)) {
@@ -105,7 +106,7 @@ export const getUnreadCount = async () => {
     const response = await instance.get(API_ENDPOINTS.NOTIFICATION.UNREAD_COUNT);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     if (networkErrorService.isNetworkError(error)) {
@@ -127,7 +128,7 @@ export const deleteAllNotifications = async () => {
     const response = await instance.delete(API_ENDPOINTS.NOTIFICATION.DELETE_ALL);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     if (networkErrorService.isNetworkError(error)) {

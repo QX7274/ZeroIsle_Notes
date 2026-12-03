@@ -2,6 +2,7 @@
  * 画布API服务
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
 
 /**
@@ -14,7 +15,7 @@ export const getAllCanvases = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.CANVAS.BASE, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -31,7 +32,7 @@ export const getCanvasById = async (id) => {
     const response = await instance.get(API_ENDPOINTS.CANVAS.DETAIL(id));
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -48,7 +49,7 @@ export const createCanvas = async (canvasData) => {
     const response = await instance.post(API_ENDPOINTS.CANVAS.BASE, canvasData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -66,7 +67,7 @@ export const updateCanvas = async (id, canvasData) => {
     const response = await instance.put(API_ENDPOINTS.CANVAS.DETAIL(id), canvasData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -105,7 +106,7 @@ export const getCanvasElements = async (canvasId, params = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -122,7 +123,7 @@ export const getElementById = async (id) => {
     const response = await instance.get(API_ENDPOINTS.CANVAS.ELEMENT_DETAIL(id));
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -139,7 +140,7 @@ export const createElement = async (elementData) => {
     const response = await instance.post(API_ENDPOINTS.CANVAS.ELEMENTS, elementData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -158,7 +159,7 @@ export const createElements = async (elementsData) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -176,7 +177,7 @@ export const updateElement = async (id, elementData) => {
     const response = await instance.put(API_ENDPOINTS.CANVAS.ELEMENT_DETAIL(id), elementData);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -195,7 +196,7 @@ export const updateElements = async (elementsData) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -251,7 +252,7 @@ export const exportCanvas = async (id, format) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -272,7 +273,7 @@ export const importCanvas = async (formData) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

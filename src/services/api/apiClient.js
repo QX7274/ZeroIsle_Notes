@@ -5,14 +5,11 @@
  * 使用 MongoDB 替代 AsyncStorage
  */
 import axios from 'axios';
-import { API_ENDPOINTS } from '../../constants/api';
-import { Alert, Platform, ToastAndroid } from 'react-native';
-import { navigationRef } from '../../navigation/navigationRef';
+import { Platform, ToastAndroid } from 'react-native';
 
 import apiCache from './apiCache';
 import authStorage from '../auth/authStorage';
 import realmService from '../database/realmService';
-import { STORAGE_KEYS } from '../../utils/constants/config';
 import networkErrorService from '../networkErrorService';
 import networkService from '../network/networkService';
 import tokenService from '../auth/tokenService';

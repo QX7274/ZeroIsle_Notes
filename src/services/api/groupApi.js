@@ -3,6 +3,7 @@
  */
 import instance from './apiClient';
 import { API_ENDPOINTS } from '../../config/api';
+import { unwrapResponse } from './unwrapResponse';
 
 const isExpectedGroupNetworkError = (error) => {
   const message = String(error?.message || '').toLowerCase();
@@ -29,14 +30,8 @@ const logGroupApiFailure = (label, error) => {
 
 /**
  * apiClient 的响应拦截器已经把常见响应解包为 payload；部分带 `{code,data}`
- * 包装的响应会原样返回 axios response。这里统一取出真实数据，避免二次 `.data`。
+ * 包装的响应会原样返回 axios response。统一处理见 `./unwrapResponse`。
  */
-const unwrapResponse = response => {
-  if (response && typeof response === 'object' && 'data' in response) {
-    return response.data;
-  }
-  return response;
-};
 
 /**
  * 获取用户的群组列表
