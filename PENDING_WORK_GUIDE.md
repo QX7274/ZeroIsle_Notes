@@ -252,6 +252,31 @@
 3. 补齐 10 万条真机性能基线（首屏 P95 / FPS / JS Heap）与 500MB 附件真机量化（内存峰值、断网恢复、缓存配额）。
 4. 最后完成 Realm App 控制台配置联调（2.1）与灰度策略。
 
+## 2026-10-03 进展补充（第十一轮：六项风险按顺序收口 + 端到端验证边界）
+- 按用户给定顺序完成六项：**RISK-FILE-002 → RISK-NAV-001/002 → RISK-SYNC-005 → RISK-VOICE-001 → RISK-DATA-001 → RISK-REL-002**。
+- **RISK-FILE-002（P0，CLOSED）**：普通附件路径去掉 20MB/50MB 硬闸与一次性读取——`attachment_service.py` 提供
+  `save_stream`/`open_attachment_stream`（有界分段），`attachment.py` 1MB 分块流式 + 单 Range（`206/416`），
+  `nginx.conf` `client_max_body_size 512m`；`test_attachment_contract.py` 8 passed（含 AST 守卫）。
+- **RISK-NAV-001/002（CLOSED）**：删除未渲染的 `MainNavigator.js` 与仅其引用的三个屏幕，在 `AppNavigator` 注册
+  `NoteEditor/NoteList/TagNotes/FileViewer/VoiceSearch` 并新增 `NoteListScreen.js`；`navigationReachability.test.js` 3 passed；
+  删除 `SkiaPagedCanvasScreenNative.js` 死代码 `safeToolbarProps`（区域 OCR overlay 恢复可达）。
+- **RISK-SYNC-005（MITIGATING）**：Realm `OfflineQueue`/`SyncInfo` 统一为 `src/schemas/*` 单一来源，
+  `SCHEMA_VERSION 20→21`（可选 `SyncInfo.completed_at`），`offlineSyncSchemaGuard.test.js` 7 passed。
+  **仍需单独立项**：`apiClient.js`（AsyncStorage `offline_queue`，可达）与 `offlineSync.js`（`@zeroislenotes:offline_queue`，运行期不可达）两处非 Realm 遗留队列。
+- **RISK-VOICE-001（MITIGATING）**：首页/提醒页语音入口接线并注册路由，补齐 `screen.voiceSearch`/`screen.voiceReminder` 等 testID；
+  Android 录音/转写真机验收待补。
+- **RISK-DATA-001（CLOSED）**：`dataIntegrityService.js` 补 markdown/code/card 规则；`dataRecoveryService.js` 无主笔记只补 owner、不软删除，
+  `recoverFileFromBackup` 无字节返回 false；`multiTypeLegacyRecovery.test.js` 5 passed。
+- **RISK-REL-002（CLOSED）**：lint `0 errors / 1204 → 306 warnings`：自动修复 73 条、一次性 `unused-imports` 插件删除 187 处死 import
+  （工具用完即删、未新增依赖）、修复真实缺陷小尾（`no-return-assign`/`no-new`/12 处 `radix`/`no-useless-escape`/`no-control-regex`）、
+  `.eslintrc.js` 对四条规则显式定策。
+- **门禁**：前端 Jest **701 passed / 701**；`eslint .` **0 errors / 306 warnings**；后端 `98 passed / 3 skipped`。
+- **设备验证边界（诚实记录）**：Android AVD `zeroisle_tablet` 冷启动成功（`2560x1600`）、应用可安装/启动；
+  但宿主机负载极高（load average 100+），Metro 首次打包在 240s/900s 窗口内均未返回 bundle，
+  **本轮未取得 Android 端到端 UI 证据**，记 `BLOCKED_BY_HOST_LOAD`，不宣称设备验收通过；iOS 模拟器已启动但本轮未重建取证。
+- **后续顺序建议**：① 宿主机降载后重跑 Android/iOS 端到端与语音/区域 OCR 设备取证；
+  ② 合并两处非 Realm 遗留队列；③ `no-unused-vars`/`no-shadow` 按文件收敛；④ 继续 `RISK-FILE-001` 的 500MB 真实存储吞吐。
+
 ## 2026-09-28 进展补充
 - 里程碑 2.3：新增 `syncErrorRecovery.js`（错误分类 / 指数退避 / 可取消重试 / Client Reset 备份恢复），
   `syncManager` 最小接线；`51 passed`。真实 Client Reset 回调与单条操作重试接线待里程碑 2.1 解锁。

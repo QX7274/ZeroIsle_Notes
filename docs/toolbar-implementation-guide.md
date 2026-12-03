@@ -4,6 +4,31 @@
 
 本文档详细说明了 ZeroIsle Notes 应用中通用工具栏（`AllInOneToolbar`）的完整实现，包括如何在所有原生界面（无限画布、分页笔记、PDF查看器）中统一使用。
 
+## 实现状态真相表（2026-10-03 校准）
+
+> ⚠️ 本表是**以源码为准**的当前状态。此前本文件对多项能力标注为「✅ 完整实现」，
+> 但 2026-10-03 逐项核对发现：JS 层把命令发出去了，**原生侧从未接收或从未渲染**，
+> 属于「静默丢弃」的死接线。下表按「JS 下发 → 原生消费」两段分别标注真实状态。
+
+| 能力 | JS 下发 | 原生消费 | 证据/说明 |
+|---|---|---|---|
+| 工具/颜色/线宽（setTool/setColor/setStrokeWidth） | ✅ | ✅ | 三端 ViewManager 命令表均有 |
+| 工具配置快照（setToolConfig：笔型/压感/速度/起收笔/平滑/透明度） | ✅ | ✅（2026-10-03 接通） | 修复前 Android 只打日志、字段全空转；iOS 只存字典 |
+| 交互模式（setInteractionMode） | ✅ | ✅（2026-10-03 接通） | 修复前 JS 每步都发、原生无此命令，静默丢弃 |
+| 撤销/重做可用态（onHistoryStateChange） | ✅ | ✅（2026-10-03 接通） | 修复前只有 PDF 发该事件，分页/无限撤销按钮恒灰 |
+| 防误触（palmRejectionEnabled） | ✅（2026-10-03 新增按钮） | ✅（2026-10-03 接通） | iOS 按 `UITouchTypePencil` 判定；Android 按触点类型判定 |
+| 手指书写（fingerMode） | ✅（2026-10-03 新增按钮） | ✅（2026-10-03 接通） | 防误触关闭后可选「手指也书写」 |
+| 标尺（showRuler） | ✅（2026-10-03 接通） | ✅（2026-10-03 渲染） | 修复前只改 JS 本地 state，原生完全不知情 |
+| 网格（showGrid） | ✅（2026-10-03 接通） | ✅（2026-10-03 渲染） | 同上 |
+| 套索选择结果（onStrokesSelected） | ✅ | ✅（2026-10-03 接通） | 修复前分页/无限 ViewManager 未注册该事件 |
+| iOS 分页画布笔迹渲染 | — | ✅（2026-10-03 接通） | **最大缺口**：修复前 Metal render 方法全是空实现，iOS 分页画布看不到任何笔迹 |
+| 区域 OCR / 手写识别 | ✅ | ✅ | 走 Vision / ML Kit |
+| 取色器（Eyedropper） | — | ⚠️ 占位 | 见「待实现功能」 |
+
+**两处仍未接通的残留**（本轮未做，已登记）：
+- 套索「选择后可移动/复制/删除」的**结果消费**：原生会上报选中 id，工具栏侧尚无对应的操作按钮下发删除/复制命令。
+- Android PDF 面（`nativepdf`）的标尺/网格覆盖层未实现（本轮只做了分页与无限画布）。
+
 ## 架构设计
 
 ### 三层架构
@@ -342,4 +367,3 @@ onToolChange({ type: 'shape', shape: 'rectangle' })
 - [nativeCommandMap.js](../src/config/nativeCommandMap.js)
 - [NativeInfiniteCanvasView.m](../ios/NativeInfiniteCanvasView/NativeInfiniteCanvasView.m)
 - [NativePagedNoteView.m](../ios/NativePagedNoteView/NativePagedNoteView.m)
-
