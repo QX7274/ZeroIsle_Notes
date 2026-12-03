@@ -251,35 +251,29 @@ const ReminderDetailScreen = ({ route, navigation }) => {
       return;
     }
 
-    if (reminder.is_completed) {
-      notifyNonBlocking('当前阶段暂不支持在详情页撤销完成状态');
-      return;
-    }
-
+    const wasCompleted = Boolean(reminder.is_completed);
     const previousReminder = reminder;
-    const updatedReminder = {
-      ...reminder,
-      is_completed: true,
-      completed_at: new Date().toISOString(),
-    };
+    const nextReminder = wasCompleted
+      ? {...reminder, is_completed: false, completed_at: null}
+      : {...reminder, is_completed: true, completed_at: new Date().toISOString()};
 
     try {
       setSaving(true);
-      setReminder(updatedReminder);
-      const response = await reminderApi.updateReminder(
-        id,
-        { is_completed: true },
-        { suppressGlobalErrorUI: true }
-      );
+      setReminder(nextReminder);
+      const response = wasCompleted
+        ? await reminderApi.reopenReminder(id, {suppressGlobalErrorUI: true})
+        : await reminderApi.completeReminder(id, {suppressGlobalErrorUI: true});
       dispatch(updateReminderAction({
-        ...updatedReminder,
+        ...nextReminder,
         ...response.data,
       }));
-      notifyNonBlocking('提醒已标记完成', 'success');
+      notifyNonBlocking(wasCompleted ? '提醒已恢复为未完成' : '提醒已标记完成', 'success');
     } catch (error) {
-      console.log('标记提醒完成失败:', error);
+      console.log(wasCompleted ? '恢复提醒失败:' : '标记提醒完成失败:', error);
       setReminder(previousReminder);
-      notifyNonBlocking(getErrorMessage(error, '标记完成失败，请稍后重试'));
+      notifyNonBlocking(
+        getErrorMessage(error, wasCompleted ? '恢复失败，请稍后重试' : '标记完成失败，请稍后重试')
+      );
     } finally {
       setSaving(false);
     }
