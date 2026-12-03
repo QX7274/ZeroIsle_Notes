@@ -260,3 +260,9 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - 新增 `backend/notes/tests/test_share_actions.py`（4 用例：统计、日志倒序分页、重置分享码、非链接拒绝）；更新 `src/services/api/noteShareApi.test.js` 三条断言。
 
 测试：`backend/notes/tests` **97 passed, 3 skipped**；`noteShareApi.test.js` 10 passed；契约 `total=303 ok=302 miss=0 double=0 slash=0 root_only=1`。
+
+## 第十六轮已修复（首页 PDF 导入不再静默降级）
+
+- 现象：`src/screens/common/HomeScreen.js` 的 PDF 导入在 `notesApi.importNote` 失败后无条件转为“本地导入”并提示“成功”，在线 404/500 也被伪装成导入成功。
+- 修复：失败时先判断 `networkService.isOnline()`；在线直接弹出真实错误并终止，只有离线才允许本地保存，且提示改为“已离线保存 / 联网后可手动同步”。
+- 验证：`src/screens/common/__tests__` 6 套件 / 44 用例通过；ESLint 0 error。

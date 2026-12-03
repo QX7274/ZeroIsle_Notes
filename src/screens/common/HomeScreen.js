@@ -23,6 +23,7 @@ import realmService from '../../services/database/realmService';
 import { useDispatch, useSelector } from 'react-redux';
 import { setNotes as setNotesAction, addNote, deleteNote, selectAllNotes, updateNote } from '../../redux/slices/notesSlice';
 import notesApi from '../../services/api/notesApi';
+import { networkService } from '../../services/network/networkService';
 import Icon from 'react-native-vector-icons/Ionicons';
 import { Text } from 'react-native'; // 直接从react-native导入Text组件
 import UnifiedSearchBar from '../../components/search/UnifiedSearchBar';
@@ -1802,6 +1803,8 @@ Week 4: □□□□□□□
           formData.append('file', fileObj);
           formData.append('type', 'pdf');
 
+          let offlineFallback = false;
+
           try {
             // 调用实际的导入API
             const response = await notesApi.importNote(formData);
@@ -1826,7 +1829,17 @@ Week 4: □□□□□□□
             // 如果没有数据，抛出错误
             throw new Error(response.message || '导入PDF失败');
           } catch (importError) {
-            console.error('导入PDF API调用失败，使用本地导入:', importError);
+            console.error('导入PDF API调用失败:', importError);
+            if (networkService.isOnline()) {
+              setIsLoading(false);
+              Alert.alert(
+                '导入失败',
+                importError.message || 'PDF 导入失败，请检查网络后重试',
+              );
+              return;
+            }
+            offlineFallback = true;
+            console.log('HomeScreen: 离线模式，使用本地导入');
           }
 
           // API调用失败或没有返回数据，使用本地导入
@@ -1912,7 +1925,12 @@ Week 4: □□□□□□□
           console.log('HomeScreen: PDF文件导入完成，笔记ID:', localNote._id);
 
           setIsLoading(false);
-          Alert.alert('成功', 'PDF文件已成功导入并持久化存储');
+          Alert.alert(
+            offlineFallback ? '已离线保存' : '成功',
+            offlineFallback
+              ? 'PDF 已保存到本地，联网后可手动同步'
+              : 'PDF文件已成功导入并持久化存储',
+          );
           return;
 
         } catch (persistError) {
