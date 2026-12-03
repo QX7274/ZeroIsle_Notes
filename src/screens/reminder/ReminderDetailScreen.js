@@ -231,9 +231,29 @@ const ReminderDetailScreen = ({ route, navigation }) => {
     if (reminder.frequency !== 'once') {
       Alert.alert(
         '删除重复提醒',
-        '当前阶段先收口整条提醒删除，单次实例删除待后续联网联调后继续完善。',
+        '可以只取消本次，或删除整条重复提醒。',
         [
           { text: '取消', style: 'cancel' },
+          {
+            text: '仅取消本次',
+            onPress: async () => {
+              try {
+                setSaving(true);
+                const occurrenceDate = reminder.occurrence_date || reminder.due_date;
+                const response = await reminderApi.cancelOccurrence(id, occurrenceDate, {
+                  suppressGlobalErrorUI: true,
+                });
+                dispatch(updateReminderAction({...reminder, ...response.data}));
+                notifyNonBlocking('已取消本次提醒', 'success');
+                navigation.goBack();
+              } catch (error) {
+                console.log('取消本次提醒失败:', error);
+                notifyNonBlocking(getErrorMessage(error, '取消本次提醒失败，请稍后重试'));
+              } finally {
+                setSaving(false);
+              }
+            },
+          },
           { text: '删除整条', style: 'destructive', onPress: confirmDelete },
         ]
       );

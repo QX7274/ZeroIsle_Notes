@@ -154,6 +154,35 @@ export const reopenReminder = async (id, requestOptions = {}) => {
 };
 
 /**
+ * 取消重复提醒的单个实例（后端 cancel action）
+ * @param {string} id - 提醒ID
+ * @param {string} occurrenceDate - 要取消的实例时间（ISO）
+ * @returns {Promise} - 更新后的提醒
+ */
+export const cancelOccurrence = async (id, occurrenceDate, requestOptions = {}) => {
+  try {
+    const response = await instance.post(
+      API_ENDPOINTS.REMINDER.CANCEL_OCCURRENCE(id),
+      {
+        scope: 'this_instance',
+        original_occurrence_date: occurrenceDate,
+      },
+      {
+        metadata: {
+          suppressGlobalErrorUI: Boolean(requestOptions.suppressGlobalErrorUI),
+        },
+      }
+    );
+    return {
+      success: true,
+      data: unwrapResponse(response),
+    };
+  } catch (error) {
+    throw error;
+  }
+};
+
+/**
  * 获取即将到期的提醒
  * @param {object} params - 查询参数
  * @returns {Promise} - 提醒列表
@@ -376,6 +405,7 @@ const reminderApi = {
   deleteReminder,
   completeReminder,
   reopenReminder,
+  cancelOccurrence,
   getUpcomingReminders,
   getOverdueReminders,
   getTodayReminders,
