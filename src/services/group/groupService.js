@@ -1,7 +1,22 @@
 import networkService from '../network/networkService';
 import realmService from '../database/realmService';
 import { analyticsService } from '../analytics/analyticsService';
-import { apiService } from './api';
+
+/**
+ * 已废弃：本模块依赖的 `./api` 从未存在，且旧 `GroupScreen.js` 已不在导航中。
+ * 当前群组功能统一走 `src/services/api/groupApi.js` + `src/redux/slices/groupsSlice.js`。
+ * 保留导出仅避免破坏历史 import；任何网络方法都会显式报错，不再静默失败。
+ */
+const DEPRECATED_MESSAGE =
+  'groupService 已废弃，请使用 services/api/groupApi.js + redux/slices/groupsSlice.js';
+const apiService = new Proxy(
+  {},
+  {
+    get() {
+      throw new Error(DEPRECATED_MESSAGE);
+    },
+  }
+);
 
 class GroupService {
   constructor() {
