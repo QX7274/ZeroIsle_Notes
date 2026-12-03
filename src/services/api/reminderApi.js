@@ -165,7 +165,7 @@ export const cancelOccurrence = async (id, occurrenceDate, requestOptions = {}) 
       API_ENDPOINTS.REMINDER.CANCEL_OCCURRENCE(id),
       {
         scope: 'this_instance',
-        original_occurrence_date: occurrenceDate,
+        cancellation_date: occurrenceDate,
       },
       {
         metadata: {

@@ -19,7 +19,7 @@ describe('ReminderDetail cancel occurrence', () => {
     expect(apiSource).toContain('export const cancelOccurrence');
     expect(apiSource).toContain('API_ENDPOINTS.REMINDER.CANCEL_OCCURRENCE(id)');
     expect(apiSource).toContain("scope: 'this_instance'");
-    expect(apiSource).toContain('original_occurrence_date');
+    expect(apiSource).toContain('cancellation_date: occurrenceDate');
   });
 
   test('detail screen offers cancel-this-occurrence and calls it', () => {
