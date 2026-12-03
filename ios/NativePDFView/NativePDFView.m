@@ -25,6 +25,9 @@
 @property (nonatomic, strong) CAShapeLayer *currentStrokeLayer;
 @property (nonatomic, strong) UIColor *currentStrokeColor;
 @property (nonatomic, assign) CGFloat currentStrokeWidth;
+// 手写面板的透明度（setToolConfig 的 opacity）：PDF 墨迹没有逐点笔锋，
+// 但颜色 alpha 是最接近且 iOS PDFKit 支持的表达方式。
+@property (nonatomic, assign) CGFloat currentStrokeOpacity;
 @property (nonatomic, strong) NSMutableArray *currentStrokePoints;
 @property (nonatomic, assign) CGPoint lastStrokePoint;
 @property (nonatomic, assign) CGFloat lastStrokeIntensity;
@@ -160,6 +163,7 @@ static const CGFloat kPdfDrawingLockThreshold = 8.0;
     _inkAnnotations = [NSMutableArray array];
     _currentStrokeColor = [UIColor blackColor];
     _currentStrokeWidth = 2.0;
+    _currentStrokeOpacity = 1.0;
     _currentStrokePoints = [NSMutableArray array];
     _currentTool = @"pen"; // 默认工具
 
@@ -782,6 +786,16 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   if (config[@"shape"]) {
     self.currentShape = config[@"shape"];
   }
+  // 手感面板的宽度/透明度此前在 PDF 端被完全忽略；这里至少让二者对
+  // 后续笔画生效（PDFKit 墨迹不支持逐点笔锋，压感/收锋仍由分页画布承担）。
+  NSNumber *widthValue = config[@"strokeWidth"] ?: config[@"size"];
+  if ([widthValue isKindOfClass:[NSNumber class]] && widthValue.doubleValue > 0) {
+    self.currentStrokeWidth = widthValue.doubleValue;
+  }
+  NSNumber *opacityValue = config[@"opacity"];
+  if ([opacityValue isKindOfClass:[NSNumber class]]) {
+    self.currentStrokeOpacity = MAX(0.0, MIN(1.0, opacityValue.doubleValue));
+  }
 
   // 标尺/网格每次配置更新都要重画：关闭时 rebuild 会把 contents 清空并隐藏图层，
   // 因此不会留下上一帧的残影；打开或尺寸变化时立即生效，不需要等下一次滚动。
@@ -1009,7 +1023,7 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
 
   // 创建实时绘制层
   self.currentStrokeLayer = [CAShapeLayer layer];
-  self.currentStrokeLayer.strokeColor = self.currentStrokeColor.CGColor;
+  self.currentStrokeLayer.strokeColor = [self.currentStrokeColor colorWithAlphaComponent:self.currentStrokeOpacity].CGColor;
   self.currentStrokeLayer.fillColor = nil;
   self.currentStrokeLayer.lineWidth = self.activeStrokeWidth;
   self.currentStrokeLayer.lineCap = kCALineCapRound;
@@ -1068,7 +1082,7 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   PDFAnnotation *annotation = [[PDFAnnotation alloc] initWithBounds:mediaBox
                                                             forType:PDFAnnotationSubtypeInk
                                                     withProperties:nil];
-  annotation.color = self.currentStrokeColor;
+  annotation.color = [self.currentStrokeColor colorWithAlphaComponent:self.currentStrokeOpacity];
 
   PDFBorder *border = [[PDFBorder alloc] init];
   border.lineWidth = self.activeStrokeWidth > 0 ? self.activeStrokeWidth : self.currentStrokeWidth;
@@ -1504,7 +1518,7 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   PDFAnnotation *annotation = [[PDFAnnotation alloc] initWithBounds:mediaBox
                                                             forType:PDFAnnotationSubtypeInk
                                                     withProperties:nil];
-  annotation.color = self.currentStrokeColor;
+  annotation.color = [self.currentStrokeColor colorWithAlphaComponent:self.currentStrokeOpacity];
 
   // iOS 上没有 setPaths:，必须走 /Inklist 才能让形状真正显示出来
   NSArray *inkList = [self inkListFromBezierPath:shapePath];
@@ -1821,7 +1835,7 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   PDFAnnotation *annotation = [[PDFAnnotation alloc] initWithBounds:mediaBox
                                                             forType:PDFAnnotationSubtypeInk
                                                     withProperties:nil];
-  annotation.color = self.currentStrokeColor;
+  annotation.color = [self.currentStrokeColor colorWithAlphaComponent:self.currentStrokeOpacity];
 
   // 同上：iOS 用 /Inklist；没有这一步笔迹不会出现在页面上
   NSArray *inkList = [self inkListFromBezierPath:path];
