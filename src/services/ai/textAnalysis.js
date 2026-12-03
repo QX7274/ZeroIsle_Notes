@@ -3,6 +3,7 @@
  * 提供文本分析相关功能，如关键词提取、摘要生成、情感分析等
  */
 import apiClient from '../api/apiClient';
+import { unwrapResponse } from '../api/unwrapResponse';
 import analyticsService from '../analytics/analyticsService';
 
 /**
@@ -23,7 +24,7 @@ class TextAnalysisService {
         text,
       });
 
-      const raw = response.data?.result;
+      const raw = unwrapResponse(response)?.result;
       const keywords = (Array.isArray(raw)
         ? raw
         : String(raw ?? '')
@@ -58,7 +59,8 @@ class TextAnalysisService {
         text,
       });
 
-      const raw = response.data?.result ?? response.data?.summary ?? '';
+      const payload = unwrapResponse(response);
+      const raw = payload?.result ?? payload?.summary ?? '';
       const summary = typeof raw === 'string' ? raw : String(raw);
       const result =
         maxLength > 0 && summary.length > maxLength
@@ -94,7 +96,7 @@ class TextAnalysisService {
         textLength: text.length,
       });
 
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       console.error('情感分析失败:', error);
       analyticsService.trackError(error, { action: 'analyze_sentiment' });
@@ -121,7 +123,7 @@ class TextAnalysisService {
         categoryCount: categories.length,
       });
 
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       console.error('文本分类失败:', error);
       analyticsService.trackError(error, { action: 'classify_text' });

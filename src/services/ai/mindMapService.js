@@ -3,6 +3,7 @@
  * 提供思维导图生成和处理功能
  */
 import apiClient from '../api/apiClient';
+import { unwrapResponse } from '../api/unwrapResponse';
 import analyticsService from '../analytics/analyticsService';
 
 /**
@@ -39,7 +40,7 @@ class MindMapService {
         theme: options.theme || 'default',
       });
 
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       console.error('生成思维导图失败:', error);
       analyticsService.trackError(error, { action: 'generate_mind_map' });
@@ -72,7 +73,7 @@ class MindMapService {
         theme: options.theme || 'default',
       });
 
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       console.error('从笔记生成思维导图失败:', error);
       analyticsService.trackError(error, { action: 'generate_mind_map_from_note' });
@@ -100,7 +101,7 @@ class MindMapService {
         depth,
       });
 
-      return response.data.children;
+      return unwrapResponse(response).children;
     } catch (error) {
       console.error('扩展思维导图节点失败:', error);
       analyticsService.trackError(error, { action: 'expand_mind_map_node' });
@@ -301,7 +302,7 @@ class MindMapService {
         options: JSON.stringify(options),
       });
 
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       console.error('优化思维导图失败:', error);
       analyticsService.trackError(error, { action: 'optimize_mind_map' });
@@ -327,7 +328,7 @@ class MindMapService {
         edgeCount: mindMap.edges?.length || 0,
       });
 
-      return response.data.outline;
+      return unwrapResponse(response).outline;
     } catch (error) {
       console.error('转换思维导图为大纲失败:', error);
       analyticsService.trackError(error, { action: 'convert_mind_map_to_outline' });
@@ -363,7 +364,7 @@ class MindMapService {
         format,
       });
 
-      return response.data.image;
+      return unwrapResponse(response).image;
     } catch (error) {
       console.error('导出思维导图失败:', error);
       analyticsService.trackError(error, { action: 'export_mind_map' });

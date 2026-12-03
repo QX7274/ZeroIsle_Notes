@@ -26,9 +26,7 @@ describe('textAnalysis contract', () => {
   });
 
   test('extractKeywords maps to /ai-assistant/process/ with tool=extract_keywords', async () => {
-    apiClient.post.mockResolvedValue({
-      data: { result: '项目, 计划，测试、研发' },
-    });
+    apiClient.post.mockResolvedValue({ result: '项目, 计划，测试、研发' });
 
     await expect(textAnalysis.extractKeywords('项目计划测试研发', 3)).resolves.toEqual([
       '项目',
@@ -43,7 +41,7 @@ describe('textAnalysis contract', () => {
   });
 
   test('generateSummary posts to /ai-assistant/summarize/ and reads result', async () => {
-    apiClient.post.mockResolvedValue({ data: { result: '这是一段摘要' } });
+    apiClient.post.mockResolvedValue({ result: '这是一段摘要' });
 
     await expect(textAnalysis.generateSummary('很长的文本', 100)).resolves.toBe(
       '这是一段摘要',
@@ -55,7 +53,7 @@ describe('textAnalysis contract', () => {
   });
 
   test('generateSummary truncates to maxLength client-side', async () => {
-    apiClient.post.mockResolvedValue({ data: { result: 'abcdef' } });
+    apiClient.post.mockResolvedValue({ result: 'abcdef' });
 
     await expect(textAnalysis.generateSummary('abcdef-long', 3)).resolves.toBe(
       'abc',
@@ -64,7 +62,7 @@ describe('textAnalysis contract', () => {
 
   test('analyzeSentiment posts to /ai-assistant/analyze-sentiment/', async () => {
     const payload = { result: 'positive', score: 0.92 };
-    apiClient.post.mockResolvedValue({ data: payload });
+    apiClient.post.mockResolvedValue(payload);
 
     await expect(textAnalysis.analyzeSentiment('今天很开心')).resolves.toEqual(
       payload,
@@ -78,7 +76,7 @@ describe('textAnalysis contract', () => {
 
   test('classifyText maps to /ai-assistant/process/ with tool=classify_text', async () => {
     const payload = { result: '科技', reason: '涉及技术内容' };
-    apiClient.post.mockResolvedValue({ data: payload });
+    apiClient.post.mockResolvedValue(payload);
 
     await expect(
       textAnalysis.classifyText('新的芯片发布', ['科技', '财经']),

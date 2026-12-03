@@ -23,7 +23,7 @@ describe('AI services use the imported apiClient', () => {
   });
 
   test('generates a mind map through apiClient', async () => {
-    apiClient.post.mockResolvedValue({ data: { id: 'mind-map-1' } });
+    apiClient.post.mockResolvedValue({ id: 'mind-map-1' });
 
     await expect(mindMapService.generateFromText('项目计划')).resolves.toEqual({ id: 'mind-map-1' });
     expect(apiClient.post).toHaveBeenCalledWith(
@@ -33,7 +33,7 @@ describe('AI services use the imported apiClient', () => {
   });
 
   test('extracts keywords through apiClient', async () => {
-    apiClient.post.mockResolvedValue({ data: { result: '项目, 计划' } });
+    apiClient.post.mockResolvedValue({ result: '项目, 计划' });
 
     await expect(textAnalysisService.extractKeywords('项目计划')).resolves.toEqual(['项目', '计划']);
     expect(apiClient.post).toHaveBeenCalledWith('/ai-assistant/process/', {

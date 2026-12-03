@@ -27,7 +27,7 @@ describe('translationService contract', () => {
   });
 
   test('translateText posts to /ai-assistant/translate/ with backend field names', async () => {
-    apiClient.post.mockResolvedValue({ data: { translated_text: '你好世界' } });
+    apiClient.post.mockResolvedValue({ translated_text: '你好世界' });
 
     await expect(
       translationService.translateText('hello world', 'zh-CN'),
@@ -46,7 +46,7 @@ describe('translationService contract', () => {
   });
 
   test('translateText forwards an explicit source language', async () => {
-    apiClient.post.mockResolvedValue({ data: { translated_text: 'Hello' } });
+    apiClient.post.mockResolvedValue({ translated_text: 'Hello' });
 
     await translationService.translateText('你好', 'en', 'zh-CN');
 

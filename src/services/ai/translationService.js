@@ -3,6 +3,7 @@
  * 提供文本翻译功能
  */
 import apiClient from '../api/apiClient';
+import { unwrapResponse } from '../api/unwrapResponse';
 import analyticsService from '../analytics/analyticsService';
 
 /**
@@ -52,7 +53,7 @@ class TranslationService {
         targetLang,
       });
 
-      return response.data.translated_text;
+      return unwrapResponse(response).translated_text;
     } catch (error) {
       console.error('翻译文本失败:', error);
       analyticsService.trackError(error, { action: 'translate_text' });
