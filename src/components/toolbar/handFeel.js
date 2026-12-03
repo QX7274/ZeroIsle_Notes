@@ -30,6 +30,44 @@ export const HAND_FEEL_FIELDS = Object.freeze([
   'strokeWidth',
 ]);
 
+/**
+ * 契约 4.2 新增的 8 个"开关 / 枚举"字段。
+ *
+ * 为什么不并进 HAND_FEEL_FIELDS：上面那 7 项都是 0~1 的连续量（面板逐个遍历成滑块、
+ * 统一按 clampUnit 归一化），这 8 项是布尔与枚举，混进去会让"按 0~1 clamp"的口径
+ * 对字符串/布尔彻底失效；分开之后既有 7 键的默认值与语义也完全不用动。
+ */
+export const INK_EXTRA_FIELDS = Object.freeze([
+  'pressureEnabled',
+  'tiltEnabled',
+  'predictionEnabled',
+  'eraserMode',
+  'shapeSnapEnabled',
+  'shapeSnapDelayMs',
+  'magnifierEnabled',
+  'magnifierZoom',
+]);
+
+/**
+ * 契约 4.2 的默认值表，作为这 8 个键的唯一来源。
+ * bridge 的 DEFAULT_TOOL_CONFIG 直接展开本表，避免 JS 面板与 bridge 各写一份默认值漂移。
+ */
+export const INK_EXTRA_DEFAULTS = Object.freeze({
+  pressureEnabled: true,
+  tiltEnabled: true,
+  predictionEnabled: true,
+  eraserMode: 'stroke',
+  shapeSnapEnabled: false,
+  shapeSnapDelayMs: 600,
+  magnifierEnabled: false,
+  magnifierZoom: 2,
+});
+
+export const ERASER_MODES = Object.freeze(['stroke', 'pixel']);
+
+// 倍率上下界：低于 1.2 看不出放大，超过 4 倍只会把像素糊成色块
+export const MAGNIFIER_ZOOM_RANGE = Object.freeze({ min: 1.2, max: 4 });
+
 // 笔型显示名：面板要显示"当前笔型"，id 对用户没有意义
 export const PEN_PROFILE_LABELS = Object.freeze({
   fountain: '钢笔',
@@ -197,6 +235,80 @@ export const clampStrokeWidth = (value, fallback = HAND_FEEL_STROKE_RANGE.min) =
   return Math.round(bounded);
 };
 
+/**
+ * 布尔字段的宽松归一化。
+ *
+ * 必须显式解析 "false"/0 这类输入：Boolean('false') === true，
+ * 直接强制转换会把用户明确关掉的开关又悄悄打开，属于最难排查的一类缺陷。
+ * 只有真正无法判定的输入（对象、undefined、乱码字符串）才回落到 fallback。
+ */
+export const toInkBool = (value, fallback) => {
+  if (typeof value === 'boolean') {
+    return value;
+  }
+
+  if (value === 1 || value === 0) {
+    return value === 1;
+  }
+
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1') {
+      return true;
+    }
+    if (normalized === 'false' || normalized === '0') {
+      return false;
+    }
+  }
+
+  return fallback;
+};
+
+// 橡皮模式只认契约里的两个枚举值，严格比较、不做大小写猜测：
+// 原生侧是按字符串全等判定模式的，把 'PIXEL' 猜成 pixel 只会掩盖上游传错值。
+// 空白仍然 trim，那是序列化/手输带来的无意义噪声。
+export const normalizeEraserMode = (value, fallback = INK_EXTRA_DEFAULTS.eraserMode) => {
+  if (typeof value !== 'string') {
+    return fallback;
+  }
+
+  const normalized = value.trim();
+  return ERASER_MODES.includes(normalized) ? normalized : fallback;
+};
+
+/** 放大倍率：clamp 到 [1.2, 4.0]，不取整（倍率本来就允许小数）。 */
+export const clampMagnifierZoom = (value, fallback = INK_EXTRA_DEFAULTS.magnifierZoom) => {
+  const numeric = toHandFeelNumber(value, fallback);
+  return Math.min(MAGNIFIER_ZOOM_RANGE.max, Math.max(MAGNIFIER_ZOOM_RANGE.min, numeric));
+};
+
+// 停顿阈值只保证非负并取整：毫秒带小数没有意义，负值会让吸附定时器立刻触发
+export const clampShapeSnapDelayMs = (value, fallback = INK_EXTRA_DEFAULTS.shapeSnapDelayMs) => {
+  const numeric = toHandFeelNumber(value, fallback);
+  return Math.max(0, Math.round(numeric));
+};
+
+/**
+ * 契约 4.2 的 8 个新增键归一化：只输出这 8 个键，未知键丢弃，非法值回落契约默认值。
+ *
+ * 为什么不并进 normalizeHandFeelState：面板与 bridge 的既有载荷断言都锁着
+ * 那 7 个键的键集，一旦混入布尔/字符串，既有"逐个 Number.isFinite"的断言就不再成立。
+ */
+export const normalizeInkExtra = (raw) => {
+  const config = raw && typeof raw === 'object' ? raw : {};
+
+  return {
+    pressureEnabled: toInkBool(config.pressureEnabled, INK_EXTRA_DEFAULTS.pressureEnabled),
+    tiltEnabled: toInkBool(config.tiltEnabled, INK_EXTRA_DEFAULTS.tiltEnabled),
+    predictionEnabled: toInkBool(config.predictionEnabled, INK_EXTRA_DEFAULTS.predictionEnabled),
+    eraserMode: normalizeEraserMode(config.eraserMode, INK_EXTRA_DEFAULTS.eraserMode),
+    shapeSnapEnabled: toInkBool(config.shapeSnapEnabled, INK_EXTRA_DEFAULTS.shapeSnapEnabled),
+    shapeSnapDelayMs: clampShapeSnapDelayMs(config.shapeSnapDelayMs, INK_EXTRA_DEFAULTS.shapeSnapDelayMs),
+    magnifierEnabled: toInkBool(config.magnifierEnabled, INK_EXTRA_DEFAULTS.magnifierEnabled),
+    magnifierZoom: clampMagnifierZoom(config.magnifierZoom, INK_EXTRA_DEFAULTS.magnifierZoom),
+  };
+};
+
 /** 从工具 id 或笔型 id 解析出合法笔型；解析不出来就回退到钢笔。 */
 export const resolvePenProfile = (value) => {
   if (typeof value !== 'string' || !value) {
@@ -294,6 +406,10 @@ export const buildHandFeelPatch = (currentState, patch) => {
 
 export default {
   HAND_FEEL_FIELDS,
+  INK_EXTRA_FIELDS,
+  INK_EXTRA_DEFAULTS,
+  ERASER_MODES,
+  MAGNIFIER_ZOOM_RANGE,
   HAND_FEEL_STROKE_RANGE,
   HAND_FEEL_PROFILE_DEFAULTS,
   HAND_FEEL_PRESETS,
@@ -301,6 +417,11 @@ export default {
   DEFAULT_HIGHLIGHTER_OPACITY,
   PEN_PROFILE_LABELS,
   toHandFeelNumber,
+  toInkBool,
+  normalizeEraserMode,
+  clampMagnifierZoom,
+  clampShapeSnapDelayMs,
+  normalizeInkExtra,
   clampUnit,
   clampStrokeWidth,
   resolvePenProfile,

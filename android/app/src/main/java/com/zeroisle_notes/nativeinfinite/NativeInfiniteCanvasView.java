@@ -20,6 +20,7 @@ import android.view.GestureDetector;
 import android.animation.ValueAnimator;
 
 import com.zeroisle_notes.TouchTypeDetectionModule;
+import com.zeroisle_notes.ink.InkCore;
 
 import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.ReactContext;
@@ -71,6 +72,22 @@ public class NativeInfiniteCanvasView extends View {
     private Paint currentPaint;
     private List<PointF> currentStrokePoints;
     private PointF lastStrokePoint;
+
+    // ===== 变宽笔迹的实时状态（契约 6.4 / 6.5）=====
+    // 此前无限画布是「一条 path 一个线宽」，压感只能整体生效，做不出笔锋；
+    // 必须补出与采样点一一对应的压力/宽度，才能在段级别描边。
+    private final List<Float> currentPressures = new ArrayList<>();
+    private final List<Float> currentWidths = new ArrayList<>();
+    // 逐段 Path 缓存：Canvas 一段只能用一条 Paint 的线宽，变宽只能切段分别描边。
+    private final List<Path> currentSegments = new ArrayList<>();
+    private float[] currentSegmentValues = new float[0];
+    private int currentSegmentCount = 0;
+    private long lastSampleTimeMs = 0L;
+    // 倾斜与事件时间只能在 onTouchEvent 里取到，先落到字段再给绘制用
+    private float lastTilt = 0.0f;
+    private long lastEventTimeMs = 0L;
+    // 一次落笔内参数固定：中途改配置不该让画到一半的笔画变口径
+    private InkCore.InkParams strokeParams;
 
     // 撤销/重做历史栈
     private List<HistoryAction> undoStack;
@@ -246,14 +263,22 @@ public class NativeInfiniteCanvasView extends View {
                     stroke.x, stroke.y, stroke.x + stroke.w, stroke.y + stroke.h
                 );
                 canvas.drawBitmap(stroke.bitmap, null, dst, null);
+            } else if (stroke.widthSegments != null && stroke.widthSegmentValues != null) {
+                drawSegments(canvas, stroke.widthSegments, stroke.widthSegmentValues,
+                    stroke.widthSegmentValues.length, stroke.paint);
             } else {
+                // 没有 widths 的旧记录：仍按 width 定宽绘制，渲染路径与改造前完全一致（契约 5.3）
                 canvas.drawPath(stroke.path, stroke.paint);
             }
         }
 
         // 绘制当前笔迹
         if (currentPath != null && currentPaint != null) {
-            canvas.drawPath(currentPath, currentPaint);
+            if (currentSegmentCount > 0) {
+                drawSegments(canvas, currentSegments, currentSegmentValues, currentSegmentCount, currentPaint);
+            } else {
+                canvas.drawPath(currentPath, currentPaint);
+            }
         }
 
         canvas.restore();
@@ -351,6 +376,10 @@ public class NativeInfiniteCanvasView extends View {
             if (event.getPointerCount() > 0) {
                 lastPressure = event.getPressure(0);
             }
+            // 事件时间必须取 MotionEvent 的：用 System.currentTimeMillis 会把事件派发延迟
+            // 也算进速度里，快划时速度被低估，笔迹该细的地方细不下来。
+            lastEventTimeMs = event.getEventTime();
+            lastTilt = event.getAxisValue(MotionEvent.AXIS_TILT);
             // 手写笔（或允许的手指书写）：绘制
             PointF worldPoint = screenToWorld(x, y);
             switch (event.getAction()) {
@@ -474,10 +503,25 @@ public class NativeInfiniteCanvasView extends View {
             currentPaint.setAlpha(opacityAlpha);
         }
 
+        strokeParams = buildInkParams();
+
         currentStrokePoints.clear();
+        currentPressures.clear();
+        currentWidths.clear();
+        currentSegments.clear();
+        currentSegmentValues = new float[0];
+        currentSegmentCount = 0;
+        filteredStrokeVelocity = 0.0f;
+        lastSampleTimeMs = lastEventTimeMs;
+
         currentStrokePoints.add(worldPoint);
+        float pressure = pressureOf(lastPressure);
+        currentPressures.add(pressure);
+        // 起点没有历史速度，按 0 处理：起笔本来就应该是最粗的一端
+        currentWidths.add(computeWidth(pressure, 0.0f, lastTilt));
+        currentPaint.setStrokeWidth(currentWidths.get(0));
+
         lastStrokePoint = new PointF(worldPoint.x, worldPoint.y);
-        applyDynamicStrokeWidth(1.0f);
         invalidate();
     }
 
@@ -490,19 +534,6 @@ public class NativeInfiniteCanvasView extends View {
             return currentStrokeWidth * 1.5f;
         }
         return currentStrokeWidth;
-    }
-
-    private void applyDynamicStrokeWidth(float pressure) {
-        applyDynamicStrokeWidth(pressure, 0.0f);
-    }
-
-    private void applyDynamicStrokeWidth(float pressure, float velocity) {
-        if (currentPaint == null) {
-            return;
-        }
-        float baseWidth = resolveToolBaseStrokeWidth();
-        float intensity = resolveStrokeIntensity(pressure, velocity);
-        currentPaint.setStrokeWidth(baseWidth * intensity);
     }
 
     private void startErasing(PointF worldPoint) {
@@ -1113,24 +1144,27 @@ public class NativeInfiniteCanvasView extends View {
             continueLaser(worldPoint);
         } else {
             // 默认绘图
-            if (currentPath != null) {
-                float pressure = 1.0f;
-                if (isStylusMode) {
-                    pressure = Math.max(0.2f, Math.min(1.8f, lastPressure));
-                }
-                applyDynamicStrokeWidth(pressure);
+            if (currentPath != null && !currentStrokePoints.isEmpty()) {
+                PointF last = currentStrokePoints.get(currentStrokePoints.size() - 1);
+                // 距离过近的采样点丢弃：否则速度被算成 0，宽度按「静止」放大，笔迹发胖起疙瘩
+                if (!InkCore.shouldDropSample(last.x, last.y, worldPoint.x, worldPoint.y)) {
+                    long deltaMs = Math.max(1L, lastEventTimeMs - lastSampleTimeMs);
+                    float measured = InkCore.velocityOf(worldPoint.x - last.x, worldPoint.y - last.y, deltaMs);
+                    filteredStrokeVelocity = InkCore.smoothVelocity(filteredStrokeVelocity, measured);
+                    lastSampleTimeMs = lastEventTimeMs;
 
-                if (lastStrokePoint != null) {
-                    float midX = (lastStrokePoint.x + worldPoint.x) / 2f;
-                    float midY = (lastStrokePoint.y + worldPoint.y) / 2f;
-                    currentPath.quadTo(lastStrokePoint.x, lastStrokePoint.y, midX, midY);
-                } else {
-                    currentPath.lineTo(worldPoint.x, worldPoint.y);
-                }
+                    float pressure = pressureOf(lastPressure);
+                    currentStrokePoints.add(worldPoint);
+                    currentPressures.add(pressure);
+                    currentWidths.add(computeWidth(pressure, filteredStrokeVelocity, lastTilt));
+                    currentPaint.setStrokeWidth(currentWidths.get(currentWidths.size() - 1));
 
-                currentStrokePoints.add(worldPoint);
-                lastStrokePoint = new PointF(worldPoint.x, worldPoint.y);
-                invalidate();
+                    // 中点 quad 折线换成 Catmull-Rom 曲线：张力由 smoothing 决定，
+                    // 急转角另由 InkCore 的角度法保锐（契约 6.11 第 1 条）
+                    rebuildCurrentGeometry();
+                    lastStrokePoint = new PointF(worldPoint.x, worldPoint.y);
+                    invalidate();
+                }
             }
         }
     }
@@ -1153,6 +1187,7 @@ public class NativeInfiniteCanvasView extends View {
     private void endDefaultDrawing() {
         if (currentPath != null && currentStrokePoints.size() > 1) {
             StrokeData newStroke = new StrokeData(currentPath, currentPaint);
+            bakeStrokeWidths(newStroke);
             strokes.add(newStroke);
 
             // 添加到撤销栈
@@ -1167,10 +1202,54 @@ public class NativeInfiniteCanvasView extends View {
             currentPath = null;
             currentPaint = null;
             currentStrokePoints.clear();
+            currentPressures.clear();
+            currentWidths.clear();
+            currentSegments.clear();
+            currentSegmentValues = new float[0];
+            currentSegmentCount = 0;
+            strokeParams = null;
             lastStrokePoint = null;
             lastPressure = 1.0f;
             invalidate();
         }
+    }
+
+    /**
+     * 抬笔时按弧长烘焙起收笔收窄，并把逐点宽度固化进笔迹记录。
+     *
+     * 收锋只能在抬手时做：实时阶段还不知道总弧长，边画边收会在笔画中段
+     * 出现一段莫名变细的位置。固化后的 widths 是最终宽度，渲染直接取用（契约 5.1 / 6.5）。
+     */
+    private void bakeStrokeWidths(StrokeData stroke) {
+        int count = Math.min(currentStrokePoints.size(), currentWidths.size());
+        if (count < 2) {
+            return;
+        }
+        float[] widths = new float[count];
+        float[] arc = new float[count];
+        List<Float> pressures = new ArrayList<>(count);
+        List<PointF> points = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            PointF point = currentStrokePoints.get(i);
+            points.add(new PointF(point.x, point.y));
+            widths[i] = currentWidths.get(i);
+            pressures.add(i < currentPressures.size() ? currentPressures.get(i) : 1.0f);
+            if (i > 0) {
+                PointF prev = points.get(i - 1);
+                arc[i] = arc[i - 1] + InkCore.distance(prev.x, prev.y, point.x, point.y);
+            }
+        }
+        InkCore.InkParams params = strokeParams != null ? strokeParams : buildInkParams();
+        InkCore.taperWidths(widths, arc, resolveToolBaseStrokeWidth(), params);
+
+        List<Float> widthList = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            widthList.add(widths[i]);
+        }
+        stroke.points = points;
+        stroke.pressures = pressures;
+        stroke.widths = widthList;
+        buildWidthSegments(stroke, smoothing);
     }
 
     public void setCanvasId(String canvasId) { this.canvasId = canvasId; }
@@ -1246,6 +1325,18 @@ public class NativeInfiniteCanvasView extends View {
     // 覆盖层：标尺 / 网格（工具栏下发；此前只改 JS 本地 state，原生完全不知情）
     private boolean showRuler = false;
     private boolean showGrid = false;
+
+    // ===== 契约 4.2 新增键（全部可选，缺失即契约默认值）=====
+    // 本轮生效：pressureEnabled / tiltEnabled（eraserMode 只保存，pixel 分支下一轮做）。
+    // 其余键先读入并保存，避免下一轮再回来改一次 setToolConfig 的解析分支。
+    private boolean pressureEnabled = true;
+    private boolean tiltEnabled = true;
+    private boolean predictionEnabled = true;
+    private String eraserMode = "stroke";
+    private boolean shapeSnapEnabled = false;
+    private long shapeSnapDelayMs = 600L;
+    private boolean magnifierEnabled = false;
+    private float magnifierZoom = 2.0f;
     private long lastStrokeTimestampMs = 0L;
     private float filteredStrokeVelocity = 0.0f;
 
@@ -1271,48 +1362,6 @@ public class NativeInfiniteCanvasView extends View {
 
     private float clamp(float value, float min, float max) {
         return Math.max(min, Math.min(max, value));
-    }
-
-    private float resolveProfileDefault(String profile, String key) {
-        if ("pencil".equals(profile)) {
-            if ("pressure".equals(key)) { return 0.55f; }
-            if ("velocity".equals(key)) { return 0.35f; }
-            if ("taperIn".equals(key)) { return 0.08f; }
-            if ("taperOut".equals(key)) { return 0.08f; }
-            if ("smoothing".equals(key)) { return 0.45f; }
-        } else if ("brush".equals(profile)) {
-            if ("pressure".equals(key)) { return 1.0f; }
-            if ("velocity".equals(key)) { return 0.7f; }
-            if ("taperIn".equals(key)) { return 0.32f; }
-            if ("taperOut".equals(key)) { return 0.26f; }
-            if ("smoothing".equals(key)) { return 0.82f; }
-        } else if ("marker".equals(profile)) {
-            if ("pressure".equals(key)) { return 0.18f; }
-            if ("velocity".equals(key)) { return 0.08f; }
-            if ("taperIn".equals(key)) { return 0.0f; }
-            if ("taperOut".equals(key)) { return 0.0f; }
-            if ("smoothing".equals(key)) { return 0.3f; }
-        }
-
-        if ("pressure".equals(key)) { return 0.9f; }
-        if ("velocity".equals(key)) { return 0.45f; }
-        if ("taperIn".equals(key)) { return 0.28f; }
-        if ("taperOut".equals(key)) { return 0.22f; }
-        if ("smoothing".equals(key)) { return 0.72f; }
-        return 0.0f;
-    }
-
-    private String resolvePenProfileForTool(String tool) {
-        if ("pencil".equals(tool)) {
-            return "pencil";
-        }
-        if ("brush".equals(tool)) {
-            return "brush";
-        }
-        if ("highlighter".equals(tool)) {
-            return "marker";
-        }
-        return "fountain";
     }
 
     private int parseColorValue(String colorValue, int fallbackColor) {
@@ -1375,32 +1424,130 @@ public class NativeInfiniteCanvasView extends View {
         paint.setAlpha(Math.round(clamp(resolveToolOpacity(), 0.0f, 1.0f) * 255f));
     }
 
-    private float resolveStrokeIntensity(float pressure, float velocity) {
-        float safePressure = clamp(pressure, 0.15f, 1.8f);
-        float pressureFactor = 0.45f + safePressure * Math.max(0.05f, pressureSensitivity);
-        float velocityNorm = clamp(velocity / 2200.0f, 0.0f, 1.0f);
-        float velocityFactor = 1.0f - velocityNorm * 0.45f * velocitySensitivity;
-        float taperFactor = 1.0f;
-        if (currentStrokePoints.size() <= 2) {
-            taperFactor = 0.58f + taperIn * 0.42f;
-        }
-        return clamp(pressureFactor * velocityFactor * taperFactor, 0.22f, 1.95f);
+    /**
+     * 把 JS 下发的手感配置翻译成 InkCore 参数（契约 6.4 / 6.11）。
+     *
+     * resolveToolBaseStrokeWidth() 已经含工具缩放（highlighter×2 / pencil×0.8 / brush×1.5），
+     * 所以这里 widthScale 必须固定为 1，否则会乘两次变成 ×4（契约 6.11 第 2 条）。
+     */
+    private InkCore.InkParams buildInkParams() {
+        InkCore.InkParams params = InkCore.paramsForProfile(resolveActiveProfile());
+        params.pressureSensitivity = pressureSensitivity;
+        params.velocitySensitivity = velocitySensitivity;
+        params.taperIn = taperIn;
+        params.taperOut = taperOut;
+        params.smoothing = smoothing;
+        params.pressureEnabled = pressureEnabled;
+        params.tiltEnabled = tiltEnabled;
+        params.widthScale = 1.0f;
+        return params;
     }
 
-    private void updateStrokeDynamics(PointF worldPoint, float pressure) {
-        long now = System.currentTimeMillis();
-        float velocity = 0.0f;
-        if (lastStrokePoint != null && lastStrokeTimestampMs > 0L) {
-            float dx = worldPoint.x - lastStrokePoint.x;
-            float dy = worldPoint.y - lastStrokePoint.y;
-            float distance = (float) Math.sqrt(dx * dx + dy * dy);
-            float deltaMs = Math.max(1f, now - lastStrokeTimestampMs);
-            velocity = (distance / deltaMs) * 1000f;
+    /** 工具优先决定笔刷；工具是普通笔时，显式下发的 penProfile 才算数。 */
+    private String resolveActiveProfile() {
+        String byTool = InkCore.profileForTool(currentTool);
+        if (!"fountain".equals(byTool)) {
+            return byTool;
         }
+        if ("pencil".equals(currentPenProfile) || "brush".equals(currentPenProfile)
+                || "marker".equals(currentPenProfile)) {
+            return currentPenProfile;
+        }
+        return "fountain";
+    }
 
-        filteredStrokeVelocity = filteredStrokeVelocity * 0.72f + velocity * 0.28f;
-        applyDynamicStrokeWidth(pressure, filteredStrokeVelocity);
-        lastStrokeTimestampMs = now;
+    /**
+     * 压力归一化。压感因子本身交给 InkCore.pressureFactor（契约 6.4 口径
+     * 1 - sens + sens*p）；这里只负责把「没有压感信息」的输入识别成满压，
+     * 否则无压感设备恒定返回的 0 会被当成最轻一档，整条线被压到最细。
+     */
+    private float pressureOf(float rawPressure) {
+        if (!isStylusMode) {
+            return 1.0f;
+        }
+        return InkCore.isFinite(rawPressure) && rawPressure > 0f ? rawPressure : 1.0f;
+    }
+
+    /** 单点线宽：口径全部交给 InkCore，与分页侧算出同一结果。 */
+    private float computeWidth(float pressure, float velocity, float tilt) {
+        InkCore.InkParams params = strokeParams != null ? strokeParams : buildInkParams();
+        return InkCore.sampleWidth(resolveToolBaseStrokeWidth(), pressure, velocity, tilt, params);
+    }
+
+    private void ensureSegmentCapacity(int count) {
+        while (currentSegments.size() < count) {
+            currentSegments.add(new Path());
+        }
+        if (currentSegmentValues.length < count) {
+            currentSegmentValues = new float[count];
+        }
+    }
+
+    /**
+     * 重建当前笔迹的几何：整条 Path（导出/兜底）+ 逐段 Path（变宽带渲染）。
+     *
+     * 每收一个点就整条重建：Catmull-Rom 的控制点依赖后一个点，只追加会让最后一段
+     * 停在「用镜像点推算」的临时形状上，抬手瞬间会跳一下。Path 对象全部 reset 复用，
+     * 单笔采样点量级是几百，不构成渲染负担。
+     */
+    private void rebuildCurrentGeometry() {
+        int count = currentStrokePoints.size();
+        if (currentPath == null) {
+            currentPath = new Path();
+        }
+        currentPath.reset();
+        currentSegmentCount = 0;
+        if (count == 0) {
+            return;
+        }
+        // 防御：points 与 widths 必须等长，极端情况用末位宽度补齐，避免下标越界
+        while (currentWidths.size() < count) {
+            currentWidths.add(currentWidths.isEmpty()
+                ? currentStrokeWidth : currentWidths.get(currentWidths.size() - 1));
+        }
+        float[] xs = new float[count];
+        float[] ys = new float[count];
+        for (int i = 0; i < count; i++) {
+            PointF point = currentStrokePoints.get(i);
+            xs[i] = point.x;
+            ys[i] = point.y;
+        }
+        currentPath.moveTo(xs[0], ys[0]);
+
+        int segmentCount = count - 1;
+        if (segmentCount <= 0) {
+            return;
+        }
+        ensureSegmentCapacity(segmentCount);
+        float[] controls = new float[4];
+        for (int i = 0; i < segmentCount; i++) {
+            InkCore.catmullRomControls(xs, ys, i, smoothing, controls);
+            currentPath.cubicTo(controls[0], controls[1], controls[2], controls[3], xs[i + 1], ys[i + 1]);
+
+            Path segment = currentSegments.get(i);
+            segment.reset();
+            segment.moveTo(xs[i], ys[i]);
+            segment.cubicTo(controls[0], controls[1], controls[2], controls[3], xs[i + 1], ys[i + 1]);
+            // 一段只能一个线宽，取两端均值，接缝两侧都不跳变
+            currentSegmentValues[i] = (currentWidths.get(i) + currentWidths.get(i + 1)) * 0.5f;
+        }
+        currentSegmentCount = segmentCount;
+    }
+
+    /** 变宽描边：逐段换线宽单独 drawPath，Round cap 让相邻段接缝自然衔接。 */
+    private void drawSegments(Canvas canvas, List<Path> segments, float[] values, int segmentCount, Paint basePaint) {
+        if (segmentCount <= 0 || values == null) {
+            return;
+        }
+        Paint paint = new Paint(basePaint);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeCap(Paint.Cap.ROUND);
+        paint.setStrokeJoin(Paint.Join.ROUND);
+        int limit = Math.min(segmentCount, Math.min(segments.size(), values.length));
+        for (int i = 0; i < limit; i++) {
+            paint.setStrokeWidth(Math.max(0.1f, values[i]));
+            canvas.drawPath(segments.get(i), paint);
+        }
     }
 
     private WritableArray createWritableStringArray(List<String> values) {
@@ -1573,6 +1720,20 @@ public class NativeInfiniteCanvasView extends View {
             if (config.has("showGrid")) {
                 this.showGrid = config.optBoolean("showGrid", this.showGrid);
             }
+
+            // ===== 契约 4.2 新增键 =====
+            // 逐键独立判断：opt() 在键缺失时返回 null，由 InkCore 回落默认值，
+            // 因此缺键与非法值都不会影响其余键（历史坑是整份字典替换把未传键清空）。
+            this.pressureEnabled = InkCore.boolOr(config.opt("pressureEnabled"), this.pressureEnabled);
+            this.tiltEnabled = InkCore.boolOr(config.opt("tiltEnabled"), this.tiltEnabled);
+            this.predictionEnabled = InkCore.boolOr(config.opt("predictionEnabled"), this.predictionEnabled);
+            this.shapeSnapEnabled = InkCore.boolOr(config.opt("shapeSnapEnabled"), this.shapeSnapEnabled);
+            this.magnifierEnabled = InkCore.boolOr(config.opt("magnifierEnabled"), this.magnifierEnabled);
+            this.eraserMode = "pixel".equals(config.optString("eraserMode", this.eraserMode)) ? "pixel" : "stroke";
+            this.shapeSnapDelayMs = Math.round(InkCore.clamp(
+                InkCore.numberOr(config.opt("shapeSnapDelayMs"), (float) this.shapeSnapDelayMs), 0.0f, 5000.0f));
+            this.magnifierZoom = InkCore.clamp(
+                InkCore.numberOr(config.opt("magnifierZoom"), this.magnifierZoom), 1.2f, 4.0f);
             // 形状与填充此前完全没被解析：JS 一直在发 shape/fill，原生只当没看见。
             // 于是 currentShape 永远停在默认 "line"，updateShapePath 里那 20 个分支全部不可达，
             // 用户选任何形状都画成一条直线；填充开关同样是假的。
@@ -1782,6 +1943,22 @@ public class NativeInfiniteCanvasView extends View {
             Path moved = new Path(src.path);
             moved.offset(dx, dy);
             StrokeData copy = new StrokeData(moved, src.paint);
+            // 逐点坐标是变宽几何的源头：副本不带平移后的点，复制出来的笔迹会丢掉笔锋。
+            // 这不是新功能，而是本次引入变宽后必须补的一致性——否则复制就是一次静默降级。
+            if (src.points != null) {
+                List<PointF> movedPoints = new ArrayList<>(src.points.size());
+                for (PointF point : src.points) {
+                    movedPoints.add(new PointF(point.x + dx, point.y + dy));
+                }
+                copy.points = movedPoints;
+                if (src.pressures != null) {
+                    copy.pressures = new ArrayList<>(src.pressures);
+                }
+                if (src.widths != null) {
+                    copy.widths = new ArrayList<>(src.widths);
+                }
+                buildWidthSegments(copy, smoothing);
+            }
             // 图片元素的位置是独立字段，必须一并平移，否则副本会与原图重叠
             if (src.bitmap != null) {
                 copy.bitmap = src.bitmap;
@@ -2149,6 +2326,40 @@ public class NativeInfiniteCanvasView extends View {
                 strokeObj.put("pathData", pathData);
                 strokeObj.put("note", "Path data in world coordinates");
 
+                // 契约 5.2 / 5.3：points 逐点写真压力值。保留 pathData 是为了旧版本仍能读懂；
+                // 新旧字段同时存在时，导入端以 points 为准。
+                if (stroke.points != null && !stroke.points.isEmpty()) {
+                    int pointCount = stroke.points.size();
+                    boolean pressuresAligned = stroke.pressures != null && stroke.pressures.size() == pointCount;
+                    org.json.JSONArray pointsArray = new org.json.JSONArray();
+                    for (int i = 0; i < pointCount; i++) {
+                        PointF point = stroke.points.get(i);
+                        org.json.JSONObject pointObj = new org.json.JSONObject();
+                        pointObj.put("x", point.x);
+                        pointObj.put("y", point.y);
+                        pointObj.put("pressure", pressuresAligned ? stroke.pressures.get(i) : 1.0f);
+                        pointsArray.put(pointObj);
+                    }
+                    strokeObj.put("points", pointsArray);
+
+                    // widths/pressures 必须与 points 三者全等才写；任何一个长度对不上就两个都不写，
+                    // 让对端整体回落定宽渲染（契约 5.3：绝不写半截数组）。
+                    boolean widthsAligned = stroke.widths != null && stroke.widths.size() == pointCount;
+                    if (widthsAligned && pressuresAligned) {
+                        org.json.JSONArray widthsArray = new org.json.JSONArray();
+                        for (Float width : stroke.widths) {
+                            widthsArray.put(width.doubleValue());
+                        }
+                        strokeObj.put("widths", widthsArray);
+
+                        org.json.JSONArray pressuresArray = new org.json.JSONArray();
+                        for (Float pressure : stroke.pressures) {
+                            pressuresArray.put(pressure.doubleValue());
+                        }
+                        strokeObj.put("pressures", pressuresArray);
+                    }
+                }
+
                 strokesArray.put(strokeObj);
             }
             canvasData.put("strokes", strokesArray);
@@ -2336,6 +2547,47 @@ public class NativeInfiniteCanvasView extends View {
 
                         // 添加到笔迹列表
                         StrokeData stroke = new StrokeData(path, paint);
+
+                        // 契约 5.2：points 可选。有 points 时优先用它们重建几何与逐点宽度；
+                        // 没有时保持旧行为（只有 pathData → 定宽渲染），旧数据零迁移。
+                        org.json.JSONArray pointsArray = strokeObj.optJSONArray("points");
+                        if (pointsArray != null && pointsArray.length() >= 2) {
+                            List<PointF> points = new ArrayList<>();
+                            List<Float> pressures = new ArrayList<>();
+                            for (int k = 0; k < pointsArray.length(); k++) {
+                                org.json.JSONObject pointObj = pointsArray.optJSONObject(k);
+                                if (pointObj == null) {
+                                    continue;
+                                }
+                                points.add(new PointF(
+                                    (float) pointObj.optDouble("x", 0d),
+                                    (float) pointObj.optDouble("y", 0d)));
+                                pressures.add((float) pointObj.optDouble("pressure", 1d));
+                            }
+                            if (points.size() >= 2) {
+                                // 顶层 pressures 若单独下发且等长，以它为准（points[].pressure 是旧位置）
+                                org.json.JSONArray pressuresArray = strokeObj.optJSONArray("pressures");
+                                if (pressuresArray != null && pressuresArray.length() == points.size()) {
+                                    for (int k = 0; k < pressuresArray.length(); k++) {
+                                        pressures.set(k, (float) pressuresArray.optDouble(k, pressures.get(k)));
+                                    }
+                                }
+                                stroke.points = points;
+                                stroke.pressures = pressures;
+
+                                // 契约 5.3：widths 长度对不上就整体忽略，回落定宽渲染，绝不半截描边
+                                org.json.JSONArray widthsArray = strokeObj.optJSONArray("widths");
+                                if (widthsArray != null && widthsArray.length() == points.size()) {
+                                    List<Float> widths = new ArrayList<>();
+                                    float fallbackWidth = paint.getStrokeWidth();
+                                    for (int k = 0; k < widthsArray.length(); k++) {
+                                        widths.add((float) widthsArray.optDouble(k, fallbackWidth));
+                                    }
+                                    stroke.widths = widths;
+                                    buildWidthSegments(stroke, smoothing);
+                                }
+                            }
+                        }
                         strokes.add(stroke);
                     } catch (Exception strokeError) {
                         Log.e("NativeInfiniteCanvasView", "导入笔迹 " + i + " 失败: " + strokeError.getMessage());
@@ -2358,10 +2610,59 @@ public class NativeInfiniteCanvasView extends View {
         }
     }
 
+    /**
+     * 由 points + widths 生成逐段 Path（变宽带渲染用）。
+     *
+     * 只在笔迹生成/平移时构建一次，onDraw 不再重算，避免渲染路径上的重复计算。
+     * 没有 widths 的旧记录直接返回，widthSegments 保持 null，渲染回落到定宽绘制。
+     */
+    static void buildWidthSegments(StrokeData stroke, float smoothing) {
+        if (stroke == null) {
+            return;
+        }
+        stroke.widthSegments = null;
+        stroke.widthSegmentValues = null;
+        if (stroke.points == null || stroke.widths == null) {
+            return;
+        }
+        int count = Math.min(stroke.points.size(), stroke.widths.size());
+        if (count < 2) {
+            return;
+        }
+        float[] xs = new float[count];
+        float[] ys = new float[count];
+        for (int i = 0; i < count; i++) {
+            PointF point = stroke.points.get(i);
+            xs[i] = point.x;
+            ys[i] = point.y;
+        }
+        List<Path> segments = new ArrayList<>(count - 1);
+        float[] values = new float[count - 1];
+        float[] controls = new float[4];
+        for (int i = 0; i + 1 < count; i++) {
+            InkCore.catmullRomControls(xs, ys, i, smoothing, controls);
+            Path segment = new Path();
+            segment.moveTo(xs[i], ys[i]);
+            segment.cubicTo(controls[0], controls[1], controls[2], controls[3], xs[i + 1], ys[i + 1]);
+            segments.add(segment);
+            // 一段只能一个线宽，取两端均值，接缝两侧都不跳变
+            values[i] = (stroke.widths.get(i) + stroke.widths.get(i + 1)) * 0.5f;
+        }
+        stroke.widthSegments = segments;
+        stroke.widthSegmentValues = values;
+    }
+
     static class StrokeData {
         String id;
         Path path;
         Paint paint;
+        // 契约 5.1：可选字段，与 points 等长；null = 旧记录，按 paint 的定宽渲染
+        List<PointF> points;
+        List<Float> pressures;
+        List<Float> widths;
+        // 逐段几何缓存（buildWidthSegments 填充），null = 定宽笔迹
+        List<Path> widthSegments;
+        float[] widthSegmentValues;
         StrokeData(Path path, Paint paint) {
             this.id = UUID.randomUUID().toString();
             this.path = new Path(path);
