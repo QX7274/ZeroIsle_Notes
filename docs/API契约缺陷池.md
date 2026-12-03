@@ -265,4 +265,5 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 
 - 现象：`src/screens/common/HomeScreen.js` 的 PDF 导入在 `notesApi.importNote` 失败后无条件转为“本地导入”并提示“成功”，在线 404/500 也被伪装成导入成功。
 - 修复：失败时先判断 `networkService.isOnline()`；在线直接弹出真实错误并终止，只有离线才允许本地保存，且提示改为“已离线保存 / 联网后可手动同步”。
+- 新增 `backend/notes/tests/test_share_urls.py`（3 用例）确认 `stats` / `access-logs` / `reset-link` 已被 router 注册，避免再次出现“action 写了但路由没挂上”。
 - 验证：`src/screens/common/__tests__` 6 套件 / 44 用例通过；ESLint 0 error。
