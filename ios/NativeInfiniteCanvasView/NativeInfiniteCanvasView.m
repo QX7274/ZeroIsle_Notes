@@ -20,6 +20,9 @@
 @property (nonatomic, assign) BOOL zipPencilActive;
 @property (nonatomic, assign) CGFloat zipForce;
 @property (nonatomic, assign) CGFloat zipAltitudeAngle;
+// 每个 coalesced touch 回调一次：UIPanGestureRecognizer 每帧只给一个位置，
+// 直接用它画线会把 Pencil 240Hz 采样降成 60/120Hz，快速运笔出现折线。
+@property (nonatomic, copy) void (^zipCoalescedTouchHandler)(CGPoint point, CGFloat force, CGFloat altitudeAngle);
 @end
 
 @implementation ZIPressurePanGestureRecognizer
@@ -37,6 +40,16 @@
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
   [self captureTouch:touches];
+  UITouch *touch = [touches anyObject];
+  if (touch && self.zipCoalescedTouchHandler) {
+    NSArray<UITouch *> *coalesced = [event coalescedTouchesForTouch:touch];
+    if (coalesced.count == 0) coalesced = @[touch];
+    for (UITouch *sample in coalesced) {
+      self.zipCoalescedTouchHandler([sample locationInView:self.view],
+                                    sample.force,
+                                    sample.altitudeAngle);
+    }
+  }
   [super touchesMoved:touches withEvent:event];
 }
 @end
@@ -60,6 +73,7 @@
 @property (nonatomic, assign) CGPoint lastStrokePoint;
 @property (nonatomic, assign) CGFloat lastStrokeIntensity;
 @property (nonatomic, assign) CGFloat activeStrokeWidth;
+@property (nonatomic, assign) BOOL coalescedStrokeActive;
 @property (nonatomic, assign) CFTimeInterval lastStrokeTimestamp;
 @property (nonatomic, assign) CGFloat filteredStrokeSpeed;
 
@@ -259,6 +273,18 @@ static const CGFloat kUnifiedMaxScale = 4.0;
   [self addGestureRecognizer:pinch];
   [self addGestureRecognizer:pan];
   self.panGestureRecognizer = pan;
+  __weak typeof(self) weakSelf = self;
+  pan.zipCoalescedTouchHandler = ^(CGPoint point, CGFloat force, CGFloat altitudeAngle) {
+    __strong typeof(weakSelf) strongSelf = weakSelf;
+    if (!strongSelf || ![strongSelf isDrawingToolActive]) return;
+    if (!strongSelf.coalescedStrokeActive) return;
+    strongSelf.currentInputIsPencil = force > 0.0;
+    strongSelf.currentInputForce = MAX(0.0, MIN(1.0, force));
+    CGFloat altitude = altitudeAngle;
+    if (altitude <= 0.0 || altitude > M_PI_2) altitude = M_PI_2;
+    strongSelf.currentInputTilt = MAX(0.0, MIN(1.0, 1.0 - altitude / M_PI_2));
+    [strongSelf continueToolToPoint:point];
+  };
   [self updateAllowedTouchTypes];
 }
 
@@ -367,7 +393,11 @@ static const CGFloat kUnifiedMaxScale = 4.0;
       [self startToolAtPoint:location];
       break;
     case UIGestureRecognizerStateChanged:
-      [self continueToolToPoint:location];
+      // 绘制中的点已经由 ZIPressurePanGestureRecognizer 按 coalescedTouches
+      // 逐个喂给 continueToolToPoint；这里再画一次会重复加点。
+      if (!self.coalescedStrokeActive) {
+        [self continueToolToPoint:location];
+      }
       break;
     case UIGestureRecognizerStateEnded:
     case UIGestureRecognizerStateCancelled:
@@ -689,6 +719,7 @@ static NSInteger ZIClampHistoryIndex(NSInteger index, NSInteger count) {
 
 - (void)startToolAtPoint:(CGPoint)point
 {
+  self.coalescedStrokeActive = YES;
   // 在开始新操作前，清除之前的套索选择
   if (self.lassoLayer) {
     [self.lassoLayer removeFromSuperlayer];
@@ -733,6 +764,7 @@ static NSInteger ZIClampHistoryIndex(NSInteger index, NSInteger count) {
 
 - (void)endTool
 {
+  self.coalescedStrokeActive = NO;
   if ([self.currentTool isEqualToString:@"eraser"]) {
     [self endErasing];
   } else if ([self.currentTool isEqualToString:@"text"]) {

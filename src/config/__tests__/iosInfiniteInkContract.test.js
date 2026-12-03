@@ -41,6 +41,12 @@ describe('iOS 无限画布 InkCore 接入', () => {
     expect(source).toContain('widthValues');
   });
 
+  it('用 coalescedTouches 喂点，避免 240Hz 采样被压成每帧一个点', () => {
+    expect(source).toContain('coalescedTouchesForTouch');
+    expect(source).toContain('zipCoalescedTouchHandler');
+    expect(source).toContain('if (!self.coalescedStrokeActive)');
+  });
+
   it('Pencil 压感/侧锋进入线宽，且受 toolConfig 开关控制', () => {
     expect(source).toContain('ZIPressurePanGestureRecognizer');
     expect(source).toContain('UITouchTypePencil');
