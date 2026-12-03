@@ -36,8 +36,8 @@ const ReminderCategoryView = ({ navigation }) => {
         fetchRemindersByCategory(response.data[0].id);
       }
     } catch (fetchError) {
-      console.error('鑾峰彇鍒嗙被鏁版嵁澶辫触:', fetchError);
-      setError('鑾峰彇鍒嗙被鏁版嵁澶辫触锛岃绋嶅悗閲嶈瘯');
+      console.error('获取分类数据失败:', fetchError);
+      setError('获取分类数据失败，请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -86,8 +86,8 @@ const ReminderCategoryView = ({ navigation }) => {
 
       setReminders(sections);
     } catch (fetchError) {
-      console.error('鑾峰彇鎻愰啋鏁版嵁澶辫触:', fetchError);
-      setError('鑾峰彇鎻愰啋鏁版嵁澶辫触锛岃绋嶅悗閲嶈瘯');
+      console.error('获取提醒数据失败:', fetchError);
+      setError('获取提醒数据失败，请稍后重试');
     } finally {
       setLoading(false);
     }

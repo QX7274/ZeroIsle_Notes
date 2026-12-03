@@ -13,8 +13,8 @@ const isExpectedOfflineKnowledgeGraphError = (error) => {
   return (
     error?.isNetworkError ||
     message === 'Network Error' ||
-    message.includes('缃戠粶鏈繛鎺') ||
-    message.includes('缃戠粶杩炴帴澶辫触') ||
+    message.includes('网络未连接') ||
+    message.includes('网络连接失败') ||
     message.includes('timeout') ||
     message.includes('network') ||
     message.includes('socket') ||
@@ -80,7 +80,7 @@ export const getKnowledgeGraph = async (params = {}) => {
     let errorMessage = '获取知识图谱失败';
     let isNetworkError = false;
 
-    if (isExpectedOfflineKnowledgeGraphError(error) || error.message?.includes('缃戠粶')) {
+    if (isExpectedOfflineKnowledgeGraphError(error) || error.message?.includes('网络')) {
       errorMessage = '网络连接失败，请检查网络设置';
       isNetworkError = true;
     } else if (error.response) {
