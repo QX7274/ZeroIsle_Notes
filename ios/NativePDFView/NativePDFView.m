@@ -1406,12 +1406,130 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
       }
 
       if (shouldErase) {
-        [page removeAnnotation:annotation];
-        [self.annotationsToRemove addObject:annotation];
+        // PDFKit 没有“局部擦除”API：命中中段时把一条墨迹拆成左右两段，
+        // 只有整条都在橡皮范围内才整条删除。形状（填充/直线）仍整条删除。
+        if ([self splitInkAnnotation:annotation atPoint:point radius:eraserRadius page:page]) {
+          [self.annotationsToRemove addObject:annotation];
+        } else {
+          [page removeAnnotation:annotation];
+          [self.annotationsToRemove addObject:annotation];
+        }
         NSLog(@"[NativePDFView] Erased annotation at (%.2f, %.2f)", point.x, point.y);
       }
     }
   }
+}
+
+/**
+ * 局部擦除：按橡皮圆把一条墨迹的点序列切成若干连续段，每段 >=2 点就重建为
+ * 一条新注释。返回 YES 表示已处理（源注释已被移除/替换）。
+ *
+ * widths 与点一一对应；旧记录没有 widths 时用源注释的 border 宽度补齐，
+ * 保证拆出来的两段外观与原来一致。
+ */
+- (BOOL)splitInkAnnotation:(PDFAnnotation *)annotation
+                   atPoint:(CGPoint)point
+                    radius:(CGFloat)radius
+                      page:(PDFPage *)page
+{
+  if (!annotation || !page) return NO;
+
+  NSArray *inkLists = [annotation valueForAnnotationKey:PDFAnnotationKeyInklist];
+  if (![inkLists isKindOfClass:[NSArray class]] || inkLists.count == 0) return NO;
+  NSArray *inkPoints = inkLists.firstObject;
+  if (![inkPoints isKindOfClass:[NSArray class]] || inkPoints.count < 4) return NO;
+
+  NSDictionary *meta = nil;
+  if ([annotation.contents isKindOfClass:[NSString class]] && annotation.contents.length > 0) {
+    meta = [NSJSONSerialization JSONObjectWithData:[annotation.contents dataUsingEncoding:NSUTF8StringEncoding]
+                                           options:0 error:NULL];
+  }
+  if (meta[@"fill"] || meta[@"shape"]) return NO; // 形状不做拆分
+
+  NSArray *savedWidths = [meta[@"widths"] isKindOfClass:[NSArray class]] ? meta[@"widths"] : nil;
+  if (savedWidths.count > 0 && savedWidths.count != inkPoints.count) savedWidths = nil;
+  CGFloat fallbackWidth = annotation.border ? MAX(0.5, annotation.border.lineWidth) : self.currentStrokeWidth;
+
+  // 标记每个点是否落在橡皮圆内；同时记录最近点，避免“圆刚好在两段之间”漏擦。
+  NSUInteger count = inkPoints.count;
+  BOOL *erased = calloc(count, sizeof(BOOL));
+  if (!erased) return NO;
+  NSInteger nearest = -1;
+  CGFloat nearestDistance = CGFLOAT_MAX;
+  for (NSUInteger i = 0; i < count; i++) {
+    CGPoint p = [inkPoints[i] CGPointValue];
+    CGFloat halfWidth = (savedWidths ? [savedWidths[i] doubleValue] : fallbackWidth) * 0.5;
+    CGFloat d = hypot(p.x - point.x, p.y - point.y);
+    if (d < nearestDistance) { nearestDistance = d; nearest = (NSInteger)i; }
+    if (d <= radius + halfWidth) erased[i] = YES;
+  }
+  if (nearest >= 0 && nearestDistance <= radius) erased[nearest] = YES;
+
+  // 生成连续未命中段。
+  NSMutableArray<NSArray<NSNumber *> *> *runs = [NSMutableArray array];
+  NSMutableArray<NSNumber *> *current = [NSMutableArray array];
+  for (NSUInteger i = 0; i < count; i++) {
+    if (erased[i]) {
+      if (current.count > 0) { [runs addObject:[current copy]]; [current removeAllObjects]; }
+    } else {
+      [current addObject:@(i)];
+    }
+  }
+  if (current.count > 0) [runs addObject:[current copy]];
+  free(erased);
+
+  BOOL removedAnything = NO;
+  for (NSArray<NSNumber *> *run in runs) {
+    if (removedAnything) break;
+    if (run.count != count) removedAnything = YES;
+  }
+  if (!removedAnything) return NO;
+
+  [page removeAnnotation:annotation];
+
+  for (NSArray<NSNumber *> *run in runs) {
+    if (run.count < 2) continue;
+
+    NSMutableArray<NSValue *> *points = [NSMutableArray arrayWithCapacity:run.count];
+    NSMutableArray<NSNumber *> *widths = [NSMutableArray arrayWithCapacity:run.count];
+    CGFloat maxWidth = 0;
+    CGRect bounds = CGRectNull;
+    for (NSNumber *indexNumber in run) {
+      NSUInteger index = indexNumber.unsignedIntegerValue;
+      CGPoint p = [inkPoints[index] CGPointValue];
+      [points addObject:[NSValue valueWithCGPoint:p]];
+      CGFloat w = savedWidths ? [savedWidths[index] doubleValue] : fallbackWidth;
+      [widths addObject:@(w)];
+      maxWidth = MAX(maxWidth, w);
+      bounds = CGRectIsNull(bounds) ? CGRectMake(p.x, p.y, 0, 0) : CGRectUnion(bounds, CGRectMake(p.x, p.y, 0, 0));
+    }
+
+    Class annotationClass = [ZIVariableInkAnnotation class];
+    PDFAnnotation *replacement = [[annotationClass alloc] initWithBounds:CGRectInset(bounds, -maxWidth, -maxWidth)
+                                                                forType:PDFAnnotationSubtypeInk
+                                                        withProperties:nil];
+    replacement.color = annotation.color;
+    PDFBorder *border = [[PDFBorder alloc] init];
+    border.lineWidth = maxWidth;
+    replacement.border = border;
+    [replacement setValue:@[points] forAnnotationKey:PDFAnnotationKeyInklist];
+
+    NSMutableDictionary *replacementMeta = [@{
+      @"id": [[NSUUID UUID] UUIDString],
+      @"color": @0,
+      @"width": @(maxWidth),
+      @"widths": widths,
+    } mutableCopy];
+    if (meta[@"smoothing"] != nil) replacementMeta[@"smoothing"] = meta[@"smoothing"];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:replacementMeta options:0 error:NULL];
+    if (data) replacement.contents = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    replacement.userName = replacementMeta[@"id"];
+
+    [page addAnnotation:replacement];
+    [self.inkAnnotations addObject:replacement];
+  }
+  [self.inkAnnotations removeObject:annotation];
+  return YES;
 }
 
 // 计算点到线段的最短距离
