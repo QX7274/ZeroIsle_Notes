@@ -1528,106 +1528,172 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
 
 - (UIBezierPath *)createShapePathFrom:(CGPoint)start to:(CGPoint)end
 {
+  // 保留原有两参入口，形状名从当前工具配置取，调用点无需改动。
+  return [self createShapePathFrom:start to:end shapeName:self.currentShape];
+}
+
+- (UIBezierPath *)createShapePathFrom:(CGPoint)start to:(CGPoint)end shapeName:(NSString *)shapeName
+{
+  NSString *shape = shapeName.length > 0 ? shapeName : @"line";
   UIBezierPath *path = [UIBezierPath bezierPath];
   path.lineWidth = self.currentStrokeWidth;
   path.lineCapStyle = kCGLineCapRound;
   path.lineJoinStyle = kCGLineJoinRound;
 
-  if ([self.currentShape isEqualToString:@"line"]) {
-    // 直线
+  // 全部按「起止点包围盒」归一化描述，与 Android NativePagedNoteView.updateShapePath
+  // 的几何逐支对齐：同一形状在两端必须落在同一位置，否则跨端注记会错位。
+  CGFloat left = MIN(start.x, end.x);
+  CGFloat right = MAX(start.x, end.x);
+  CGFloat top = MIN(start.y, end.y);
+  CGFloat bottom = MAX(start.y, end.y);
+  CGFloat w = right - left;
+  CGFloat h = bottom - top;
+  CGFloat midX = (start.x + end.x) / 2.0;
+  CGFloat midY = (start.y + end.y) / 2.0;
+
+  if ([shape isEqualToString:@"line"]) {
     [path moveToPoint:start];
     [path addLineToPoint:end];
-  } else if ([self.currentShape isEqualToString:@"rectangle"]) {
-    // 矩形
-    CGRect rect = CGRectMake(MIN(start.x, end.x), MIN(start.y, end.y),
-                            ABS(end.x - start.x), ABS(end.y - start.y));
-    [path appendPath:[UIBezierPath bezierPathWithRect:rect]];
-  } else if ([self.currentShape isEqualToString:@"circle"]) {
-    // 圆形
-    CGRect rect = CGRectMake(MIN(start.x, end.x), MIN(start.y, end.y),
-                            ABS(end.x - start.x), ABS(end.y - start.y));
-    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:rect]];
-  } else if ([self.currentShape isEqualToString:@"arrow"]) {
-    // 箭头
-    [path moveToPoint:start];
-    [path addLineToPoint:end];
-
-    // 计算箭头角度
-    CGFloat angle = atan2(end.y - start.y, end.x - start.x);
-    CGFloat arrowLength = 15.0;
-    CGFloat arrowAngle = M_PI / 6; // 30度
-
-    CGPoint arrowPoint1 = CGPointMake(
-      end.x - arrowLength * cos(angle - arrowAngle),
-      end.y - arrowLength * sin(angle - arrowAngle)
-    );
-    CGPoint arrowPoint2 = CGPointMake(
-      end.x - arrowLength * cos(angle + arrowAngle),
-      end.y - arrowLength * sin(angle + arrowAngle)
-    );
-
-    [path moveToPoint:end];
-    [path addLineToPoint:arrowPoint1];
-    [path moveToPoint:end];
-    [path addLineToPoint:arrowPoint2];
-  } else if ([self.currentShape isEqualToString:@"triangle"]) {
-    // 三角形
-    CGFloat midX = (start.x + end.x) / 2;
-    [path moveToPoint:CGPointMake(midX, start.y)];
-    [path addLineToPoint:CGPointMake(start.x, end.y)];
-    [path addLineToPoint:CGPointMake(end.x, end.y)];
+  } else if ([shape isEqualToString:@"rectangle"]) {
+    [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(left, top, w, h)]];
+  } else if ([shape isEqualToString:@"rounded_rect"]) {
+    [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(left, top, w, h) cornerRadius:16.0]];
+  } else if ([shape isEqualToString:@"circle"]) {
+    // 圆心＝起点、半径＝起止点距离（与 Android 同一口径）。
+    CGFloat radius = (CGFloat)hypot(end.x - start.x, end.y - start.y);
+    [path appendPath:[UIBezierPath bezierPathWithArcCenter:start
+                                                    radius:radius
+                                                startAngle:0
+                                                  endAngle:(CGFloat)(M_PI * 2.0)
+                                                 clockwise:YES]];
+  } else if ([shape isEqualToString:@"ellipse"]) {
+    [path appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(left, top, w, h)]];
+  } else if ([shape isEqualToString:@"triangle"]) {
+    [path moveToPoint:CGPointMake(midX, top)];
+    [path addLineToPoint:CGPointMake(left, bottom)];
+    [path addLineToPoint:CGPointMake(right, bottom)];
     [path closePath];
-  } else if ([self.currentShape isEqualToString:@"diamond"]) {
-    // 菱形
-    CGFloat midX = (start.x + end.x) / 2;
-    CGFloat midY = (start.y + end.y) / 2;
-    [path moveToPoint:CGPointMake(midX, start.y)];
-    [path addLineToPoint:CGPointMake(end.x, midY)];
-    [path addLineToPoint:CGPointMake(midX, end.y)];
-    [path addLineToPoint:CGPointMake(start.x, midY)];
+  } else if ([shape isEqualToString:@"diamond"]) {
+    [path moveToPoint:CGPointMake(midX, top)];
+    [path addLineToPoint:CGPointMake(right, midY)];
+    [path addLineToPoint:CGPointMake(midX, bottom)];
+    [path addLineToPoint:CGPointMake(left, midY)];
     [path closePath];
-  } else if ([self.currentShape isEqualToString:@"star"]) {
-    // 五角星
-    CGFloat centerX = (start.x + end.x) / 2;
-    CGFloat centerY = (start.y + end.y) / 2;
-    CGFloat radius = MIN(ABS(end.x - start.x), ABS(end.y - start.y)) / 2;
-
-    for (int i = 0; i < 5; i++) {
-      CGFloat angle = i * 2 * M_PI / 5 - M_PI / 2; // 从顶部开始
-      CGFloat x = centerX + radius * cos(angle);
-      CGFloat y = centerY + radius * sin(angle);
-
-      if (i == 0) {
-        [path moveToPoint:CGPointMake(x, y)];
-      } else {
-        [path addLineToPoint:CGPointMake(x, y)];
-      }
+  } else if ([shape isEqualToString:@"star"]) {
+    CGFloat radius = MIN(w, h) / 2.0;
+    for (NSInteger i = 0; i < 5; i++) {
+      CGFloat angle = (CGFloat)(i * 2.0 * M_PI / 5.0 - M_PI / 2.0);
+      CGPoint p = CGPointMake(midX + radius * (CGFloat)cos(angle),
+                              midY + radius * (CGFloat)sin(angle));
+      if (i == 0) { [path moveToPoint:p]; } else { [path addLineToPoint:p]; }
     }
     [path closePath];
-  } else if ([self.currentShape isEqualToString:@"heart"]) {
-    // 心形
-    CGFloat centerX = (start.x + end.x) / 2;
-    CGFloat centerY = (start.y + end.y) / 2;
-    CGFloat width = ABS(end.x - start.x) / 2;
-    CGFloat height = ABS(end.y - start.y) / 2;
+  } else if ([shape isEqualToString:@"pentagon"] ||
+             [shape isEqualToString:@"hexagon"] ||
+             [shape isEqualToString:@"polygon"]) {
+    NSInteger sides = [shape isEqualToString:@"pentagon"] ? 5 : 6;
+    CGFloat rx = w / 2.0;
+    CGFloat ry = h / 2.0;
+    for (NSInteger i = 0; i < sides; i++) {
+      CGFloat angle = (CGFloat)(i * 2.0 * M_PI / (CGFloat)sides - M_PI / 2.0);
+      CGPoint p = CGPointMake(midX + rx * (CGFloat)cos(angle),
+                              midY + ry * (CGFloat)sin(angle));
+      if (i == 0) { [path moveToPoint:p]; } else { [path addLineToPoint:p]; }
+    }
+    [path closePath];
+  } else if ([shape isEqualToString:@"parallelogram"]) {
+    CGFloat skew = w * 0.25;
+    [path moveToPoint:CGPointMake(left + skew, top)];
+    [path addLineToPoint:CGPointMake(right, top)];
+    [path addLineToPoint:CGPointMake(right - skew, bottom)];
+    [path addLineToPoint:CGPointMake(left, bottom)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"arrow"] || [shape isEqualToString:@"double_arrow"]) {
+    [path moveToPoint:start];
+    [path addLineToPoint:end];
 
-    // 简化的心形路径
-    [path moveToPoint:CGPointMake(centerX, centerY + height * 0.3)];
-    [path addCurveToPoint:CGPointMake(centerX - width * 0.5, centerY - height * 0.2)
-            controlPoint1:CGPointMake(centerX - width * 0.5, centerY + height * 0.1)
-            controlPoint2:CGPointMake(centerX - width * 0.5, centerY - height * 0.1)];
-    [path addCurveToPoint:CGPointMake(centerX, centerY - height * 0.5)
-            controlPoint1:CGPointMake(centerX - width * 0.5, centerY - height * 0.3)
-            controlPoint2:CGPointMake(centerX - width * 0.2, centerY - height * 0.5)];
-    [path addCurveToPoint:CGPointMake(centerX + width * 0.5, centerY - height * 0.2)
-            controlPoint1:CGPointMake(centerX + width * 0.2, centerY - height * 0.5)
-            controlPoint2:CGPointMake(centerX + width * 0.5, centerY - height * 0.3)];
-    [path addCurveToPoint:CGPointMake(centerX, centerY + height * 0.3)
-            controlPoint1:CGPointMake(centerX + width * 0.5, centerY - height * 0.1)
-            controlPoint2:CGPointMake(centerX + width * 0.5, centerY + height * 0.1)];
+    CGFloat angle = (CGFloat)atan2(end.y - start.y, end.x - start.x);
+    CGFloat arrowLength = 15.0;
+    CGFloat arrowAngle = (CGFloat)(M_PI / 6.0);
+    CGPoint head1 = CGPointMake(end.x - arrowLength * (CGFloat)cos(angle - arrowAngle),
+                                end.y - arrowLength * (CGFloat)sin(angle - arrowAngle));
+    CGPoint head2 = CGPointMake(end.x - arrowLength * (CGFloat)cos(angle + arrowAngle),
+                                end.y - arrowLength * (CGFloat)sin(angle + arrowAngle));
+    [path moveToPoint:end];
+    [path addLineToPoint:head1];
+    [path moveToPoint:end];
+    [path addLineToPoint:head2];
+
+    if ([shape isEqualToString:@"double_arrow"]) {
+      // 双向箭头：起点一端反向再画一组，两端对称。
+      CGPoint tail1 = CGPointMake(start.x + arrowLength * (CGFloat)cos(angle - arrowAngle),
+                                  start.y + arrowLength * (CGFloat)sin(angle - arrowAngle));
+      CGPoint tail2 = CGPointMake(start.x + arrowLength * (CGFloat)cos(angle + arrowAngle),
+                                  start.y + arrowLength * (CGFloat)sin(angle + arrowAngle));
+      [path moveToPoint:start];
+      [path addLineToPoint:tail1];
+      [path moveToPoint:start];
+      [path addLineToPoint:tail2];
+    }
+  } else if ([shape isEqualToString:@"arc"]) {
+    // 半椭圆弧：与 Android addArc(rect, 180, 180) 同形，开口向下、不闭合。
+    [path addArcWithCenter:CGPointMake(midX, midY)
+                    radius:MAX(w / 2.0, 1.0)
+                startAngle:(CGFloat)M_PI
+                  endAngle:0
+                 clockwise:NO];
+  } else if ([shape isEqualToString:@"curve"]) {
+    CGFloat curveOffset = (CGFloat)fabs(end.y - start.y) * 0.6;
+    [path moveToPoint:start];
+    [path addCurveToPoint:end
+              controlPoint1:CGPointMake(midX, start.y - curveOffset)
+              controlPoint2:CGPointMake(midX, end.y + curveOffset)];
+  } else if ([shape isEqualToString:@"heart"]) {
+    [path moveToPoint:CGPointMake(left + w / 2.0, bottom)];
+    [path addCurveToPoint:CGPointMake(left + w / 2.0, top + h * 0.28)
+              controlPoint1:CGPointMake(left - w * 0.1, top + h * 0.55)
+              controlPoint2:CGPointMake(left + w * 0.22, top - h * 0.12)];
+    [path addCurveToPoint:CGPointMake(left + w / 2.0, bottom)
+              controlPoint1:CGPointMake(right - w * 0.22, top - h * 0.12)
+              controlPoint2:CGPointMake(right + w * 0.1, top + h * 0.55)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"cloud"]) {
+    // 云朵：五段三次贝塞尔围成的闭合轮廓（填充与描边都成立）。
+    [path moveToPoint:CGPointMake(left + w * 0.20, bottom)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.18, top + h * 0.48)
+              controlPoint1:CGPointMake(left + w * 0.02, bottom)
+              controlPoint2:CGPointMake(left, top + h * 0.55)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.46, top + h * 0.28)
+              controlPoint1:CGPointMake(left + w * 0.08, top + h * 0.22)
+              controlPoint2:CGPointMake(left + w * 0.34, top + h * 0.10)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.84, top + h * 0.34)
+              controlPoint1:CGPointMake(left + w * 0.56, top + h * 0.02)
+              controlPoint2:CGPointMake(left + w * 0.86, top + h * 0.06)];
+    [path addCurveToPoint:CGPointMake(left + w * 0.80, bottom)
+              controlPoint1:CGPointMake(right, top + h * 0.40)
+              controlPoint2:CGPointMake(right, top + h * 0.78)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"speech_bubble"]) {
+    // 对话框：圆角气泡 + 左下拖出的尖角（两条闭合轮廓，填充时叠成一个气球）。
+    CGFloat bodyBottom = top + h * 0.72;
+    CGFloat cornerRadius = MIN(w, h * 0.72) * 0.18;
+    [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(left, top, w, h * 0.72)
+                                               cornerRadius:cornerRadius]];
+    [path moveToPoint:CGPointMake(left + w * 0.28, bodyBottom - 1.0)];
+    [path addLineToPoint:CGPointMake(left + w * 0.20, bottom)];
+    [path addLineToPoint:CGPointMake(left + w * 0.48, bodyBottom - 1.0)];
+    [path closePath];
+  } else if ([shape isEqualToString:@"callout"]) {
+    // 标注：直角框 + 右下引线尖角，与对话框（圆角、左侧尖角）形态可区分。
+    CGFloat bodyBottom = top + h * 0.72;
+    [path appendPath:[UIBezierPath bezierPathWithRect:CGRectMake(left, top, w, h * 0.72)]];
+    [path moveToPoint:CGPointMake(right - w * 0.38, bodyBottom - 1.0)];
+    [path addLineToPoint:CGPointMake(right, bottom)];
+    [path addLineToPoint:CGPointMake(right - w * 0.12, bodyBottom - 1.0)];
     [path closePath];
   } else {
-    // 默认为直线
+    // 未知形状：明确告警后回落成直线（与 Android Log.w 一致），不再静默。
+    NSLog(@"[NativePagedNoteView] 未实现的形状 %@，已回落到直线；请检查 JS 形状清单与本方法分支是否同步", shape);
     [path moveToPoint:start];
     [path addLineToPoint:end];
   }
@@ -2798,8 +2864,28 @@ static BOOL ZIDeltaInkList(PDFAnnotation *annotation, CGPoint delta) {
  * 落点放在当前页的可视中心：JS 只传文本、不传坐标，中心落点最不容易跑到页面外。
  */
 - (void)addTextAnnotation:(NSString *)text {
+  [self addTextAnnotation:text textJson:nil];
+}
+
+/**
+ * 带样式的版本。JS 协议命令是 addText(text, styleJson)，
+ * style = {fontSize, color, bold, italic, underline, alignment}。
+ * 此前视图只有单参实现、管理器只导出 addTextAnnotation，RN 按方法名解析时
+ * 找不到 addText，整条命令直接落空——PDF 上插入文本毫无反应。
+ */
+- (void)addTextAnnotation:(NSString *)text textJson:(NSString *)textJson {
   if (![text isKindOfClass:[NSString class]] || text.length == 0) {
     return;
+  }
+
+  NSDictionary *style = nil;
+  if ([textJson isKindOfClass:[NSString class]] && textJson.length > 0) {
+    NSData *styleData = [textJson dataUsingEncoding:NSUTF8StringEncoding];
+    id parsed = styleData
+        ? [NSJSONSerialization JSONObjectWithData:styleData options:0 error:NULL] : nil;
+    if ([parsed isKindOfClass:[NSDictionary class]]) {
+      style = parsed;
+    }
   }
 
   PDFPage *page = self.pdfView.currentPage;
@@ -2819,7 +2905,31 @@ static BOOL ZIDeltaInkList(PDFAnnotation *annotation, CGPoint delta) {
                                                     withProperties:nil];
   annotation.contents = text;
   annotation.color = [UIColor clearColor];
-  annotation.fontColor = self.currentStrokeColor;
+
+  // 样式：字号 / 颜色 / 对齐。没带样式时退回当前笔色与 14pt，行为与旧版一致。
+  UIColor *fontColor = self.currentStrokeColor;
+  if (style[@"color"]) {
+    UIColor *parsedColor = [self colorFromHexString:style[@"color"]];
+    if (parsedColor) {
+      fontColor = parsedColor;
+    }
+  }
+  annotation.fontColor = fontColor;
+
+  CGFloat fontSize = style[@"fontSize"] ? [style[@"fontSize"] doubleValue] : 14.0;
+  if (!(fontSize > 0)) {
+    fontSize = 14.0;
+  }
+  annotation.font = [UIFont systemFontOfSize:fontSize];
+
+  NSString *alignment = [style[@"alignment"] isKindOfClass:[NSString class]] ? style[@"alignment"] : nil;
+  if ([alignment isEqualToString:@"left"]) {
+    annotation.alignment = NSTextAlignmentLeft;
+  } else if ([alignment isEqualToString:@"right"]) {
+    annotation.alignment = NSTextAlignmentRight;
+  } else if ([alignment isEqualToString:@"center"]) {
+    annotation.alignment = NSTextAlignmentCenter;
+  }
 
   [page addAnnotation:annotation];
 

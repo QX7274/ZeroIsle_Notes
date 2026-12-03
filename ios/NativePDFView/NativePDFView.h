@@ -74,6 +74,8 @@
 - (void)clear:(NSString *)clearType;
 - (void)clearCurrentPage;
 - (void)addTextAnnotation:(NSString *)text;
+// 带样式的版本：JS 协议 addText(text, styleJson) 落到这里。
+- (void)addTextAnnotation:(NSString *)text textJson:(NSString *)textJson;
 - (void)lassoSelect:(NSString *)selectionData;
 - (void)lassoComplete:(NSString *)completionData;
 - (void)addImage:(NSString *)imageUri;

@@ -398,6 +398,26 @@ RCT_EXPORT_METHOD(recognizeHandwriting:(nonnull NSNumber *)reactTag strokeId:(NS
   [self handleCommand:reactTag commandID:@"5" commandArgs:@[ strokeId ?: @"" ]];
 }
 
+/**
+ * JS 协议名是 addText，原生实现叫 addTextAnnotation。
+ *
+ * RN 的 dispatchViewManagerCommand 是按「导出方法名」在 moduleData.methodsByName
+ * 里查表的（iOS 上 constantsToExport 里的 Commands 字典会被 RN 覆盖，完全不生效），
+ * 因此只导出 addTextAnnotation 时，JS 发 addText 根本查不到，命令直接落空。
+ * 这里以 addText 的名义把两个参数一起转发进去。
+ */
+RCT_EXPORT_METHOD(addText:(nonnull NSNumber *)reactTag arg0:(NSString *)text arg1:(NSString *)styleJson)
+{
+  [self.bridge.uiManager addUIBlock:^(__unused RCTUIManager *uiManager, NSDictionary<NSNumber *, UIView *> *viewRegistry) {
+    NativePDFView *view = (NativePDFView *)viewRegistry[reactTag];
+    if (!view || ![view isKindOfClass:[NativePDFView class]]) {
+      RCTLogError(@"Cannot find NativePDFView with tag #%@", reactTag);
+      return;
+    }
+    [view addTextAnnotation:text textJson:styleJson];
+  }];
+}
+
 RCT_EXPORT_METHOD(addTextAnnotation:(nonnull NSNumber *)reactTag textJson:(NSString *)textJson)
 {
   [self handleCommand:reactTag commandID:@"6" commandArgs:@[ textJson ?: @"" ]];
