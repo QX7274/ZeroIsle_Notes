@@ -183,6 +183,41 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
     );
   };
 
+  // 查看分享统计与最近访问
+  const handleShowShareStats = async (shareId) => {
+    try {
+      setIsLoading(true);
+      const [stats, logsResponse] = await Promise.all([
+        noteShareApi.getNoteShareStats(shareId),
+        noteShareApi.getShareAccessLogs(shareId, {page_size: 5}),
+      ]);
+      const logs = Array.isArray(logsResponse)
+        ? logsResponse
+        : logsResponse?.results || logsResponse?.data || [];
+      const viewLimit = stats?.max_view_count
+        ? `${stats.view_count}/${stats.max_view_count}`
+        : `${stats?.view_count ?? 0}`;
+      const lines = [
+        `查看次数：${viewLimit}`,
+        `独立访客：${stats?.unique_visitors ?? 0}`,
+        `访问记录：${stats?.access_log_count ?? logs.length} 条`,
+      ];
+      if (logs.length > 0) {
+        lines.push('', '最近访问：');
+        logs.slice(0, 5).forEach(log => {
+          const time = log.timestamp ? new Date(log.timestamp).toLocaleString() : '未知时间';
+          lines.push(`${time}${log.ip ? ` · ${log.ip}` : ''}`);
+        });
+      }
+      Alert.alert('分享统计', lines.join('\n'));
+    } catch (error) {
+      console.error('加载分享统计失败:', error);
+      Alert.alert('加载失败', error?.message || '请稍后重试');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   // 重置分享链接
   const handleResetShareLink = async (shareId) => {
     Alert.alert(
@@ -195,14 +230,10 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
           onPress: async () => {
             try {
               setIsLoading(true);
-              const response = await noteShareApi.resetShareLink(shareId);
+              await noteShareApi.resetShareLink(shareId);
               showToast('分享链接已重置');
-
-              // 更新分享列表中的对应项
-              const updatedShares = existingShares.map(share =>
-                share.id === shareId ? response.data : share
-              );
-              setExistingShares(updatedShares);
+              // 重新拉取列表，拿到服务端重新生成的 share_url（apiClient 已解包，不能再读 response.data）
+              await loadExistingShares();
             } catch (error) {
               console.error('重置链接失败:', error);
               Alert.alert('重置失败', '请稍后重试');
@@ -473,6 +504,14 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
               </View>
 
               <View style={styles.shareActions}>
+                <TouchableOpacity
+                  style={styles.shareAction}
+                  testID={`action.share.stats.${share.id}`}
+                  accessibilityLabel="查看分享统计"
+                  onPress={() => handleShowShareStats(share.id)}
+                >
+                  <Icon name="bar-chart" size={20} color={colors.primary} />
+                </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.shareAction}
                   onPress={() => handleResetShareLink(share.id)}
