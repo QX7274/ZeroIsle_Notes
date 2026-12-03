@@ -49,7 +49,7 @@ const ContentTab = ({ kbId }) => {
   };
 
   const openNodeDetail = (node) => {
-    navigation.navigate('NodeDetail', { id: node.id, title: node.title });
+    navigation.navigate('NodeDetail', { nodeId: node.id, title: node.title });
   };
 
   const openKnowledgeNodeEdit = () => {

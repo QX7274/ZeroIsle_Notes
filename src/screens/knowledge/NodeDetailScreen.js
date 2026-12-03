@@ -47,8 +47,9 @@ const NodeDetailScreen = ({ navigation, route }) => {
   const styles = getStyles(colors);
   const insets = useSafeAreaInsets();
 
-  // 从路由参数获取节点ID
-  const { nodeId } = route.params || {};
+  // 从路由参数获取节点ID（兼容历史调用方传 id 的情况）
+  const { nodeId: routeNodeId, id: legacyNodeId } = route.params || {};
+  const nodeId = routeNodeId || legacyNodeId;
 
   // 从Redux获取状态
   const nodes = useSelector(selectNodes);
@@ -81,33 +82,61 @@ const NodeDetailScreen = ({ navigation, route }) => {
 
   // 加载节点数据
   useEffect(() => {
-    if (nodeId && nodes.length > 0) {
-      const foundNode = nodes.find(n => n.id === nodeId);
-      if (foundNode) {
-        setNode(foundNode);
-        setEditedNode(foundNode);
-
-        // 查找相关节点
-        const nodeRelations = edges.filter(
-          edge => edge.source === nodeId || edge.target === nodeId
-        );
-
-        const relatedNodeIds = new Set();
-        nodeRelations.forEach(relation => {
-          if (relation.source === nodeId) {
-            relatedNodeIds.add(relation.target);
-          } else {
-            relatedNodeIds.add(relation.source);
-          }
-        });
-
-        const relatedNodesData = nodes.filter(n => relatedNodeIds.has(n.id));
-        setRelatedNodes(relatedNodesData);
-      } else {
-        setToastMessage('未找到节点数据');
-        goBackAfterLongDelay();
-      }
+    if (!nodeId) {
+      return undefined;
     }
+
+    let active = true;
+
+    const applyNode = (foundNode) => {
+      if (!active || !foundNode) {
+        return;
+      }
+      setNode(foundNode);
+      setEditedNode(foundNode);
+
+      const nodeRelations = edges.filter(
+        edge => edge.source === nodeId || edge.target === nodeId
+      );
+      const relatedNodeIds = new Set();
+      nodeRelations.forEach(relation => {
+        if (relation.source === nodeId) {
+          relatedNodeIds.add(relation.target);
+        } else {
+          relatedNodeIds.add(relation.source);
+        }
+      });
+      setRelatedNodes(nodes.filter(n => relatedNodeIds.has(n.id)));
+    };
+
+    const foundNode = nodes.find(n => n.id === nodeId);
+    if (foundNode) {
+      applyNode(foundNode);
+      return () => {
+        active = false;
+      };
+    }
+
+    // 从搜索/分析页直接进入时，Redux 里可能还没有该节点，按 id 拉取。
+    knowledgeGraphApi
+      .getNodeById(nodeId)
+      .then(response => {
+        if (!response?.success || !response.data) {
+          throw new Error('未找到节点数据');
+        }
+        const fetched = {...response.data, id: response.data.id || nodeId};
+        applyNode(fetched);
+      })
+      .catch(() => {
+        if (active) {
+          setToastMessage('未找到节点数据');
+          goBackAfterLongDelay();
+        }
+      });
+
+    return () => {
+      active = false;
+    };
   }, [nodeId, nodes, edges, goBackAfterLongDelay]);
 
   // 切换编辑模式
