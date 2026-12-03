@@ -33,6 +33,7 @@ import {
   cleanupLargeFile,
 } from '../../services/dev/cachePerfService';
 import { downloadCacheService } from '../../services/files/downloadCacheService';
+import { syncService } from '../../services/sync/syncService';
 
 /** 是否 dev 构建：性能测试数据入口只在 dev 显示，生产构建 UI 保持不变 */
 const IS_DEV = typeof __DEV__ === 'undefined' ? false : Boolean(__DEV__);
@@ -194,18 +195,24 @@ const OfflineDataScreen = ({ navigation }) => {
   const handleSync = async () => {
     setIsLoading(true);
     try {
+      if (!networkService.isOnline()) {
+        throw new Error('网络离线，无法同步');
+      }
       setStatus((prev) => ({ ...prev, syncStatus: 'syncing' }));
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      // 之前这里只是等待 1.5 秒后伪造“同步成功”，实际没有发出任何请求。
+      const result = await syncService.sync();
+      const syncState = syncService.getSyncStatus();
+      const syncedAt = result?.timestamp ? new Date(result.timestamp) : new Date();
       setStatus((prev) => ({
         ...prev,
         syncStatus: 'idle',
-        lastSyncTime: new Date().toISOString(),
-        pendingOperationsCount: 0,
+        lastSyncTime: syncedAt.toISOString(),
+        pendingOperationsCount: syncState.offlineQueueLength,
         syncError: null,
       }));
       setStatusCard({
         tone: 'success',
-        message: '数据已成功同步到云端，离线队列已清空。',
+        message: `同步完成：处理 ${result?.queueResult?.processed || 0} 项离线操作，拉取 ${result?.pullResult?.count || 0} 条远端更新。`,
       });
       showToast.success('同步成功');
     } catch (error) {
