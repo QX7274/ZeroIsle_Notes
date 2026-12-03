@@ -42,7 +42,7 @@ describe('iOS NativePDFView shape fill', () => {
   test('round-trips fill through export and import', () => {
     expect(source).toContain('strokeObj[@"fill"] = @([meta[@"fill"] boolValue])');
     expect(source).toContain('BOOL wantsFill = [strokeData[@"fill"] boolValue]');
-    expect(source).toContain('annotationClass = wantsFill ? [ZIFilledInkAnnotation class]');
+    expect(source).toContain('wantsFill ? [ZIFilledInkAnnotation class] : [PDFAnnotation class]');
     expect(source).toContain('metaDict[@"fill"] = @YES');
   });
 });

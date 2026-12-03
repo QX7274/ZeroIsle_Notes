@@ -7,6 +7,7 @@
 //
 
 #import "NativePDFView.h"
+#import "../InkKit/InkCore.h"
 #import <mach/mach.h>
 #import <Vision/Vision.h>
 
@@ -25,6 +26,7 @@
 @property (nonatomic, strong) CAShapeLayer *currentStrokeLayer;
 @property (nonatomic, strong) UIColor *currentStrokeColor;
 @property (nonatomic, assign) CGFloat currentStrokeWidth;
+@property (nonatomic, strong) NSMutableArray<NSNumber *> *currentStrokeWidths;
 // 手写面板的透明度（setToolConfig 的 opacity）：PDF 墨迹没有逐点笔锋，
 // 但颜色 alpha 是最接近且 iOS PDFKit 支持的表达方式。
 @property (nonatomic, assign) CGFloat currentStrokeOpacity;
@@ -154,6 +156,65 @@
  * 描边之前按 /Inklist 重建路径填充，于是「填充 + 描边」都能随注释移动/删除/撤销，
  * 不需要额外维护一层与 PDFKit 同步的覆盖视图。
  */
+@interface ZIVariableInkAnnotation : PDFAnnotation
+@end
+
+@implementation ZIVariableInkAnnotation
+
+/**
+ * PDFKit 的 Ink 注释只有一条 border.lineWidth，无法表达逐点压感。
+ * 这里从 contents 里取回落笔时保存的 widths，自行构造变宽轮廓并填充；
+ * 不再调用 super，否则系统会再叠一层定宽描边，把笔锋盖掉。
+ */
+- (void)drawWithBox:(PDFDisplayBox)box inContext:(CGContextRef)context
+{
+  NSArray *inkList = [self valueForAnnotationKey:PDFAnnotationKeyInklist];
+  if (![inkList isKindOfClass:[NSArray class]] || inkList.count == 0) return;
+
+  NSDictionary *meta = nil;
+  if ([self.contents isKindOfClass:[NSString class]] && self.contents.length > 0) {
+    meta = [NSJSONSerialization JSONObjectWithData:[self.contents dataUsingEncoding:NSUTF8StringEncoding]
+                                           options:0 error:NULL];
+  }
+  NSArray *widths = meta[@"widths"];
+  if (![widths isKindOfClass:[NSArray class]]) { [super drawWithBox:box inContext:context]; return; }
+  CGFloat smoothing = [meta[@"smoothing"] doubleValue];
+
+  NSArray *subpath = inkList.firstObject;
+  if (![subpath isKindOfClass:[NSArray class]] || subpath.count < 2 || subpath.count != widths.count) {
+    [super drawWithBox:box inContext:context];
+    return;
+  }
+
+  NSUInteger count = subpath.count;
+  CGPoint *points = calloc(count, sizeof(CGPoint));
+  CGFloat *widthValues = calloc(count, sizeof(CGFloat));
+  if (!points || !widthValues) {
+    free(points); free(widthValues);
+    [super drawWithBox:box inContext:context];
+    return;
+  }
+  for (NSUInteger i = 0; i < count; i++) {
+    id point = subpath[i];
+    points[i] = [point isKindOfClass:[NSValue class]] ? [point CGPointValue] : CGPointZero;
+    widthValues[i] = [widths[i] doubleValue];
+  }
+
+  UIBezierPath *outline = ZIInkVariableWidthPath(points, widthValues, (NSInteger)count, (float)smoothing);
+  free(points);
+  free(widthValues);
+
+  if (outline && !outline.isEmpty) {
+    CGContextSaveGState(context);
+    CGContextSetFillColorWithColor(context, (self.color ?: [UIColor blackColor]).CGColor);
+    CGContextAddPath(context, outline.CGPath);
+    CGContextFillPath(context);
+    CGContextRestoreGState(context);
+  }
+}
+
+@end
+
 @interface ZIFilledInkAnnotation : PDFAnnotation
 @end
 
@@ -1070,11 +1131,14 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
 
   [self.currentStrokePoints removeAllObjects];
   [self.currentStrokePoints addObject:[NSValue valueWithCGPoint:point]];
+  if (!self.currentStrokeWidths) self.currentStrokeWidths = [NSMutableArray array];
+  [self.currentStrokeWidths removeAllObjects];
 
   self.lastStrokePoint = point;
   self.lastStrokeIntensity = 1.0;
   self.activeStrokeWidth = [self dynamicStrokeWidthWithIntensity:self.lastStrokeIntensity];
   self.currentStrokePath.lineWidth = self.activeStrokeWidth;
+  [self.currentStrokeWidths addObject:@(self.activeStrokeWidth)];
 
   // 创建实时绘制层
   self.currentStrokeLayer = [CAShapeLayer layer];
@@ -1114,10 +1178,37 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
                                  (self.lastStrokePoint.y + point.y) * 0.5);
   [self.currentStrokePath addQuadCurveToPoint:midPoint controlPoint:self.lastStrokePoint];
   [self.currentStrokePoints addObject:[NSValue valueWithCGPoint:point]];
+  [self.currentStrokeWidths addObject:@(self.activeStrokeWidth)];
 
-  self.currentStrokeLayer.path = self.currentStrokePath.CGPath;
+  // 实时预览也走变宽轮廓：否则松手瞬间会从「定宽线」跳成「有笔锋的块」。
+  [self updateVariableStrokePreview];
   self.lastStrokePoint = point;
   self.lastStrokeIntensity = intensity;
+}
+
+- (void)updateVariableStrokePreview
+{
+  NSUInteger count = self.currentStrokePoints.count;
+  if (count < 2 || self.currentStrokeWidths.count != count || !self.currentStrokeLayer) return;
+
+  CGPoint *points = calloc(count, sizeof(CGPoint));
+  CGFloat *widths = calloc(count, sizeof(CGFloat));
+  if (!points || !widths) { free(points); free(widths); return; }
+  for (NSUInteger i = 0; i < count; i++) {
+    points[i] = [self.currentStrokePoints[i] CGPointValue];
+    widths[i] = [self.currentStrokeWidths[i] doubleValue];
+  }
+  float smoothing = (float)ZIInkParamsFromToolConfig(self.toolConfigDictionary,
+                                                    self.currentStrokeWidth).smoothing;
+  UIBezierPath *outline = ZIInkVariableWidthPath(points, widths, (NSInteger)count, smoothing);
+  free(points);
+  free(widths);
+  if (!outline || outline.isEmpty) return;
+
+  self.currentStrokeLayer.path = outline.CGPath;
+  self.currentStrokeLayer.fillColor = [self.currentStrokeColor colorWithAlphaComponent:self.currentStrokeOpacity].CGColor;
+  self.currentStrokeLayer.strokeColor = [UIColor clearColor].CGColor;
+  self.currentStrokeLayer.lineWidth = 0;
 }
 
 - (void)endDrawingOnPage:(PDFPage *)page
@@ -1134,38 +1225,54 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   // iOS 的 designated initializer 是三参数版本；boundsForBox: 是方法不是属性，
   // 必须用 [page boundsForBox:...] 调用。
   CGRect mediaBox = [page boundsForBox:kPDFDisplayBoxMediaBox];
-  PDFAnnotation *annotation = [[PDFAnnotation alloc] initWithBounds:mediaBox
-                                                            forType:PDFAnnotationSubtypeInk
-                                                    withProperties:nil];
+  BOOL hasPerPointWidths = self.currentStrokeWidths.count == self.currentStrokePoints.count
+      && self.currentStrokeWidths.count >= 2;
+  Class annotationClass = hasPerPointWidths ? [ZIVariableInkAnnotation class] : [PDFAnnotation class];
+  PDFAnnotation *annotation = [[annotationClass alloc] initWithBounds:mediaBox
+                                                              forType:PDFAnnotationSubtypeInk
+                                                      withProperties:nil];
   annotation.color = [self.currentStrokeColor colorWithAlphaComponent:self.currentStrokeOpacity];
 
   PDFBorder *border = [[PDFBorder alloc] init];
   border.lineWidth = self.activeStrokeWidth > 0 ? self.activeStrokeWidth : self.currentStrokeWidth;
   annotation.border = border;
-
-  // 笔迹路径必须用 PDFKit 官方的 addBezierPath: 写入（路径点位于注释空间）。
-  // 早期写法是把「点数组的数组」直接 setValue:forAnnotationKey:PDFAnnotationKeyInklist，
-  // 那样 PDFKit 内部 +[PDFAnnotationDrawing createCGPathArrayWithBezierPaths:] 拿到的是
-  // NSValue 数组而不是 UIBezierPath，会抛
-  // 「-[__NSArrayM CGPath]: unrecognized selector sent to instance」把整个 App 打崩。
   annotation.bounds = mediaBox;
-  UIBezierPath *inkPath = [UIBezierPath bezierPath];
-  inkPath.lineWidth = border.lineWidth;
-  inkPath.lineCapStyle = kCGLineCapRound;
-  inkPath.lineJoinStyle = kCGLineJoinRound;
-  for (NSUInteger i = 0; i < self.currentStrokePoints.count; i++) {
-    CGPoint point = [self.currentStrokePoints[i] CGPointValue];
-    if (i == 0) {
-      [inkPath moveToPoint:point];
-    } else {
-      [inkPath addLineToPoint:point];
+
+  if (hasPerPointWidths) {
+    // Inklist 用原始落笔点（非曲线采样点），这样 widths 与点一一对应；
+    // 变宽由 ZIVariableInkAnnotation 在绘制时重建轮廓。
+    NSMutableArray *pointValues = [NSMutableArray arrayWithCapacity:self.currentStrokePoints.count];
+    CGFloat maxWidth = 0;
+    for (NSUInteger i = 0; i < self.currentStrokePoints.count; i++) {
+      [pointValues addObject:self.currentStrokePoints[i]];
+      maxWidth = MAX(maxWidth, [self.currentStrokeWidths[i] doubleValue]);
+    }
+    [annotation setValue:@[pointValues] forAnnotationKey:PDFAnnotationKeyInklist];
+    border.lineWidth = MAX(0.5, maxWidth);
+    annotation.bounds = CGRectInset(mediaBox, 0, 0);
+  } else {
+    // 笔迹路径必须用 PDFKit 官方的 addBezierPath: 写入（路径点位于注释空间）。
+    // 早期写法是把「点数组的数组」直接 setValue:forAnnotationKey:PDFAnnotationKeyInklist，
+    // 那样 PDFKit 内部 +[PDFAnnotationDrawing createCGPathArrayWithBezierPaths:] 拿到的是
+    // NSValue 数组而不是 UIBezierPath，会抛
+    // 「-[__NSArrayM CGPath]: unrecognized selector sent to instance」把整个 App 打崩。
+    UIBezierPath *inkPath = [UIBezierPath bezierPath];
+    inkPath.lineWidth = border.lineWidth;
+    inkPath.lineCapStyle = kCGLineCapRound;
+    inkPath.lineJoinStyle = kCGLineJoinRound;
+    for (NSUInteger i = 0; i < self.currentStrokePoints.count; i++) {
+      CGPoint point = [self.currentStrokePoints[i] CGPointValue];
+      if (i == 0) {
+        [inkPath moveToPoint:point];
+      } else {
+        [inkPath addLineToPoint:point];
+      }
+    }
+    if (inkPath.isEmpty == NO) {
+      [annotation addBezierPath:inkPath];
     }
   }
-  if (inkPath.isEmpty == NO) {
-    [annotation addBezierPath:inkPath];
-  }
 
-  // ✅ 确保注释正确添加到页面
   [page addAnnotation:annotation];
   [self.inkAnnotations addObject:annotation];
 
@@ -1176,6 +1283,24 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
 
   // 发送笔迹提交事件
   NSString *strokeId = [[NSUUID UUID] UUIDString];
+  CGFloat cr, cg, cb, ca;
+  [self.currentStrokeColor getRed:&cr green:&cg blue:&cb alpha:&ca];
+  NSInteger argb = ((NSInteger)(ca * 255) << 24) | ((NSInteger)(cr * 255) << 16)
+      | ((NSInteger)(cg * 255) << 8) | (NSInteger)(cb * 255);
+  NSMutableDictionary *strokeMeta = [@{
+    @"id": strokeId,
+    @"color": @(argb),
+    @"width": @(self.activeStrokeWidth > 0 ? self.activeStrokeWidth : self.currentStrokeWidth),
+  } mutableCopy];
+  if (hasPerPointWidths) {
+    strokeMeta[@"widths"] = [self.currentStrokeWidths copy];
+    strokeMeta[@"smoothing"] = @(ZIInkParamsFromToolConfig(self.toolConfigDictionary,
+                                                           self.currentStrokeWidth).smoothing);
+  }
+  NSData *metaData = [NSJSONSerialization dataWithJSONObject:strokeMeta options:0 error:NULL];
+  if (metaData) {
+    annotation.contents = [[NSString alloc] initWithData:metaData encoding:NSUTF8StringEncoding];
+  }
   [self sendStrokeCommittedEvent:strokeId];
   [self sendHistoryStateChangeEvent];
   annotation.userName = strokeId; // Use userName (/T key) to store a unique ID
@@ -1189,6 +1314,7 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   self.activeStrokeWidth = 0;
   self.lastStrokePoint = CGPointZero;
   [self.currentStrokePoints removeAllObjects];
+  [self.currentStrokeWidths removeAllObjects];
 }
 
 // 橡皮擦操作
@@ -1927,11 +2053,12 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   // NSJSONSerialization 解析出 strokeId/color/width，若这里塞裸 UUID，
   // 那一侧就会解析失败并把笔迹整条丢掉 —— 也就是「画完 → 保存 → 再打开，
   // 墨迹没了」。套索选中操作按 id 匹配注释，也依赖这个字段。
-  NSData *metaData = [NSJSONSerialization dataWithJSONObject:@{
+  NSMutableDictionary *strokeMeta = [@{
     @"id": strokeId,
     @"color": color ?: @"#000000",
     @"width": @(width),
-  } options:0 error:NULL];
+  } mutableCopy];
+  NSData *metaData = [NSJSONSerialization dataWithJSONObject:strokeMeta options:0 error:NULL];
   if (metaData) {
     annotation.contents = [[NSString alloc] initWithData:metaData encoding:NSUTF8StringEncoding];
   }
@@ -2064,6 +2191,10 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
           if ([meta isKindOfClass:[NSDictionary class]]) {
             if (meta[@"fill"] != nil) strokeObj[@"fill"] = @([meta[@"fill"] boolValue]);
             if (meta[@"shape"] != nil) strokeObj[@"shape"] = meta[@"shape"];
+            if ([meta[@"widths"] isKindOfClass:[NSArray class]]) {
+              strokeObj[@"widths"] = meta[@"widths"];
+              if (meta[@"smoothing"] != nil) strokeObj[@"smoothing"] = meta[@"smoothing"];
+            }
           }
         }
 
@@ -2252,9 +2383,12 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
 
       for (NSDictionary *strokeData in strokesArray) {
         @try {
-          // 创建 PDFAnnotation；填充形状必须用子类，基类只会描边。
+          // 创建 PDFAnnotation；填充形状/逐点变宽都必须用子类，基类只会定宽描边。
           BOOL wantsFill = [strokeData[@"fill"] boolValue];
-          Class annotationClass = wantsFill ? [ZIFilledInkAnnotation class] : [PDFAnnotation class];
+          NSArray *savedWidths = [strokeData[@"widths"] isKindOfClass:[NSArray class]] ? strokeData[@"widths"] : nil;
+          BOOL wantsVariable = savedWidths.count >= 2;
+          Class annotationClass = wantsVariable ? [ZIVariableInkAnnotation class]
+              : (wantsFill ? [ZIFilledInkAnnotation class] : [PDFAnnotation class]);
           PDFAnnotation *annotation = [[annotationClass alloc] initWithBounds:CGRectZero forType:PDFAnnotationSubtypeInk withProperties:nil];
 
           // 解析路径数据
@@ -2301,11 +2435,17 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
             });
 
             if (points.count > 0) {
-              // 必须用 addBezierPath: 让 PDFKit 自己生成内部 CGPath 数组。
-              // 旧写法把 NSValue 点数组直接塞进 /Inklist，PDFKit 绘制时
-              // +[PDFAnnotationDrawing createCGPathArrayWithBezierPaths:] 会对
-              // NSArray 发 CGPath 消息，整机 SIGABRT 崩溃。
-              [annotation addBezierPath:path];
+              if (wantsVariable && points.count == savedWidths.count) {
+                // 变宽笔迹不能用 addBezierPath（它会把 /Inklist 变成系统曲线采样点，
+                // 与 widths 对不上）；直接写原始点数组，由子类绘制轮廓。
+                [annotation setValue:@[points] forAnnotationKey:PDFAnnotationKeyInklist];
+              } else {
+                // 必须用 addBezierPath: 让 PDFKit 自己生成内部 CGPath 数组。
+                // 旧写法把 NSValue 点数组直接塞进 /Inklist，PDFKit 绘制时
+                // +[PDFAnnotationDrawing createCGPathArrayWithBezierPaths:] 会对
+                // NSArray 发 CGPath 消息，整机 SIGABRT 崩溃。
+                [annotation addBezierPath:path];
+              }
 
               // 计算边界框
               CGRect bounds = path.bounds;
@@ -2328,6 +2468,10 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
               if (wantsFill) {
                 metaDict[@"fill"] = @YES;
                 if (strokeData[@"shape"] != nil) metaDict[@"shape"] = strokeData[@"shape"];
+              }
+              if (wantsVariable && points.count == savedWidths.count) {
+                metaDict[@"widths"] = savedWidths;
+                if (strokeData[@"smoothing"] != nil) metaDict[@"smoothing"] = strokeData[@"smoothing"];
               }
               NSData *meta = [NSJSONSerialization dataWithJSONObject:metaDict options:0 error:NULL];
               if (meta) {
