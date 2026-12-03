@@ -14,6 +14,33 @@
 
 #define WORLD_SIZE 100000.0
 
+/// UIPanGestureRecognizer 不暴露 force/altitude；子类在 touchesMoved 里顺手取样。
+/// 只对 Pencil 生效，手指恒按 1.0 处理，避免触摸屏无压感时笔迹忽粗忽细。
+@interface ZIPressurePanGestureRecognizer : UIPanGestureRecognizer
+@property (nonatomic, assign) BOOL zipPencilActive;
+@property (nonatomic, assign) CGFloat zipForce;
+@property (nonatomic, assign) CGFloat zipAltitudeAngle;
+@end
+
+@implementation ZIPressurePanGestureRecognizer
+- (void)captureTouch:(NSSet<UITouch *> *)touches {
+  UITouch *touch = [touches anyObject];
+  if (touch.type == UITouchTypePencil) {
+    self.zipPencilActive = YES;
+    self.zipForce = touch.force;
+    self.zipAltitudeAngle = touch.altitudeAngle;
+  }
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [self captureTouch:touches];
+  [super touchesBegan:touches withEvent:event];
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  [self captureTouch:touches];
+  [super touchesMoved:touches withEvent:event];
+}
+@end
+
 @interface NativeInfiniteCanvasView () <MTKViewDelegate, UITextViewDelegate, UIGestureRecognizerDelegate>
 
 @property (nonatomic, strong) MTKView *metalView;
@@ -27,6 +54,9 @@
 @property (nonatomic, strong) NSMutableArray *currentStroke;
 @property (nonatomic, strong) NSMutableArray<NSNumber *> *currentStrokeWidths;
 @property (nonatomic, strong) CAShapeLayer *strokePreviewLayer;
+@property (nonatomic, assign) BOOL currentInputIsPencil;
+@property (nonatomic, assign) CGFloat currentInputForce;
+@property (nonatomic, assign) CGFloat currentInputTilt;
 @property (nonatomic, assign) CGPoint lastStrokePoint;
 @property (nonatomic, assign) CGFloat lastStrokeIntensity;
 @property (nonatomic, assign) CGFloat activeStrokeWidth;
@@ -221,7 +251,7 @@ static const CGFloat kUnifiedMaxScale = 4.0;
 
 - (void)setupGestures {
   UIPinchGestureRecognizer *pinch = [[UIPinchGestureRecognizer alloc] initWithTarget:self action:@selector(handlePinch:)];
-  UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
+  ZIPressurePanGestureRecognizer *pan = [[ZIPressurePanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePan:)];
   pinch.delegate = self;
   pan.delegate = self;
   pan.minimumNumberOfTouches = 1;
@@ -290,6 +320,15 @@ static const CGFloat kUnifiedMaxScale = 4.0;
 
 - (void)handlePan:(UIPanGestureRecognizer *)gesture {
   CGPoint location = [gesture locationInView:self];
+  if ([gesture isKindOfClass:[ZIPressurePanGestureRecognizer class]]) {
+    ZIPressurePanGestureRecognizer *pressureGesture = (ZIPressurePanGestureRecognizer *)gesture;
+    self.currentInputIsPencil = pressureGesture.zipPencilActive;
+    self.currentInputForce = MAX(0.0, MIN(1.0, pressureGesture.zipForce));
+    CGFloat altitude = pressureGesture.zipAltitudeAngle;
+    if (altitude <= 0.0 || altitude > M_PI_2) altitude = M_PI_2;
+    // 0 = 垂直握笔，1 = 接近平贴；与 InkCore 的 tilt 项同向。
+    self.currentInputTilt = MAX(0.0, MIN(1.0, 1.0 - altitude / M_PI_2));
+  }
   BOOL drawingMode = [self isDrawingToolActive];
 
   if (!drawingMode) {
@@ -718,7 +757,20 @@ static NSInteger ZIClampHistoryIndex(NSInteger index, NSInteger count) {
 - (CGFloat)dynamicStrokeWidthWithIntensity:(CGFloat)intensity
 {
   CGFloat minWidth = MAX(0.6, self.currentStrokeWidth * 0.45);
-  return MAX(minWidth, self.currentStrokeWidth * [self clampedStrokeIntensity:intensity]);
+  CGFloat width = self.currentStrokeWidth * [self clampedStrokeIntensity:intensity];
+
+  // Pencil 才应用压感/侧锋；参数开关沿用 toolConfig（与 Android InkCore 同语义）。
+  BOOL pressureEnabled = self.toolConfigDictionary[@"pressureEnabled"] != nil
+    ? [self.toolConfigDictionary[@"pressureEnabled"] boolValue] : YES;
+  BOOL tiltEnabled = self.toolConfigDictionary[@"tiltEnabled"] != nil
+    ? [self.toolConfigDictionary[@"tiltEnabled"] boolValue] : YES;
+  if (self.currentInputIsPencil && pressureEnabled) {
+    width *= 0.35 + 0.65 * self.currentInputForce;
+  }
+  if (self.currentInputIsPencil && tiltEnabled) {
+    width *= 1.0 + 0.25 * self.currentInputTilt;
+  }
+  return MAX(minWidth, width);
 }
 
 - (CGFloat)strokeIntensityForSpeed:(CGFloat)speed

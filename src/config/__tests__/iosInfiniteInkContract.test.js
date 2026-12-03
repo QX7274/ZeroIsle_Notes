@@ -40,4 +40,12 @@ describe('iOS 无限画布 InkCore 接入', () => {
     expect(source).toContain('raw[@"widths"]');
     expect(source).toContain('widthValues');
   });
+
+  it('Pencil 压感/侧锋进入线宽，且受 toolConfig 开关控制', () => {
+    expect(source).toContain('ZIPressurePanGestureRecognizer');
+    expect(source).toContain('UITouchTypePencil');
+    expect(source).toContain('pressureEnabled');
+    expect(source).toContain('tiltEnabled');
+    expect(source).toContain('0.35 + 0.65 * self.currentInputForce');
+  });
 });
