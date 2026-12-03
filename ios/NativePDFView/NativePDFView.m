@@ -66,6 +66,7 @@
 @property (nonatomic, assign) CGPoint shapeStartPoint;
 @property (nonatomic, strong) CAShapeLayer *shapePreviewLayer;
 @property (nonatomic, strong) NSString *currentShape;
+@property (nonatomic, assign) BOOL shapeFillEnabled;
 
 // 激光笔
 @property (nonatomic, strong) CAShapeLayer *laserLayer;
@@ -141,6 +142,56 @@
   CGContextScaleCTM(context, 1.0, -1.0);
   CGContextDrawImage(context, self.bounds, self.image.CGImage);
   CGContextRestoreGState(context);
+}
+
+@end
+
+/**
+ * 可填充的墨迹注释。
+ *
+ * PDFKit 的 Ink 注释只会描边，`shapeFillEnabled` 在 iOS PDF 上因此一直无效。
+ * 公开 API 里唯一能自定义绘制的是覆写 drawWithBox:inContext:；这里在 super
+ * 描边之前按 /Inklist 重建路径填充，于是「填充 + 描边」都能随注释移动/删除/撤销，
+ * 不需要额外维护一层与 PDFKit 同步的覆盖视图。
+ */
+@interface ZIFilledInkAnnotation : PDFAnnotation
+@end
+
+@implementation ZIFilledInkAnnotation
+
+- (void)drawWithBox:(PDFDisplayBox)box inContext:(CGContextRef)context
+{
+  NSArray *inkList = [self valueForAnnotationKey:PDFAnnotationKeyInklist];
+  if ([inkList isKindOfClass:[NSArray class]] && inkList.count > 0) {
+    UIBezierPath *fillPath = [UIBezierPath bezierPath];
+    for (id subpath in (NSArray *)inkList) {
+      if (![subpath isKindOfClass:[NSArray class]] || [(NSArray *)subpath count] == 0) continue;
+      BOOL first = YES;
+      for (id point in (NSArray *)subpath) {
+        CGPoint p;
+        if ([point isKindOfClass:[NSValue class]]) {
+          p = [(NSValue *)point CGPointValue];
+        } else if ([point isKindOfClass:[NSArray class]] && [(NSArray *)point count] >= 2) {
+          p = CGPointMake([[(NSArray *)point objectAtIndex:0] doubleValue],
+                          [[(NSArray *)point objectAtIndex:1] doubleValue]);
+        } else {
+          continue;
+        }
+        if (first) { [fillPath moveToPoint:p]; first = NO; }
+        else { [fillPath addLineToPoint:p]; }
+      }
+      [fillPath closePath];
+    }
+    if (!fillPath.isEmpty) {
+      CGContextSaveGState(context);
+      CGContextSetFillColorWithColor(context, (self.color ?: [UIColor blackColor]).CGColor);
+      CGContextAddPath(context, fillPath.CGPath);
+      CGContextFillPath(context);
+      CGContextRestoreGState(context);
+    }
+  }
+  // 描边交给 PDFKit，保证与未填充形状的线宽/端点完全一致。
+  [super drawWithBox:box inContext:context];
 }
 
 @end
@@ -785,6 +836,10 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   // 根据配置更新工具设置
   if (config[@"shape"]) {
     self.currentShape = config[@"shape"];
+  }
+  if (config[@"fill"] != nil) {
+    self.shapeFillEnabled = [config[@"fill"] boolValue];
+    self.shapePreviewLayer.fillColor = self.shapeFillEnabled ? self.currentStrokeColor.CGColor : nil;
   }
   // 手感面板的宽度/透明度此前在 PDF 端被完全忽略；这里至少让二者对
   // 后续笔画生效（PDFKit 墨迹不支持逐点笔锋，压感/收锋仍由分页画布承担）。
@@ -1489,7 +1544,7 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   // 创建形状预览层
   self.shapePreviewLayer = [CAShapeLayer layer];
   self.shapePreviewLayer.strokeColor = self.currentStrokeColor.CGColor;
-  self.shapePreviewLayer.fillColor = nil;
+  self.shapePreviewLayer.fillColor = self.shapeFillEnabled ? self.currentStrokeColor.CGColor : nil;
   self.shapePreviewLayer.lineWidth = self.currentStrokeWidth;
   self.shapePreviewLayer.lineCap = kCALineCapRound;
 
@@ -1515,9 +1570,11 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
 
   // 创建PDF墨迹注释（iOS 三参 init；boundsForBox: 用消息语法取）
   CGRect mediaBox = [page boundsForBox:kPDFDisplayBoxMediaBox];
-  PDFAnnotation *annotation = [[PDFAnnotation alloc] initWithBounds:mediaBox
-                                                            forType:PDFAnnotationSubtypeInk
-                                                    withProperties:nil];
+  // 填充形状用子类绘制；空心形状仍用系统 Ink 注释，避免改变既有外观。
+  Class annotationClass = self.shapeFillEnabled ? [ZIFilledInkAnnotation class] : [PDFAnnotation class];
+  PDFAnnotation *annotation = [[annotationClass alloc] initWithBounds:mediaBox
+                                                              forType:PDFAnnotationSubtypeInk
+                                                      withProperties:nil];
   annotation.color = [self.currentStrokeColor colorWithAlphaComponent:self.currentStrokeOpacity];
 
   // iOS 上没有 setPaths:，必须走 /Inklist 才能让形状真正显示出来
@@ -1534,8 +1591,24 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
   [self.shapePreviewLayer removeFromSuperlayer];
   self.shapePreviewLayer = nil;
 
-  // 通知RN层
+  // 把 id/颜色/线宽/填充标志落到 contents：导出再导入后仍知道这条是填充形状。
   NSString *strokeId = [[NSUUID UUID] UUIDString];
+  UIColor *color = self.currentStrokeColor;
+  CGFloat r, g, b, a;
+  [color getRed:&r green:&g blue:&b alpha:&a];
+  NSData *meta = [NSJSONSerialization dataWithJSONObject:@{
+    @"id": strokeId,
+    @"color": @((int)(((int)(a * 255) << 24) | ((int)(r * 255) << 16) | ((int)(g * 255) << 8) | (int)(b * 255))),
+    @"width": @(self.currentStrokeWidth),
+    @"fill": @(self.shapeFillEnabled),
+    @"shape": self.currentShape ?: @"line"
+  } options:0 error:NULL];
+  if (meta) {
+    annotation.contents = [[NSString alloc] initWithData:meta encoding:NSUTF8StringEncoding];
+  }
+  annotation.userName = strokeId;
+
+  // 通知RN层
   [self sendStrokeCommittedEvent:strokeId];
   [self sendHistoryStateChangeEvent];
 }
@@ -1983,6 +2056,17 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
         strokeObj[@"alpha"] = @((int)(a*255));
         strokeObj[@"pathData"] = pathData;
 
+        // 填充标志随 JSON 一起走；PDF 文件本身只存描边，应用内重开靠这份数据还原。
+        id rawContents = ann.contents;
+        if ([rawContents isKindOfClass:[NSString class]] && [(NSString *)rawContents length] > 0) {
+          NSData *metaData = [(NSString *)rawContents dataUsingEncoding:NSUTF8StringEncoding];
+          NSDictionary *meta = [NSJSONSerialization JSONObjectWithData:metaData options:0 error:NULL];
+          if ([meta isKindOfClass:[NSDictionary class]]) {
+            if (meta[@"fill"] != nil) strokeObj[@"fill"] = @([meta[@"fill"] boolValue]);
+            if (meta[@"shape"] != nil) strokeObj[@"shape"] = meta[@"shape"];
+          }
+        }
+
         [strokesArray addObject:strokeObj];
       }
 
@@ -2168,8 +2252,10 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
 
       for (NSDictionary *strokeData in strokesArray) {
         @try {
-          // 创建 PDFAnnotation
-          PDFAnnotation *annotation = [[PDFAnnotation alloc] initWithBounds:CGRectZero forType:PDFAnnotationSubtypeInk withProperties:nil];
+          // 创建 PDFAnnotation；填充形状必须用子类，基类只会描边。
+          BOOL wantsFill = [strokeData[@"fill"] boolValue];
+          Class annotationClass = wantsFill ? [ZIFilledInkAnnotation class] : [PDFAnnotation class];
+          PDFAnnotation *annotation = [[annotationClass alloc] initWithBounds:CGRectZero forType:PDFAnnotationSubtypeInk withProperties:nil];
 
           // 解析路径数据
           NSString *pathDataStr = strokeData[@"pathData"];
@@ -2234,11 +2320,16 @@ static const CGFloat kPDFOverlayGridStep = 20.0;
               if (![incomingId isKindOfClass:[NSString class]] || incomingId.length == 0) {
                 incomingId = [[NSUUID UUID] UUIDString];
               }
-              NSData *meta = [NSJSONSerialization dataWithJSONObject:@{
+              NSMutableDictionary *metaDict = [@{
                 @"id": incomingId,
                 @"color": colorInt ?: @0,
                 @"width": @(strokeWidth),
-              } options:0 error:NULL];
+              } mutableCopy];
+              if (wantsFill) {
+                metaDict[@"fill"] = @YES;
+                if (strokeData[@"shape"] != nil) metaDict[@"shape"] = strokeData[@"shape"];
+              }
+              NSData *meta = [NSJSONSerialization dataWithJSONObject:metaDict options:0 error:NULL];
               if (meta) {
                 annotation.contents = [[NSString alloc] initWithData:meta encoding:NSUTF8StringEncoding];
               }
