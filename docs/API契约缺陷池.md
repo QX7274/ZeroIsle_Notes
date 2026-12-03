@@ -240,3 +240,11 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - 错误分支 `error.response.data` 保持不动（那是真实 axios 错误响应）。
 
 测试：全量 Jest **124 套件 / 1114 用例通过**；ESLint 0 error；契约 `total=300 ok=299 miss=0 double=0 slash=0 root_only=1`。
+
+### 第十四轮补充：搜索与社区返回
+
+- `src/services/api/searchApi.js`：`/search/search/query/` 返回 DRF 裸结果对象，原先 11 处 `response.data` 全部拿 `undefined`；统一改为 `unwrapResponse(response)`，基础/高级/语义/文本/语音/图片搜索与建议、历史现在能返回真实数据。
+- `src/services/api/communityApi.js`：通知列表、单条已读、全部已读 3 处同样修正；帖子列表原本已直接返回 `response`，保持一致。
+- 全仓 `src/services` 中成功分支的 `data: response.data` 已清零（仅 `utils.handleApiResponse` 保留，用于显式处理 axios 响应对象）。
+
+测试：全量 Jest **124 套件 / 1114 用例通过**；契约 `total=300 ok=299 miss=0 double=0 slash=0 root_only=1`。

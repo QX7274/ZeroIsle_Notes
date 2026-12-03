@@ -3,6 +3,7 @@
  * 提供社区相关的API调用，包括帖子、评论、点赞、关注等功能
  */
 import instance from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 // 统一改为使用 src/config/api.js 提供的端点（baseURL 已包含 /api/v1 前缀）
 import { API_ENDPOINTS } from '../../config/api';
 import realmService from '../database/realmService';
@@ -21,7 +22,7 @@ export const getPosts = async (params = {}, requestOptions = {}) => {
         suppressGlobalErrorUI: Boolean(requestOptions.suppressGlobalErrorUI),
       },
     });
-    // apiClient 响应拦截器已返回 response.data，这里直接用 response
+    // apiClient 响应拦截器已返回 unwrapResponse(response)，这里直接用 response
     return {
       success: true,
       data: response,
@@ -580,7 +581,7 @@ export const getUserNotifications = async (params = {}) => {
     const response = await instance.get(API_ENDPOINTS.COMMUNITY.NOTIFICATIONS, { params });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -597,7 +598,7 @@ export const markNotificationAsRead = async (id) => {
     const response = await instance.post(API_ENDPOINTS.COMMUNITY.MARK_NOTIFICATION_READ(id));
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -613,7 +614,7 @@ export const markAllNotificationsAsRead = async () => {
     const response = await instance.post(`${API_ENDPOINTS.COMMUNITY.NOTIFICATIONS}mark_all_as_read/`);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;

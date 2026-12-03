@@ -2,6 +2,7 @@
  * 搜索API服务
  */
 import apiClient from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../constants/api';
 import realmService from '../database/realmService';
 
@@ -21,7 +22,7 @@ export const search = async (query, params = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -40,7 +41,7 @@ export const advancedSearch = async (searchParams) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -61,7 +62,7 @@ export const semanticSearch = async (query, params = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -85,7 +86,7 @@ export const searchByTags = async (tags, params = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -110,7 +111,7 @@ export const getSearchSuggestions = async (query, limit = 5) => {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (onlineError) {
       console.log('在线获取搜索建议失败，尝试离线生成建议:', onlineError.message);
@@ -181,7 +182,7 @@ export const textSearch = async (query, params = {}) => {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (onlineError) {
       console.log('在线搜索失败，尝试离线搜索:', onlineError.message);
@@ -250,7 +251,7 @@ export const voiceSearch = async (audioBase64, params = {}) => {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (onlineError) {
       console.log('在线语音搜索失败:', onlineError.message);
@@ -277,7 +278,7 @@ export const imageSearch = async (imageBase64, params = {}) => {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (onlineError) {
       console.log('在线图像搜索失败:', onlineError.message);
@@ -303,7 +304,7 @@ export const getSearchHistory = async (limit = 10, scope = 'home') => {
       });
       return {
         success: true,
-        data: response.data,
+        data: unwrapResponse(response),
       };
     } catch (onlineError) {
       console.log('在线获取搜索历史失败，尝试从本地获取:', onlineError.message);
@@ -336,7 +337,7 @@ export const clearSearchHistory = async () => {
     const response = await apiClient.delete(API_ENDPOINTS.SEARCH.CLEAR_HISTORY);
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
@@ -357,7 +358,7 @@ export const knowledgeGraphSearch = async (query, params = {}) => {
     });
     return {
       success: true,
-      data: response.data,
+      data: unwrapResponse(response),
     };
   } catch (error) {
     throw error;
