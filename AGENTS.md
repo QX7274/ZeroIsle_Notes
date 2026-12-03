@@ -119,6 +119,11 @@ Rules that are easy to get wrong:
   hits the DRF router root (returns a link dict, not data).
 - `src/constants/api.js` must keep every key the three services reference; a missing key makes
   `API_ENDPOINTS.X.Y` undefined and `instance.get(undefined)` throws.
+- `apiClient` returns the **payload** for normal responses (a bare array/object), but returns the
+  axios response for `{code,message,data}` envelopes. Never assume `response.data`; use
+  `unwrapResponse` from `src/services/api/unwrapResponse.js` (axios response = has `config` and a
+  numeric `status`). Assuming `.data` silently yields `undefined` (empty lists, undefined fields).
+  `error.response.data` is different and stays as-is.
 
 Gate (do this after any endpoint/service change):
 ```bash
