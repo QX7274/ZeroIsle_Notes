@@ -248,3 +248,15 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - 全仓 `src/services` 中成功分支的 `data: response.data` 已清零（仅 `utils.handleApiResponse` 保留，用于显式处理 axios 响应对象）。
 
 测试：全量 Jest **124 套件 / 1114 用例通过**；契约 `total=300 ok=299 miss=0 double=0 slash=0 root_only=1`。
+
+## 第十五轮已修复（笔记分享统计 / 访问日志 / 重置链接）
+
+- **后端** `backend/notes/views/share.py` 新增三个真实 action（此前客户端只能显式 reject）：
+  - `GET /notes/shares/{id}/stats/`：返回 `view_count` / `max_view_count` / `remaining_views` / `unique_visitors` / `access_log_count` / `last_accessed_at` / `is_active` / `is_expired` / `is_view_limit_reached`。
+  - `GET /notes/shares/{id}/access-logs/?page=&page_size=`：按时间倒序分页返回访问日志（`timestamp` / `ip` / `user_agent`）。
+  - `POST /notes/shares/{id}/reset-link/`：为 `share_type='link'` 的分享重新生成 `share_code`；非链接分享返回 400。
+- 统计与重置逻辑放在 `backend/notes/services/share_service.py`：`get_share_stats`、`get_access_logs`、`reset_share_link`，便于不经过 HTTP 测试。
+- **客户端** `src/services/api/noteShareApi.js`：`resetShareLink` / `getNoteShareStats` / `getShareAccessLogs` 从“后端暂不支持”改为真实调用；`NoteShareDialog` 现有“重置链接”按钮因此真正生效。
+- 新增 `backend/notes/tests/test_share_actions.py`（4 用例：统计、日志倒序分页、重置分享码、非链接拒绝）；更新 `src/services/api/noteShareApi.test.js` 三条断言。
+
+测试：`backend/notes/tests` **97 passed, 3 skipped**；`noteShareApi.test.js` 10 passed；契约 `total=303 ok=302 miss=0 double=0 slash=0 root_only=1`。

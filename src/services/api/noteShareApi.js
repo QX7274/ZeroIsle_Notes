@@ -43,9 +43,6 @@ const ACCESS_TYPE_TO_SHARE_TYPE = {
   user: 'user',
 };
 
-const unsupported = (feature) =>
-  Promise.reject(new Error(`后端暂不支持${feature}（见 docs/API契约缺陷池.md）`));
-
 /**
  * 获取笔记的分享列表
  * GET /notes/shares/?note_id=<serverId>
@@ -156,19 +153,32 @@ export const revokeNoteShare = (shareId) => {
 };
 
 /**
- * 重置分享链接 —— 后端无此端点（无 reset-link action）。
- * @returns {Promise<never>}
+ * 重置分享链接（后端 reset-link action，仅 link 分享）
+ * POST /notes/shares/{id}/reset-link/
+ * @param {string} shareId
+ * @returns {Promise}
  */
-export const resetShareLink = () => unsupported('重置分享链接');
+export const resetShareLink = (shareId) => {
+  return apiClient.post(`/notes/shares/${shareId}/reset-link/`);
+};
 
 /**
- * 获取分享统计 —— 后端无此端点（无 share-stats action）。
- * @returns {Promise<never>}
+ * 获取分享统计（后端 stats action）
+ * GET /notes/shares/{id}/stats/
+ * @param {string} shareId
+ * @returns {Promise}
  */
-export const getNoteShareStats = () => unsupported('分享统计');
+export const getNoteShareStats = (shareId) => {
+  return apiClient.get(`/notes/shares/${shareId}/stats/`);
+};
 
 /**
- * 获取分享访问记录 —— 后端无此端点（无 access-logs action）。
- * @returns {Promise<never>}
+ * 获取分享访问记录（后端 access-logs action）
+ * GET /notes/shares/{id}/access-logs/?page=&page_size=
+ * @param {string} shareId
+ * @param {Object} params
+ * @returns {Promise}
  */
-export const getShareAccessLogs = () => unsupported('分享访问记录');
+export const getShareAccessLogs = (shareId, params = {}) => {
+  return apiClient.get(`/notes/shares/${shareId}/access-logs/`, {params});
+};

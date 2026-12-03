@@ -3,7 +3,7 @@
  * - 路径改到真实后端 /notes/shares/（非 /api/notes/...）；
  * - list 用 note_id 参数（share.py:44），值必须是 toServerNoteId 派生的 UUID；
  * - create body 用后端字段 note/share_type（serializers/share.py:56-57 / share.py:97）；
- * - reset-link / share-stats / access-logs 后端不存在，必须显式 reject。
+ * - reset-link / stats / access-logs 已由后端提供对应 action。
  */
 jest.mock('./apiClient', () => ({
   __esModule: true,
@@ -87,24 +87,20 @@ describe('noteShareApi 端点契约', () => {
     expect(api.post).toHaveBeenCalledWith('/notes/shares/share-2/revoke/');
   });
 
-  test('resetShareLink 后端不支持，显式 reject', async () => {
-    await expect(noteShareApi.resetShareLink('share-3')).rejects.toThrow(
-      /后端暂不支持/,
-    );
-    expect(api.post).not.toHaveBeenCalled();
+  test('resetShareLink 走 POST /notes/shares/{id}/reset-link/', async () => {
+    await noteShareApi.resetShareLink('share-3');
+    expect(api.post).toHaveBeenCalledWith('/notes/shares/share-3/reset-link/');
   });
 
-  test('getNoteShareStats 后端不支持，显式 reject', async () => {
-    await expect(noteShareApi.getNoteShareStats(LOCAL_ID)).rejects.toThrow(
-      /后端暂不支持/,
-    );
-    expect(api.get).not.toHaveBeenCalled();
+  test('getNoteShareStats 走 GET /notes/shares/{id}/stats/', async () => {
+    await noteShareApi.getNoteShareStats('share-4');
+    expect(api.get).toHaveBeenCalledWith('/notes/shares/share-4/stats/');
   });
 
-  test('getShareAccessLogs 后端不支持，显式 reject', async () => {
-    await expect(noteShareApi.getShareAccessLogs('share-4')).rejects.toThrow(
-      /后端暂不支持/,
-    );
-    expect(api.get).not.toHaveBeenCalled();
+  test('getShareAccessLogs 走分页 access-logs 接口', async () => {
+    await noteShareApi.getShareAccessLogs('share-5', {page: 2, page_size: 10});
+    expect(api.get).toHaveBeenCalledWith('/notes/shares/share-5/access-logs/', {
+      params: {page: 2, page_size: 10},
+    });
   });
 });

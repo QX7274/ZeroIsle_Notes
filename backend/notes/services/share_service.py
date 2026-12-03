@@ -259,6 +259,65 @@ class ShareService:
         return share.increment_view_count(request_meta)
 
     @staticmethod
+    def get_share_stats(share):
+        """汇总分享的真实访问统计（来自 access_logs / view_count）。"""
+        logs = share.access_logs or []
+        unique_ips = {
+            log.get('ip') for log in logs if log.get('ip') and log.get('ip') != 'unknown'
+        }
+        last_accessed_at = logs[-1].get('timestamp') if logs else None
+        return {
+            'share_id': str(share.id),
+            'share_type': share.share_type,
+            'view_count': share.view_count or 0,
+            'max_view_count': share.max_view_count,
+            'remaining_views': (
+                None
+                if not share.max_view_count
+                else max(share.max_view_count - (share.view_count or 0), 0)
+            ),
+            'unique_visitors': len(unique_ips),
+            'access_log_count': len(logs),
+            'last_accessed_at': last_accessed_at,
+            'is_active': share.is_active,
+            'is_expired': share.is_expired(),
+            'is_view_limit_reached': share.is_view_limit_reached(),
+        }
+
+    @staticmethod
+    def get_access_logs(share, page=1, page_size=20):
+        """按时间倒序返回分享访问日志（最新在前）。"""
+        try:
+            page = max(int(page), 1)
+        except (TypeError, ValueError):
+            page = 1
+        try:
+            page_size = min(max(int(page_size), 1), 100)
+        except (TypeError, ValueError):
+            page_size = 20
+
+        logs = list(reversed(share.access_logs or []))
+        total = len(logs)
+        start = (page - 1) * page_size
+        end = start + page_size
+        return {
+            'results': logs[start:end],
+            'total': total,
+            'page': page,
+            'page_size': page_size,
+        }
+
+    @staticmethod
+    def reset_share_link(share):
+        """为链接分享重新生成分享码；非链接分享返回 ValueError。"""
+        if share.share_type != 'link':
+            raise ValueError('只有链接分享可以重置分享链接')
+        share.share_code = ShareService._generate_unique_share_code()
+        share.updated_at = timezone.now()
+        share.save()
+        return share
+
+    @staticmethod
     def get_user_shares(user, note=None, active_only=True):
         """
         获取用户的分享列表

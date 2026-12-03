@@ -19,6 +19,16 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
+def _iso(value):
+    if not value:
+        return None
+    try:
+        return value.isoformat()
+    except AttributeError:
+        return str(value)
+
+
 class NoteShareViewSet(viewsets.ViewSet):
     """
     笔记分享视图集（优化版）
@@ -311,3 +321,65 @@ class NoteShareViewSet(viewsets.ViewSet):
                 {'error': '验证密码失败'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
+
+    @action(detail=True, methods=['get'])
+    def stats(self, request, pk=None):
+        """分享访问统计（真实 view_count / access_logs）。"""
+        try:
+            share = NoteShare.objects.get(id=pk, user=request.user)
+        except NoteShare.DoesNotExist:
+            return Response(
+                {"detail": "分享不存在或无权访问"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        data = ShareService.get_share_stats(share)
+        data['last_accessed_at'] = _iso(data.get('last_accessed_at'))
+        data['created_at'] = _iso(share.created_at)
+        data['expires_at'] = _iso(share.expires_at)
+        data['share_code'] = share.share_code
+        return Response(data)
+
+    @action(detail=True, methods=['get'], url_path='access-logs')
+    def access_logs(self, request, pk=None):
+        """分享访问日志（按时间倒序分页）。"""
+        try:
+            share = NoteShare.objects.get(id=pk, user=request.user)
+        except NoteShare.DoesNotExist:
+            return Response(
+                {"detail": "分享不存在或无权访问"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        page_data = ShareService.get_access_logs(
+            share,
+            page=request.query_params.get('page', 1),
+            page_size=request.query_params.get('page_size', 20),
+        )
+        page_data['results'] = [
+            {
+                'timestamp': _iso(log.get('timestamp')),
+                'ip': log.get('ip', 'unknown'),
+                'user_agent': log.get('user_agent', 'unknown'),
+            }
+            for log in page_data['results']
+        ]
+        return Response(page_data)
+
+    @action(detail=True, methods=['post'], url_path='reset-link')
+    def reset_link(self, request, pk=None):
+        """重置链接分享的分享码。"""
+        try:
+            share = NoteShare.objects.get(id=pk, user=request.user)
+        except NoteShare.DoesNotExist:
+            return Response(
+                {"detail": "分享不存在或无权访问"},
+                status=status.HTTP_404_NOT_FOUND
+            )
+
+        try:
+            share = ShareService.reset_share_link(share)
+        except ValueError as e:
+            return Response({"detail": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+        return Response(NoteShareSerializer(share).data)
