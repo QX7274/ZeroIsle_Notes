@@ -19,6 +19,7 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import { SkeletonBlock, SkeletonListCards } from '../../components/common/Skeleton';
 import { useTheme } from '../../context/ThemeContext';
 import { fetchKnowledgeBaseDetails } from '../../redux/slices/knowledgeBaseSlice';
+import knowledgeBaseApi from '../../services/api/knowledgeBaseApi';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import QATab from './QATab';
 import ContentTab from './ContentTab';
@@ -31,6 +32,38 @@ import { SPACING, FONT_SIZES, BORDER_RADIUS } from '../../utils/constants/dimens
 
 // 概览标签页
 const OverviewTab = ({ kb, styles }) => {
+  const [recentNodes, setRecentNodes] = useState([]);
+  const [recentError, setRecentError] = useState('');
+
+  useEffect(() => {
+    if (!kb?.id) {
+      return undefined;
+    }
+    let active = true;
+    setRecentError('');
+    knowledgeBaseApi
+      .getKnowledgeBaseNodes(kb.id, {page_size: 5})
+      .then(response => {
+        if (!active) {
+          return;
+        }
+        if (!response?.success) {
+          throw new Error(response?.message || '最近内容加载失败');
+        }
+        const payload = response.data;
+        const list = Array.isArray(payload) ? payload : payload?.results || [];
+        setRecentNodes(list.slice(0, 5));
+      })
+      .catch(error => {
+        if (active) {
+          setRecentError(error?.message || '最近内容加载失败，请稍后重试');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [kb?.id]);
+
   const StatCard = ({ icon, value, label, color }) => (
     <View style={[styles.statBox, { borderLeftColor: color }]}>
       <Icon name={icon} size={24} color={color} style={styles.statIcon} />
@@ -56,9 +89,22 @@ const OverviewTab = ({ kb, styles }) => {
           <StatCard icon="group" value={kb.memberCount ?? 1} label="成员" color={styles.statIcon.color} />
         </View>
       </View>
-       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>最近活动</Text>
-        <Text style={styles.description}>功能正在开发中...</Text>
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>最近内容</Text>
+        {recentError ? (
+          <Text style={styles.errorText}>{recentError}</Text>
+        ) : recentNodes.length === 0 ? (
+          <Text style={styles.description}>暂无知识节点</Text>
+        ) : (
+          recentNodes.map(node => (
+            <View key={node.id} style={styles.recentNodeRow}>
+              <Icon name="grain" size={16} color={styles.statIcon.color} />
+              <Text style={styles.recentNodeTitle} numberOfLines={1}>
+                {node.title || '未命名节点'}
+              </Text>
+            </View>
+          ))
+        )}
       </View>
     </ScrollView>
   );
@@ -278,6 +324,19 @@ const getStyles = (theme) => StyleSheet.create({
     fontSize: FONT_SIZES.medium,
     color: theme.colors.textSecondary,
     lineHeight: 22,
+  },
+  recentNodeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: SPACING.small,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.border,
+  },
+  recentNodeTitle: {
+    flex: 1,
+    marginLeft: SPACING.small,
+    fontSize: FONT_SIZES.medium,
+    color: theme.colors.text,
   },
   statsGrid: {
     flexDirection: 'row',
