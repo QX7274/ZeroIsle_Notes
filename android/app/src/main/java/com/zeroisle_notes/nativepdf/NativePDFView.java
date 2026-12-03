@@ -105,6 +105,8 @@ public class NativePDFView extends FrameLayout {
     private String currentTool = "pen";
     private int currentColor = Color.BLACK;
     private float currentStrokeWidth = 2.0f;
+    // 手写面板透明度（toolConfig.opacity）：PDF 端此前只把它当未知键丢弃。
+    private float currentStrokeOpacity = 1.0f;
     private JSONObject currentToolConfig = new JSONObject();
 
     // 工具栏覆盖层开关（标尺 / 网格）：由 setToolConfig 的 showRuler / showGrid 下发。
@@ -1533,6 +1535,8 @@ public class NativePDFView extends FrameLayout {
             } else if ("pencil".equals(currentTool)) {
                 currentPaint.setAlpha(179); // 70% opacity
             }
+            // 手写面板透明度叠加在工具默认 alpha 上；1.0 时保持原行为。
+            currentPaint.setAlpha(Math.round(currentPaint.getAlpha() * currentStrokeOpacity));
 
             lastPdfX = pdfX;
             lastPdfY = pdfY;
@@ -2331,6 +2335,9 @@ public class NativePDFView extends FrameLayout {
                 }
                 if (config.has("fill")) {
                     shapeFillEnabled = config.optBoolean("fill", shapeFillEnabled);
+                }
+                if (config.has("opacity")) {
+                    currentStrokeOpacity = (float) Math.max(0.0, Math.min(1.0, config.optDouble("opacity", currentStrokeOpacity)));
                 }
             } catch (JSONException e) {
                 Log.e(TAG, "解析工具配置失败", e);
