@@ -8,7 +8,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   Slider,
-  Platform,
 } from 'react-native';
 import { Text } from '../common/Typography';
 import { useTheme } from '../../context/ThemeContext';

@@ -8,9 +8,7 @@ import React, { useCallback, useState, useEffect } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   TouchableOpacity,
-  ScrollView,
   Modal,
   FlatList,
 } from 'react-native';
@@ -29,12 +27,10 @@ import {
 
 // 瀵煎叆API鏈嶅姟
 import * as knowledgeGraphApi from '../../services/api/knowledgeGraphApi';
-import autoClassificationApi from '../../services/api/autoClassificationApi';
 
 // 瀵煎叆甯搁噺鍜屽伐鍏峰嚱鏁?
 import { useTheme } from '../../context/ThemeContext';
 import { navigationRef, navigateHomeStackScreen } from '../../navigation/navigationRef';
-import { SPACING, TYPOGRAPHY } from '../../styles/constants';
 
 // 瀵煎叆缁勪欢
 import { Button, Loading, Toast } from '../../components/common';

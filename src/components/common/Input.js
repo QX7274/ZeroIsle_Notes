@@ -12,7 +12,6 @@ import Animated, {
   withTiming,
   withSpring,
   interpolateColor,
-  Easing,
 } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';

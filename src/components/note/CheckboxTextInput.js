@@ -5,7 +5,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   Text,
-  ScrollView,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
@@ -41,7 +40,7 @@ const CheckboxTextInput = React.forwardRef(({
 
   // 解析不同类型的内容
   const parseContent = useCallback((text) => {
-    if (!text) return [];
+    if (!text) {return [];}
 
     const lines = text.split('\n');
     return lines.map((line, index) => {
@@ -56,7 +55,7 @@ const CheckboxTextInput = React.forwardRef(({
           isChecked,
           content: content.trim(),
           originalLine: line,
-          lineIndex: index
+          lineIndex: index,
         };
       }
 
@@ -67,7 +66,7 @@ const CheckboxTextInput = React.forwardRef(({
           type: 'important',
           content: importantMatch[3].trim(),
           originalLine: line,
-          lineIndex: index
+          lineIndex: index,
         };
       }
 
@@ -78,7 +77,7 @@ const CheckboxTextInput = React.forwardRef(({
           type: 'reminder',
           content: reminderMatch[3].trim(),
           originalLine: line,
-          lineIndex: index
+          lineIndex: index,
         };
       }
 
@@ -87,7 +86,7 @@ const CheckboxTextInput = React.forwardRef(({
         type: 'text',
         content: line,
         originalLine: line,
-        lineIndex: index
+        lineIndex: index,
       };
     });
   }, [cardType]);
@@ -135,7 +134,7 @@ const CheckboxTextInput = React.forwardRef(({
   // 渲染复选框项目
   const renderCheckboxItem = (item) => {
     const { index, text, isChecked, isCanceled } = item;
-    
+
     let iconName, iconColor, textStyle;
     if (isChecked) {
       iconName = 'check-box';
@@ -190,7 +189,7 @@ const CheckboxTextInput = React.forwardRef(({
     lines.forEach((line, index) => {
       const checkboxMatch = line.match(/^__CHECKBOX_(\d+)__$/);
       if (checkboxMatch) {
-        const itemIndex = parseInt(checkboxMatch[1]);
+      const itemIndex = parseInt(checkboxMatch[1], 10);
         const item = checkboxItems.find(item => item.index === itemIndex);
         if (item) {
           elements.push(renderCheckboxItem(item));

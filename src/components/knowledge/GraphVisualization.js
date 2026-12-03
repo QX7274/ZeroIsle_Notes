@@ -12,13 +12,12 @@ import {
   Alert,
 } from 'react-native';
 import { Svg, G, Line, Circle, Text as SvgText, Path } from 'react-native-svg';
-import { PanGestureHandler, PinchGestureHandler, TapGestureHandler, State } from 'react-native-gesture-handler';
+import { PanGestureHandler, PinchGestureHandler } from 'react-native-gesture-handler';
 import Animated, {
   useAnimatedGestureHandler,
   useSharedValue,
   useAnimatedStyle,
   withTiming,
-  runOnJS,
 } from 'react-native-reanimated';
 import { colors } from '../../utils/constants/colors';
 import { interpolateHsl } from '../../utils/colorUtils';

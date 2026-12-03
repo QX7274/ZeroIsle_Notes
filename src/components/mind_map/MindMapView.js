@@ -11,11 +11,10 @@ import {
   PanResponder,
   Animated,
   Dimensions,
-  Platform,
   PixelRatio,
   TouchableOpacity,
 } from 'react-native';
-import Svg, { G, Circle, Rect, Path, Text as SvgText, Line, Defs, Marker, Pattern } from 'react-native-svg';
+import Svg, { G, Circle, Rect, Path, Text as SvgText, Line, Defs, Pattern } from 'react-native-svg';
 import { useTheme } from '../../context/ThemeContext';
 import mindMapLayoutUtils from '../../utils/mindMapLayoutUtils';
 

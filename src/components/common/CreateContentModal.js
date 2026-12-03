@@ -5,7 +5,7 @@ import {
   TouchableOpacity,
   StyleSheet,
   Platform,
-  Alert
+  Alert,
 } from 'react-native';
 import NetInfo from '@react-native-community/netinfo';
 import { Text } from './Typography';
@@ -42,7 +42,7 @@ const CreateContentModal = ({
   onCreateCanvas,
   onImportPPT,
   navigation,
-  onFileSelected
+  onFileSelected,
 }) => {
   const { colors } = useTheme();
   const [isProcessing, setIsProcessing] = useState(false);
@@ -242,17 +242,17 @@ const CreateContentModal = ({
 
   // 导入Markdown (txt/md/markdown)
   const handleImportMarkdown = async () => {
-    if (onImportMarkdown) { 
-      onImportMarkdown(); 
-      onClose(); 
-      return; 
+    if (onImportMarkdown) {
+      onImportMarkdown();
+      onClose();
+      return;
     }
     try {
       // 使用库内置常量：优先 plainText；若系统不展示 .md，则fallback 到 allFiles 再在客户端做扩展名校验
       let results = await DocumentPicker.pick({
         type: Platform.select({
           ios: ['net.daringfireball.markdown', DocumentPicker.types.plainText],
-          android: ['text/markdown', 'text/plain']
+          android: ['text/markdown', 'text/plain'],
         }),
         allowMultiSelection: false,
         mode: 'open',
@@ -260,14 +260,14 @@ const CreateContentModal = ({
       });
 
       // 如果用户选择了非预期扩展，或找不到 md，则允许用 allFiles 重新选择
-      const okExt = (name='') => /\.(md|markdown|txt)$/i.test(name);
+      const okExt = (name = '') => /\.(md|markdown|txt)$/i.test(name);
       if (!results || results.length === 0 || !okExt(results[0]?.name || results[0]?.fileCopyUri || '')) {
         try {
-          results = await DocumentPicker.pick({ 
-            type: [DocumentPicker.types.allFiles], 
-            allowMultiSelection: false, 
-            mode: 'open', 
-            copyTo: 'cachesDirectory' 
+          results = await DocumentPicker.pick({
+            type: [DocumentPicker.types.allFiles],
+            allowMultiSelection: false,
+            mode: 'open',
+            copyTo: 'cachesDirectory',
           });
         } catch (e) {
           // 用户取消 fallback，忽略
@@ -295,25 +295,25 @@ const CreateContentModal = ({
 
   // 导入PPT
   const handleImportPPT = async () => {
-    if (onImportPPT) { 
-      onImportPPT(); 
-      onClose(); 
-      return; 
+    if (onImportPPT) {
+      onImportPPT();
+      onClose();
+      return;
     }
     try {
       // 使用平台可识别的类型字符串：Android 用 MIME；iOS 用 UTI
       const pptTypes = Platform.select({
         android: ['application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
-        ios: ['com.microsoft.powerpoint.ppt', 'org.openxmlformats.presentationml.presentation']
+        ios: ['com.microsoft.powerpoint.ppt', 'org.openxmlformats.presentationml.presentation'],
       });
-      let results = await DocumentPicker.pick({ 
-        type: pptTypes, 
-        allowMultiSelection: false, 
-        mode: 'open', 
-        copyTo: 'cachesDirectory' 
+      let results = await DocumentPicker.pick({
+        type: pptTypes,
+        allowMultiSelection: false,
+        mode: 'open',
+        copyTo: 'cachesDirectory',
       });
 
-      const okExt = (name='') => /\.(ppt|pptx)$/i.test(name);
+      const okExt = (name = '') => /\.(ppt|pptx)$/i.test(name);
       if (results && results.length > 0) {
         const picked = results[0];
         if (!okExt(picked.name || picked.fileCopyUri || '')) {
@@ -330,14 +330,14 @@ const CreateContentModal = ({
           navigation.navigate('FileViewer', {
             uri: fileUri,
             title: fileName,
-            type: 'powerpoint'
+            type: 'powerpoint',
           });
         } else if (onFileSelected) {
           onFileSelected({
             uri: fileUri,
             title: fileName,
             type: 'powerpoint',
-            fileType: 'ppt'
+            fileType: 'ppt',
           });
         }
 
@@ -391,7 +391,7 @@ const CreateContentModal = ({
               style={styles.optionItem}
               onPress={() => {
                 onClose();
-                if (onCreateNote) onCreateNote();
+                if (onCreateNote) {onCreateNote();}
               }}
               testID="action.createContent.note"
             >
@@ -412,7 +412,7 @@ const CreateContentModal = ({
               style={styles.optionItem}
               onPress={() => {
                 onClose();
-                if (onCreateFromTemplate) onCreateFromTemplate();
+                if (onCreateFromTemplate) {onCreateFromTemplate();}
               }}
               testID="action.createContent.template"
             >
@@ -433,7 +433,7 @@ const CreateContentModal = ({
               style={styles.optionItem}
               onPress={() => {
                 onClose();
-                if (onCreateCardNote) onCreateCardNote();
+                if (onCreateCardNote) {onCreateCardNote();}
               }}
               testID="action.createContent.cardNote"
             >
@@ -484,7 +484,7 @@ const CreateContentModal = ({
                 导入PDF
               </Text>
             </TouchableOpacity>
-            
+
             {/* 导入PPT */}
             <TouchableOpacity
               style={styles.optionItem}
@@ -496,7 +496,7 @@ const CreateContentModal = ({
               </View>
               <Text variant="body" size="medium" style={styles.optionText}>导入PPT</Text>
             </TouchableOpacity>
-            
+
             {/* 导入Word */}
             <TouchableOpacity
               style={styles.optionItem}
@@ -520,7 +520,7 @@ const CreateContentModal = ({
               style={styles.optionItem}
               onPress={() => {
                 onClose();
-                if (onCreateCanvas) onCreateCanvas();
+                if (onCreateCanvas) {onCreateCanvas();}
               }}
               testID="action.createContent.canvas"
             >
@@ -583,7 +583,7 @@ const styles = StyleSheet.create({
   optionText: {
     fontSize: 16,
     fontWeight: '500',
-  }
+  },
 });
 
 export default CreateContentModal;

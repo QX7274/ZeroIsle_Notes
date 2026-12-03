@@ -10,7 +10,7 @@ const getDevDirectLoginPassword = () => process.env.ZEROISLE_DEV_PASSWORD || '';
 export const shouldAttemptDevSessionRestore = () => (
   __DEV__
   && Boolean(DEV_MODE_CONFIG?.ENABLED)
-  && !Boolean(DEV_MODE_CONFIG?.FEATURES?.SKIP_LOGIN_SCREEN)
+  && !DEV_MODE_CONFIG?.FEATURES?.SKIP_LOGIN_SCREEN
 );
 
 export const tryRestoreDevSession = async (options = {}) => {

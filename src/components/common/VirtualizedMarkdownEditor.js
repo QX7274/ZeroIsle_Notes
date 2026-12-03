@@ -3,8 +3,8 @@
  * Renders large documents efficiently using a FlatList.
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { View, TextInput, FlatList, StyleSheet, Platform } from 'react-native';
+import React, { useState, useEffect, useRef } from 'react';
+import { TextInput, FlatList, StyleSheet, Platform } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 
 const VirtualizedMarkdownEditor = ({ value, onChange, style }) => {
@@ -74,7 +74,7 @@ const VirtualizedMarkdownEditor = ({ value, onChange, style }) => {
 
   const renderLine = ({ item, index }) => (
     <TextInput
-      ref={el => inputRefs.current[index] = el}
+      ref={el => { inputRefs.current[index] = el; }}
       style={styles.lineInput}
       value={item}
       onChangeText={(text) => handleLineChange(text, index)}

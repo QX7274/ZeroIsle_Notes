@@ -3,7 +3,6 @@
  * 专门处理大文件的内存优化和OOM预防
  */
 
-import { Alert } from 'react-native';
 import RNFS from 'react-native-fs';
 import realmService from '../services/database/realmService';
 

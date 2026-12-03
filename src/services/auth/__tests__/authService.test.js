@@ -2,7 +2,6 @@
 import authService from '../authService';
 import realmService from '../../database/realmService';
 import authStorage from '../authStorage';
-import { logService } from '../../../utils/logService';
 import { DeviceEventEmitter } from 'react-native';
 import realmJwtAuthService from '../realmJwtAuthService';
 

@@ -8,7 +8,6 @@ import {
   Text,
   StyleSheet,
   ActivityIndicator,
-  View,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useAccessibility } from '../../context/AccessibilityContext';

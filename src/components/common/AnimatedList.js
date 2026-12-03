@@ -3,7 +3,7 @@
  * 提供带有动画效果的列表
  */
 import React, { useCallback, useRef, useEffect } from 'react';
-import { Animated, FlatList, StyleSheet, View } from 'react-native';
+import { Animated, FlatList, StyleSheet } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import * as Animations from '../../utils/animations';
 

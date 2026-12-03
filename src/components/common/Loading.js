@@ -4,7 +4,7 @@
 
 import React from 'react';
 import { View, ActivityIndicator, Text, StyleSheet } from 'react-native';
-import token, { SPACING, RADIUS, OPACITY, Z_INDEX, ANIMATION } from '../../theme/tokens';
+import { SPACING, OPACITY, Z_INDEX } from '../../theme/tokens';
 import { useTheme } from '../../context/ThemeContext';
 
 /**

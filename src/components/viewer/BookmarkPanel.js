@@ -2,8 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, Modal, TextInput, StyleSheet, FlatList, Alert } from 'react-native';
 import { getBookmarks, addBookmark, updateBookmark, removeBookmark } from '../../services/bookmarkService';
 import { useTheme } from '../../context/ThemeContext';
-import { SPACING, RADIUS, ELEVATION, SIZE, BORDER } from '../../theme/tokens';
-import Icon from 'react-native-vector-icons/MaterialIcons';
+import { SPACING, RADIUS, ELEVATION, BORDER } from '../../theme/tokens';
 
 // 书签面板：列表、添加、重命名、删除、跳转（无prompt，使用内联重命名输入框）
 // Refactored with Design Tokens

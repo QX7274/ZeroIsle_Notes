@@ -7,7 +7,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, ActivityIndicator, StyleSheet } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import simpleAuth from '../../services/auth/simpleAuth';
-import { filterValidColors } from '../../utils/colorUtils';
 
 const AppInitializer = ({ children }) => {
   const { colors } = useTheme();

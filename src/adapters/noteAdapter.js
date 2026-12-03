@@ -3,7 +3,6 @@
  * 用于在前端和后端模型之间进行转换
  */
 
-import { Note } from '../models';
 import { withPreviewMetadata } from '../models/utils/notePreview';
 import realmService from '../services/database/realmService';
 import { logService } from '../utils/logService';

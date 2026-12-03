@@ -3,10 +3,10 @@
  */
 
 import React, { useEffect, useRef } from 'react';
-import { View, Text, StyleSheet, Animated, Easing } from 'react-native';
+import { View, Text, Animated, Easing } from 'react-native';
 import { useSelector, useDispatch } from 'react-redux';
 import { selectToast, hideToast } from '../../redux/slices/uiSlice';
-import token, { SPACING, RADIUS, ELEVATION, ANIMATION, COMPONENT, Z_INDEX, OPACITY } from '../../theme/tokens';
+import { SPACING, ELEVATION, ANIMATION, COMPONENT, Z_INDEX } from '../../theme/tokens';
 import { useTheme } from '../../context/ThemeContext';
 
 const NOISY_TOAST_PATTERNS = [

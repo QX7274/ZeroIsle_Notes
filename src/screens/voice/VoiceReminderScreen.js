@@ -9,7 +9,6 @@ import {
   Switch,
   Platform,
   PermissionsAndroid,
-  Alert,
   KeyboardAvoidingView,
 } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -24,7 +23,7 @@ import * as reminderApi from '../../services/api/reminderApi';
 import * as voiceApi from '../../services/api/voiceApi';
 
 // 导入组件
-import { Button, Loading, Toast } from '../../components/common';
+import { Loading, Toast } from '../../components/common';
 
 // 导入常量和工具函数
 import { useTheme } from '../../context/ThemeContext';
@@ -357,6 +356,7 @@ const VoiceReminderScreen = ({ navigation, route }) => {
     <KeyboardAvoidingView
       style={{ flex: 1 }}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      testID="screen.voiceReminder"
     >
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         <View style={styles.header}>
@@ -366,6 +366,7 @@ const VoiceReminderScreen = ({ navigation, route }) => {
             style={[styles.saveButton, isSubmitting && styles.disabledButton]}
             onPress={createReminder}
             disabled={isSubmitting}
+            testID="action.voiceReminder.save"
           >
             <Text style={[styles.saveButtonText, { color: colors.primary }]}>
               {isSubmitting ? '保存中...' : '保存'}
@@ -396,6 +397,7 @@ const VoiceReminderScreen = ({ navigation, route }) => {
                   <TouchableOpacity
                     style={[styles.recordButton, styles.stopButton]}
                     onPress={stopRecording}
+                    testID="action.voiceReminder.stop"
                   >
                     <Icon name="stop" size={24} color="#fff" />
                     <Text style={styles.recordButtonText}>
@@ -406,6 +408,7 @@ const VoiceReminderScreen = ({ navigation, route }) => {
                   <TouchableOpacity
                     style={[styles.recordButton, { backgroundColor: colors.primary }]}
                     onPress={startRecording}
+                    testID="action.voiceReminder.start"
                   >
                     <Icon name="mic" size={24} color="#fff" />
                     <Text style={styles.recordButtonText}>录音</Text>
@@ -416,6 +419,7 @@ const VoiceReminderScreen = ({ navigation, route }) => {
                   <TouchableOpacity
                     style={[styles.playButton, { backgroundColor: colors.secondary }]}
                     onPress={playRecording}
+                    testID="action.voiceReminder.play"
                   >
                     <Icon name="play-arrow" size={24} color="#fff" />
                     <Text style={styles.recordButtonText}>播放</Text>

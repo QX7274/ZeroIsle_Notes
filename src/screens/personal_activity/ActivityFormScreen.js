@@ -11,7 +11,6 @@ import {
 import { useTheme } from '../../context/ThemeContext';
 import { useDispatch } from 'react-redux';
 import { Text } from '../../components/common/Typography';
-import * as Haptics from '../../utils/haptics';
 import { createActivity, updateActivity, saveDraft } from '../../redux/slices/personalActivitySlice';
 import RichTextEditor from '../../components/personal_activity/RichTextEditor';
 import { Card } from '../../components/common';

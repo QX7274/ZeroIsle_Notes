@@ -5,7 +5,6 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  FlatList,
   Alert,
   ActivityIndicator,
   SectionList,
@@ -15,7 +14,6 @@ import {
   Animated,
   Easing,
   ScrollView,
-  Switch,
   Modal,
   SafeAreaView,
 } from 'react-native';

@@ -5,7 +5,6 @@ import realmService from './realmService';
 
 import { realmModels } from '../../models';
 import { networkService } from '../network/networkService';
-import { configService } from '../app/configService';
 
 class RealmInitializer {
   constructor() {

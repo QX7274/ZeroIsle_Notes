@@ -1,6 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { eventEmitter } from './utils/eventEmitter';
-import networkErrorService from './networkErrorService';
 import realmService from './database/realmService';
 
 // STORAGE_EVENTS 常量定义

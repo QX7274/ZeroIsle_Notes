@@ -32,11 +32,11 @@ class RealmJwtAuthService {
   async loginWithJwt(realmJwt) {
     try {
       await this._ensureApp();
-      
+
       logService.info('正在尝试使用 Custom JWT 登录 Realm...');
       const credentials = Realm.Credentials.jwt(realmJwt);
       const user = await this.app.logIn(credentials);
-      
+
       logService.info(`Realm 登录成功: ${user.id}`);
       return user;
     } catch (error) {
@@ -52,9 +52,9 @@ class RealmJwtAuthService {
     try {
       await this._ensureApp();
       const currentUser = this.app.currentUser;
-      
+
       if (currentUser && currentUser.state === 'active') {
-        // Realm SDK 会自动管理刷新，但在 Custom JWT 下通常需要重新调用 logIn 
+        // Realm SDK 会自动管理刷新，但在 Custom JWT 下通常需要重新调用 logIn
         // 这里提供一个显式刷新入口，供 AuthService 调用后端续期后的 token
         return currentUser;
       }

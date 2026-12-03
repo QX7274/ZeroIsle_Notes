@@ -4,11 +4,9 @@
  */
 import axios from 'axios';
 
-import { Alert } from 'react-native';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
 import { authService } from './auth';
 import realmService from './database/realmService';
-import * as apiService from './api/apiClient';
 import networkService from './network/networkService';
 import networkErrorService from './networkErrorService';
 import { API_URL, API_VERSION } from '../config';
@@ -85,7 +83,7 @@ const apiWrapper = {
 const buildOfflineQueueItem = (operation, url, payload = {}) => {
   const now = new Date();
   const safeData = (() => {
-    if (payload === undefined || payload === null) return '{}';
+    if (payload === undefined || payload === null) {return '{}';}
     if (typeof FormData !== 'undefined' && payload instanceof FormData) {
       // FormData 无法可靠序列化到离线队列
       return '{}';
@@ -218,11 +216,7 @@ const notesApi = {
         // 离线状态下，将请求加入待同步队列
         const realm = await realmService.getRealm();
         realm.write(() => {
-          realm.create('OfflineQueue', {
-            method: 'put',
-            url,
-            data,
-          });
+          realm.create('OfflineQueue', buildOfflineQueueItem('put', url, { url, data }));
         });
         throw new Error('网络连接已断开，操作将在网络恢复后自动同步');
       }
@@ -246,10 +240,7 @@ const notesApi = {
         // 离线状态下，将请求加入待同步队列
         const realm = await realmService.getRealm();
         realm.write(() => {
-          realm.create('OfflineQueue', {
-            method: 'delete',
-            url,
-          });
+          realm.create('OfflineQueue', buildOfflineQueueItem('delete', url, { url }));
         });
         throw new Error('网络连接已断开，操作将在网络恢复后自动同步');
       }
@@ -273,43 +264,60 @@ const notesApi = {
       }
 
       const realm = await realmService.getRealm();
+      // RISK-SYNC-005：canonical OfflineQueue 里 HTTP 方法存在 operation，URL/负载在 data(JSON)。
+      // 旧实现读 request.method/url/id 全为 undefined，重放必然失败。
       const pendingRequests = realm.objects('OfflineQueue').filtered('status = "pending"');
       const syncResults = [];
 
       for (const request of pendingRequests) {
+        const method = String(request.operation || '').toLowerCase();
+        let payload = {};
         try {
-          let response;
-          switch (request.method) {
-            case 'post':
-              response = await apiInstance.post(request.url, request.data, request.config);
-              break;
-            case 'put':
-              response = await apiInstance.put(request.url, request.data);
-              break;
-            case 'delete':
-              response = await apiInstance.delete(request.url);
-              break;
-            default:
-              throw new Error(`不支持的请求方法: ${request.method}`);
+          payload = request.data ? JSON.parse(request.data) : {};
+        } catch (e) {
+          payload = {};
+        }
+        const url = payload.url || request.entity_id;
+
+        try {
+          if (!url) {
+            throw new Error('离线队列项缺少 url');
           }
 
-          // 同步成功，从队列中移除
-          const realm = await realmService.getRealm();
+          switch (method) {
+            case 'post':
+              await apiInstance.post(url, payload.data || {}, payload.config);
+              break;
+            case 'put':
+              await apiInstance.put(url, payload.data || {});
+              break;
+            case 'delete':
+              await apiInstance.delete(url);
+              break;
+            default:
+              throw new Error(`不支持的请求方法: ${method}`);
+          }
+
+          // 同步成功：标记为已同步（canonical completed_at）
           realm.write(() => {
-            const item = realm.objects('OfflineQueue').filtered(`entity_id = "${request.id}"`);
-            if (item.length > 0) {realm.delete(item[0]);}
+            const item = realm.objectForPrimaryKey('OfflineQueue', request._id);
+            if (item) {
+              item.status = 'synced';
+              item.completed_at = new Date();
+              item.updated_at = new Date();
+            }
           });
           syncResults.push({
-            id: request.id,
-            url: request.url,
-            method: request.method,
+            id: request._id,
+            url,
+            method,
             status: 'success',
           });
         } catch (error) {
           syncResults.push({
-            id: request.id,
-            url: request.url,
-            method: request.method,
+            id: request._id,
+            url,
+            method,
             status: 'failed',
             error: error.message,
           });

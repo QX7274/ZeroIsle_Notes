@@ -4,10 +4,7 @@
 
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import { userApi } from '../../services/api/index';
-import authApi from '../../services/api/authApi';
-import { storage } from '../../utils';
-import { Platform } from 'react-native';
-import { navigate, navigationRef } from '../../navigation/navigationRef';
+import { navigationRef } from '../../navigation/navigationRef';
 import tokenService from '../../services/auth/tokenService';
 import authUtils from '../../services/auth/authUtils';
 import authStorage from '../../services/auth/authStorage';

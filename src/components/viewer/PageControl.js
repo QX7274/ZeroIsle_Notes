@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { View, Text, TouchableOpacity, TextInput, StyleSheet, Platform, PanResponder, Dimensions, Keyboard } from 'react-native';
+import { View, Text, TouchableOpacity, TextInput, StyleSheet, PanResponder, Dimensions, Keyboard } from 'react-native';
 
 // 一个可拖拽的页码控件（含输入框、上下页按钮），带“一”形拖拽标记
 const PageControl = ({

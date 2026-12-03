@@ -2,7 +2,7 @@
  * 应用尺寸配置
  * 定义了应用中使用的所有尺寸
  */
-import { Dimensions, PixelRatio, Platform } from 'react-native';
+import { Dimensions } from 'react-native';
 
 // 获取屏幕尺寸
 export const SCREEN_WIDTH = Dimensions.get('window').width;

@@ -3,7 +3,7 @@
  * 提供统一的按钮样式，支持图标和文字组合
  */
 import React from 'react';
-import { TouchableOpacity, StyleSheet, View } from 'react-native';
+import { TouchableOpacity, StyleSheet } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { Text } from './Typography';
 import { useTheme } from '../../context/ThemeContext';

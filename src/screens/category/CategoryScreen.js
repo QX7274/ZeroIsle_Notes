@@ -3,7 +3,6 @@ import { StyleSheet, View, TouchableOpacity } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import Icon from 'react-native-vector-icons/Ionicons';
-import { Text } from '../../components/common/Typography';
 import { UnifiedSearchBar } from '../../components/search';
 import { useTheme } from '../../context/ThemeContext';
 import { CategoryManager, CategoryEditor } from '../../components/category';

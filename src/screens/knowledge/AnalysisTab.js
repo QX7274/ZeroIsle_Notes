@@ -2,7 +2,7 @@
  * 知识库分析标签页
  * @description 展示知识缺口分析、知识密度、关键节点等分析结果。
  */
-import React, { useState, useEffect } from 'react';
+import React, { useEffect } from 'react';
 import {
   View,
   Text,

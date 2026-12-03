@@ -6,7 +6,6 @@ import { Platform, PermissionsAndroid } from 'react-native';
 import dateUtilsModule from './dateUtils';
 import { validationUtils as validationUtilsModule } from './validationUtils';
 import realmService from '../services/database/realmService';
-import EventEmitter from './eventEmitter';
 
 // 存储工具 - 使用MongoDB存储服务
 export const storage = {

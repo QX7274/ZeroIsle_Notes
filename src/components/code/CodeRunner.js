@@ -112,7 +112,7 @@ const CodeRunner = ({ code, language }) => {
       const formattedInput = config.formatInput(input);
       const result = await codeService.runCode(code, language, formattedInput);
       setOutput(result.output);
-      
+
       analyticsService.trackCodeAction('run_code', {
         language,
         codeLength: code.length,

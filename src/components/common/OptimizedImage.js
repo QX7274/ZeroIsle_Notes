@@ -3,7 +3,7 @@
  * 提供图像加载优化、缓存和渐进式加载
  */
 import React, { useState, useEffect } from 'react';
-import { View, StyleSheet, Animated, Platform, Image } from 'react-native';
+import { View, StyleSheet, Animated, Image } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { FileSystem, Crypto } from '../../utils/expoCompatibility';
 

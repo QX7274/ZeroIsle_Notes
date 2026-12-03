@@ -24,7 +24,7 @@ import { searchTopSnippets } from '../../services/kbLocalIndex';
 import Highlighter from '../../components/common/Highlighter';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import noteService from '../../services/notes/noteService';
-import { navigationRef, navigateHomeStackScreen } from '../../navigation/navigationRef';
+import { navigateHomeStackScreen } from '../../navigation/navigationRef';
 
 const SEARCHING_INDICATOR_STYLE = { marginTop: 20 };
 

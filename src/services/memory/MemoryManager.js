@@ -3,7 +3,6 @@
  * 提供数据压缩存储、内存压力检测、增量保存等功能
  */
 
-import { Platform } from 'react-native';
 
 /**
  * 内存管理配置
@@ -377,7 +376,7 @@ export class MemoryManager {
 
     while (i < str.length) {
       if (/\d/.test(str[i])) {
-        const count = parseInt(str[i]);
+      const count = parseInt(str[i], 10);
         const char = str[i + 1];
         decompressed += char.repeat(count);
         i += 2;

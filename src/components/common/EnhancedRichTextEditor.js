@@ -436,7 +436,7 @@ const EnhancedRichTextEditor = ({
               <TextInput
                 style={[styles.tableInput, { color: colors.text, borderColor: colors.border }]}
                 value={tableRows.toString()}
-                onChangeText={(text) => setTableRows(parseInt(text) || 1)}
+                    onChangeText={(text) => setTableRows(parseInt(text, 10) || 1)}
                 keyboardType="number-pad"
               />
             </View>
@@ -446,7 +446,7 @@ const EnhancedRichTextEditor = ({
               <TextInput
                 style={[styles.tableInput, { color: colors.text, borderColor: colors.border }]}
                 value={tableColumns.toString()}
-                onChangeText={(text) => setTableColumns(parseInt(text) || 1)}
+                    onChangeText={(text) => setTableColumns(parseInt(text, 10) || 1)}
                 keyboardType="number-pad"
               />
             </View>

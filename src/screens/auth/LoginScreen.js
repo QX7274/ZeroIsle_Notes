@@ -11,7 +11,6 @@ import { Button, Input, Loading } from '../../components/common';
 import { useTheme } from '../../context/ThemeContext';
 
 import authApi from '../../services/api/authApi';
-import authService from '../../services/auth/authService';
 import authStorage from '../../services/auth/authStorage';
 import networkErrorService from '../../services/networkErrorService';
 import { DEV_MODE_CONFIG } from '../../config';

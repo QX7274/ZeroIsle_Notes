@@ -6,7 +6,6 @@
 import React, { useState } from 'react';
 import { TouchableOpacity, Text, StyleSheet, ActivityIndicator, Alert } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
-import realmService from '../../services/database/realmService';
 import { withPreviewMetadata, assignNoteWithPreviewMetadata } from '../../models/utils/notePreview';
 
 const SaveButton = ({

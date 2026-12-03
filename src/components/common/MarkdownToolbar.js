@@ -448,7 +448,7 @@ const MarkdownToolbar = ({
               <TextInput
                 style={styles.tableInput}
                 value={tableRows.toString()}
-                onChangeText={(text) => setTableRows(parseInt(text) || 1)}
+                    onChangeText={(text) => setTableRows(parseInt(text, 10) || 1)}
                 keyboardType="numeric"
               />
             </View>
@@ -458,7 +458,7 @@ const MarkdownToolbar = ({
               <TextInput
                 style={styles.tableInput}
                 value={tableCols.toString()}
-                onChangeText={(text) => setTableCols(parseInt(text) || 1)}
+                    onChangeText={(text) => setTableCols(parseInt(text, 10) || 1)}
                 keyboardType="numeric"
               />
             </View>

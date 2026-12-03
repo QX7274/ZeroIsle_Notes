@@ -3,7 +3,6 @@
  * 提供更现代、更美观的UI主题
  * 采用更丰富的色彩、更大的圆角和更精致的阴影效果
  */
-import colors from './colors';
 import dimensions from './dimensions';
 import typography from './typography';
 import { DefaultTheme, DarkTheme } from '@react-navigation/native';

@@ -53,7 +53,8 @@ const SearchResults = ({
       // 默认导航行为
       switch (result.type) {
         case 'note':
-          navigation.navigate('NoteDetail', { noteId: result.id });
+          // RISK-NAV-001：NoteDetail 从未被渲染的 MainNavigator 登记，改跳可达的 NoteEditor
+          navigation.navigate('NoteEditor', { noteId: result.id });
           break;
         case 'tag':
           navigation.navigate('TagNotes', { tagId: result.id, tagName: result.title });

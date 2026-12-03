@@ -8,7 +8,7 @@
  * For production, consider using Yjs or Automerge.
  */
 
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef } from 'react';
 
 /**
  * Operation Types

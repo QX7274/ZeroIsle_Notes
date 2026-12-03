@@ -9,7 +9,6 @@ import dataIntegrityService from '../data/dataIntegrityService';
 import autoBackupService from '../backup/autoBackupService';
 import dataRecoveryService from '../recovery/dataRecoveryService';
 import { logService } from '../../utils/logService';
-import { networkService } from '../network/networkService';
 
 class PermanentStorageManager {
   constructor() {

@@ -9,7 +9,6 @@ import {
   Dimensions,
   Platform,
   PermissionsAndroid,
-  Alert,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch } from 'react-redux';
@@ -20,15 +19,12 @@ import NetInfo from '@react-native-community/netinfo';
 
 // 导入API服务
 import * as searchApi from '../../services/api/searchApi';
-import * as voiceApi from '../../services/api/voiceApi';
 
 // 导入组件
 import { SearchResults } from '../../components/search';
-import { Button, Loading, Toast } from '../../components/common';
+import { Button, Toast } from '../../components/common';
 
 // 导入常量和工具函数
-import { colors } from '../../utils/constants/colors';
-import { dimensions } from '../../utils/constants/dimensions';
 import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 
@@ -227,7 +223,8 @@ const VoiceSearchScreen = ({ navigation }) => {
     // 根据结果类型导航到不同页面
     switch (item.type) {
       case 'note':
-        navigation.navigate('NoteEdit', { noteId: item.id });
+        // RISK-NAV-001：NoteEdit 不可达，改跳运行时已登记的 NoteEditor
+        navigation.navigate('NoteEditor', { noteId: item.id });
         break;
       case 'knowledge':
         navigation.navigate('NodeDetail', { nodeId: item.id });
@@ -249,8 +246,13 @@ const VoiceSearchScreen = ({ navigation }) => {
 
   const waveHeights = [12, 20, 28, 18, 24];
 
+  const screenState = isRecording ? 'recording' : (isSearching ? 'searching' : (searchResults.length > 0 ? 'results' : (error ? 'error' : 'idle')));
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
+    <SafeAreaView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      testID="screen.voiceSearch"
+    >
       <View style={[styles.header, { paddingTop: insets.top + 12 }]}>
         <ScreenHeaderBackButton
           onPress={() => navigation.goBack()}
@@ -260,7 +262,7 @@ const VoiceSearchScreen = ({ navigation }) => {
         <Text style={[styles.headerTitle, { color: colors.text }]}>语音搜索</Text>
       </View>
 
-      <View style={styles.contentContainer}>
+      <View style={styles.contentContainer} testID={`state.voiceSearch.state.${screenState}`}>
         <View style={styles.recordingSection}>
           <View style={[styles.recordingVisualizer, { backgroundColor: colors.cardBackground }]}>
             {isRecording ? (
@@ -304,6 +306,7 @@ const VoiceSearchScreen = ({ navigation }) => {
               <TouchableOpacity
                 style={[styles.recordButton, styles.stopButton]}
                 onPress={stopRecording}
+                testID="action.voiceSearch.stop"
               >
                 <Icon name="stop" size={36} color="#fff" />
               </TouchableOpacity>
@@ -311,6 +314,7 @@ const VoiceSearchScreen = ({ navigation }) => {
               <TouchableOpacity
                 style={[styles.recordButton, { backgroundColor: colors.primary }]}
                 onPress={startRecording}
+                testID="action.voiceSearch.start"
               >
                 <Icon name="mic" size={36} color="#fff" />
               </TouchableOpacity>

@@ -7,25 +7,18 @@ import React, { useEffect, useState, useRef } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   TouchableOpacity,
   ActivityIndicator,
   ScrollView,
   Dimensions,
-  Alert,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { useDispatch, useSelector } from 'react-redux';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { Svg, G, Line, Circle, Text as SvgText } from 'react-native-svg';
-import { PanGestureHandler, PinchGestureHandler, State } from 'react-native-gesture-handler';
-import Animated, { useAnimatedGestureHandler, useSharedValue, useAnimatedStyle } from 'react-native-reanimated';
 
 // 导入知识图谱组件
 import { GraphVisualization } from '../../components/knowledge';
-import { buildGraphFromNotes } from '../../services/noteGraphService';
-import websocketService from '../../services/websocket/websocket';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 
 // 导入Redux相关
@@ -48,17 +41,15 @@ import {
 } from '../../redux/slices/knowledgeGraphSlice';
 
 // 导入常量和工具函数
-import { dimensions } from '../../utils/constants/dimensions';
 import { useTheme } from '../../context/ThemeContext';
 
-import networkErrorService from '../../services/networkErrorService';
 import { navigationRef, navigateHomeStackScreen } from '../../navigation/navigationRef';
 
 // 导入组件
 import { Button, Loading, Toast } from '../../components/common';
 
 // 后端图与候选边适配器
-import { suggestEdges, acceptSuggestions, ignoreSuggestions, getGraphNodes } from '../../adapters/knowledgeGraphAdapter';
+import { suggestEdges, acceptSuggestions, ignoreSuggestions } from '../../adapters/knowledgeGraphAdapter';
 // 屏幕尺寸
 const { width, height } = Dimensions.get('window');
 
@@ -97,7 +88,7 @@ const KnowledgeGraphScreen = ({ navigation, route, kbId: propKbId, embedded: pro
   const MAX_RENDER_EDGES = 1200;
 
   const renderNodes = React.useMemo(() => {
-    if (!Array.isArray(nodes)) return [];
+    if (!Array.isArray(nodes)) {return [];}
     return nodes.length > MAX_RENDER_NODES ? nodes.slice(0, MAX_RENDER_NODES) : nodes;
   }, [nodes]);
 
@@ -106,7 +97,7 @@ const KnowledgeGraphScreen = ({ navigation, route, kbId: propKbId, embedded: pro
   }, [renderNodes]);
 
   const renderEdges = React.useMemo(() => {
-    if (!Array.isArray(edges)) return [];
+    if (!Array.isArray(edges)) {return [];}
 
     // 仅保留两端节点都在渲染子集中的边
     let filtered = edges.filter(e => {

@@ -1,5 +1,4 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
 import CryptoJS from 'crypto-js';
 import { API_BASE_URL, API_ENDPOINTS } from '../../config/api';
 

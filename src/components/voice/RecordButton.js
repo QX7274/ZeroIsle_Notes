@@ -14,7 +14,7 @@ import {
 import { useTheme } from '../../context/ThemeContext'; // Correct import
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { Haptics, ImpactFeedbackStyle, NotificationFeedbackType } from '../../utils/expoCompatibility';
-import { SPACING, RADIUS, ELEVATION, SIZE, ANIMATION, BORDER } from '../../theme/tokens';
+import { SPACING, RADIUS, ELEVATION } from '../../theme/tokens';
 
 /**
  * 录音按钮组件 - 增强版

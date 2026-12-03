@@ -3,18 +3,15 @@
  * 使用Realm作为数据存储，集成永久存储管理器确保数据不丢失
  */
 
-import { Alert } from 'react-native';
 import { mongoDBService } from '../database/mongoDBAdapter';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
 import realmService from '../database/realmService';
 import { networkService } from '../network/networkService';
 import { logService } from '../../utils/logService';
-import { fileService } from '../files/fileService';
 import permanentStorageManager from './permanentStorageManager';
 import { withPreviewMetadata, assignNoteWithPreviewMetadata } from '../../models/utils/notePreview';
 import {
   findDocuments,
-  findOneDocument,
   findDocumentById,
   createDocument,
   updateDocument,

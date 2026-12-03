@@ -4,7 +4,6 @@
  */
 import { analyticsService } from '../analytics/analyticsService';
 import { codeApi } from './api/index';
-import { aiService } from '../ai/index';
 
 class CodeService {
   constructor() {

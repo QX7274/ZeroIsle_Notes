@@ -4,7 +4,6 @@
  */
 
 import memoryGuard from '../memory/memoryGuard';
-import RNFS from 'react-native-fs';
 
 class LazyLoadService {
   constructor() {

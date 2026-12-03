@@ -3,7 +3,7 @@
  * 用于可视化展示与指定知识点相关的概念网络
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import {
   View,
   Text,
@@ -92,7 +92,7 @@ const RelatedConceptsView = ({
     // 计算每个深度层的节点位置
     Object.keys(depthGroups).forEach(depth => {
       const nodesInDepth = depthGroups[depth];
-      const radius = 100 * parseInt(depth); // 根据深度确定半径
+      const radius = 100 * parseInt(depth, 10); // 根据深度确定半径
       const angleStep = (2 * Math.PI) / nodesInDepth.length;
 
       nodesInDepth.forEach((concept, index) => {

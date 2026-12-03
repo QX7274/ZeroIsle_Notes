@@ -4,7 +4,6 @@
  */
 
 import memoryGuard from '../memory/memoryGuard';
-import { realmService } from '../database/realmService';
 import RNFS from 'react-native-fs';
 
 class MemoryStartupGuard {

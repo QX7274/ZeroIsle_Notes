@@ -185,7 +185,7 @@ const GroupScreen = () => {
       <View testID={`state.group.screen.inlineHint.visibility.${inlineHint ? 'visible' : 'hidden'}`} />
       <View testID={`state.group.screen.list.${hasGroups ? 'hasData' : 'empty'}`} />
 
-      {!!inlineHint ? (
+      {inlineHint ? (
         <View style={[styles.hintBanner, { backgroundColor: '#EAF2FF' }]}>
           <Text style={[styles.hintText, { color: colors.text }]}>{inlineHint}</Text>
         </View>

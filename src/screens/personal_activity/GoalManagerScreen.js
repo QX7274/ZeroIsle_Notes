@@ -19,7 +19,6 @@ import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButt
 import NetworkErrorAlert from '../../components/common/NetworkErrorAlert';
 import { showToast } from '../../components/common/ToastHelper';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import * as Haptics from '../../utils/haptics';
 import personalActivityApi from '../../services/api/personalActivityApi';
 import networkErrorService from '../../services/networkErrorService';
 import tryRestoreDevSession from '../../services/auth/devSessionRestore';

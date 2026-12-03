@@ -288,7 +288,7 @@ class AuthService {
       const tokenData = {
         access_token: accessToken,
         realm_jwt: realmJwt,
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
       };
       await authStorage.saveToken(tokenData);
     } catch (error) {

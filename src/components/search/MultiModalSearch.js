@@ -14,7 +14,6 @@ import {
   Platform,
   ScrollView,
   PermissionsAndroid,
-  Animated,
   NativeModules,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';

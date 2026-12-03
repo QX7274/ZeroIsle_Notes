@@ -6,14 +6,11 @@ import {
   TouchableOpacity,
   Alert,
   ActivityIndicator,
-  ToastAndroid,
   Platform,
-  Image,
-  Dimensions,
   ScrollView,
   SafeAreaView,
 } from 'react-native';
-import useOrientation, { ORIENTATION } from '../../utils/hooks/useOrientation';
+import useOrientation from '../../utils/hooks/useOrientation';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import RenameDialog from '../../components/common/RenameDialog';
 import DocumentPicker, { types } from 'react-native-document-picker';
@@ -32,14 +29,12 @@ import SortControl from '../../components/home/SortControl';
 import ProcessingProgressModal from '../../components/common/ProcessingProgressModal';
 // OfflineIndicator 已移除
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
-import NetInfo from '@react-native-community/netinfo';
 import CreateContentModal from '../../components/common/CreateContentModal';
 import CardTypeModal from '../../components/common/CardTypeModal';
 import CanvasStyleModal from '../../components/canvas/CanvasStyleModal';
 import NoteStyleModal from '../../components/note/NoteStyleModal';
 import TemplatePickerModal from '../../components/common/TemplatePickerModal';
 import fileHistoryService from '../../services/fileHistoryService';
-import networkErrorService from '../../services/networkErrorService';
 import Realm from 'realm';
 // 列表投影兼容层（里程碑 5.1）：让卡片同时支持「完整笔记对象」与「轻量 summary」两种数据源
 import {
@@ -3225,7 +3220,7 @@ Week 4: □□□□□□□
       <View testID={`state.home.quickNavigation.visibility.${isNavigatingQuickEntry ? 'visible' : 'hidden'}`} />
       {renderLoader()}
 
-      {/* 头部区域 - 固定在顶部 */}
+     {/* 头部区域 - 固定在顶部 */}
       <View style={styles.header}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <View style={{
@@ -3247,6 +3242,16 @@ Week 4: □□□□□□□
             零屿笔记
           </Text>
         </View>
+        {/* RISK-VOICE-001：语音搜索入口（此前 VoiceSearchScreen 无任何可达入口） */}
+        <TouchableOpacity
+          style={styles.voiceEntryButton}
+          onPress={() => guardQuickNavigate('VoiceSearch')}
+          disabled={isNavigatingQuickEntry}
+          accessibilityLabel="语音搜索"
+          testID="action.home.voiceSearch"
+        >
+          <Icon name="mic-none" size={22} color={colors.primary} />
+        </TouchableOpacity>
       </View>
 
       {/* 搜索栏、分类按钮和排序控件放在同一行 */}
@@ -3591,6 +3596,15 @@ const getStyles = (colors) => StyleSheet.create({
     fontSize: 30,
     fontWeight: '700',
     letterSpacing: -0.5,
+  },
+  // RISK-VOICE-001：首页头部语音搜索入口（与「分类」按钮同尺寸的圆形图标按钮）
+  voiceEntryButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginLeft: 8,
   },
   listContainer: {
     paddingVertical: 16,

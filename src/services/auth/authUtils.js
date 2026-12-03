@@ -2,7 +2,6 @@
  * 认证工具函数
  * 处理认证相关的通用功能
  */
-import { Alert, Platform } from 'react-native';
 import networkService from '../network/networkService';
 import { STORAGE_KEYS } from '../../utils/constants/config';
 import { navigationRef } from '../../navigation/navigationRef';
@@ -37,7 +36,7 @@ export const handleUnauthorizedError = async () => {
   // 首先检查网络连接状态
   try {
     const networkState = await networkService.checkConnection();
-    if (!Boolean(networkState)) {
+    if (!networkState) {
       console.log('网络未连接，跳过未授权处理，保持离线授权状态');
       return;
     }

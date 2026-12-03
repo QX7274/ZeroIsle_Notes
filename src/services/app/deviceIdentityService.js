@@ -26,7 +26,7 @@ class DeviceIdentityService {
     try {
       // 1. 尝试从安全存储获取
       let id = await secureStorage.getItem(this.STORAGE_KEY);
-      
+
       if (!id) {
         // 2. 首次生成
         id = `dev_${uuidv4()}`;

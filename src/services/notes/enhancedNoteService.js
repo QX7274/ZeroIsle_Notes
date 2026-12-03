@@ -3,13 +3,11 @@
  * 提供数据完整性保护、多重备份和错误恢复机制
  */
 
-import { Alert } from 'react-native';
 import { mongoDBService } from '../database/mongoDBAdapter';
 import realmService from '../database/realmService';
 import { networkService } from '../network/networkService';
 import { logService } from '../../utils/logService';
-import { OfflineQueue, SearchIndex } from '../../models';
-import { fileService } from '../files/fileService';
+import { SearchIndex } from '../../models';
 import offlineDataService from '../storage/offlineDataService';
 import { deviceIdentityService } from '../app/deviceIdentityService';
 import { generateNoteDataHash } from '../data/noteDataHash';
@@ -711,7 +709,7 @@ _generateClientOpId() {
           throw error;
         }
 
-        if (attempt >= maxRetries) break;
+        if (attempt >= maxRetries) {break;}
         const delay = baseDelayMs * Math.pow(2, attempt);
         await new Promise(resolve => setTimeout(resolve, delay));
         attempt += 1;
@@ -740,7 +738,7 @@ _generateClientOpId() {
       for (const item of pendingItems) {
         item.status = this.SYNC_STATUS.SYNCED;
         item.error = null;
-        item.synced_at = now;
+        // RISK-SYNC-005：canonical OfflineQueue 没有 synced_at，写它会直接抛错。
         item.completed_at = now;
         item.updated_at = now;
       }
@@ -969,7 +967,7 @@ _generateClientOpId() {
       if (filter && typeof filter === 'object') {
         Object.keys(filter).forEach((k) => {
           const v = filter[k];
-          if (v === undefined) return;
+          if (v === undefined) {return;}
           try {
             if (typeof v === 'string') {
               notes = notes.filtered(`${k} == $0`, String(v));
@@ -993,7 +991,7 @@ _generateClientOpId() {
       // 字段裁剪：列表默认返回 lite 版，避免加载大字段造成掉帧/爆内存
       // 注意：Realm 对象访问属性会触发加载，因此这里构造轻量对象
       const results = Array.from(page).map(n => {
-        if (!lite) return n;
+        if (!lite) {return n;}
         return {
           _id: n._id,
           title: n.title,

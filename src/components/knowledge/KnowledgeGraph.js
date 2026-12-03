@@ -1,8 +1,7 @@
 import React, { useCallback, useEffect, useRef } from 'react';
-import { View, StyleSheet, Dimensions } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useTheme } from '../../context/ThemeContext';
-import { colors } from '../../utils/constants/colors';
 
 /**
  * 知识图谱可视化组件

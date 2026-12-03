@@ -4,7 +4,6 @@
  */
 
 import { Platform } from 'react-native';
-import { Skia } from '@shopify/react-native-skia';
 
 /**
  * 手势配置

@@ -57,6 +57,7 @@ const VALIDATION_RULES = {
     url: (value, message = '请输入有效的网址') => {
         if (!value) {return null;}
         try {
+            // eslint-disable-next-line no-new -- 构造仅为校验，异常即视为非法
             new URL(value);
             return null;
         } catch {

@@ -11,7 +11,7 @@ import { useTheme } from '../../context/ThemeContext';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import api from '../../services/api';
 import { API_ENDPOINTS } from '../../config/api';
-import { SPACING, RADIUS, ELEVATION, SIZE, BORDER, OPACITY } from '../../theme/tokens';
+import { SPACING, RADIUS, ELEVATION, SIZE } from '../../theme/tokens';
 
 const ReminderStatisticsView = ({ navigation }) => {
   const { theme } = useTheme();

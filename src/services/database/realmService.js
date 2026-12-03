@@ -11,7 +11,6 @@ import {
   loginToAtlas,
   loginAnonymously,
   logoutFromAtlas,
-  getCurrentUser,
   SYNC_ENABLED,
   getSyncRealmConfig,
 } from './realmConfig';

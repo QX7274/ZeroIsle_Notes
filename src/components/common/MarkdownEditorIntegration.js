@@ -16,7 +16,6 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
 import VirtualizedMarkdownEditor from './VirtualizedMarkdownEditor';
 import EnhancedMarkdownEditor from './EnhancedMarkdownEditor';
-import AdvancedMarkdownPreview from './AdvancedMarkdownPreview';
 
 /**
  * Markdown Editor Integration Component

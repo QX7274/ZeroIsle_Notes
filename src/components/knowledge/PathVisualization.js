@@ -13,7 +13,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { Svg, G, Line, Circle, Text as SvgText, Path } from 'react-native-svg';
+import { Svg, G, Line, Circle, Text as SvgText } from 'react-native-svg';
 import { useTheme } from '../../context/ThemeContext';
 
 /**

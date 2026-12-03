@@ -55,7 +55,7 @@ class NativeAudioService {
     }
 
     try {
-      // eslint-disable-next-line global-require
+
       const importedVoice = require('@react-native-voice/voice');
       const candidate = importedVoice?.default || importedVoice;
 

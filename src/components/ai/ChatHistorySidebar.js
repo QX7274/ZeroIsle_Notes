@@ -65,9 +65,9 @@ const ChatHistorySidebar = ({
           if (!history[key] || !Array.isArray(history[key])) {
             return {
               id: key,
-              title: `对话 ${new Date(parseInt(key)).toLocaleString()}`,
+        title: `对话 ${new Date(parseInt(key, 10)).toLocaleString()}`,
               customTitle: history[key]?.customTitle,
-              date: new Date(parseInt(key)),
+        date: new Date(parseInt(key, 10)),
               messageCount: 0,
               lastMessage: '无消息',
             };
@@ -79,13 +79,13 @@ const ChatHistorySidebar = ({
             (firstUserMessage.text.length > 30 ?
               firstUserMessage.text.substring(0, 30) + '...' :
               firstUserMessage.text) :
-            `对话 ${new Date(parseInt(key)).toLocaleString()}`;
+          `对话 ${new Date(parseInt(key, 10)).toLocaleString()}`;
 
           return {
             id: key,
             title: title,
             customTitle: history[key].customTitle,
-            date: new Date(parseInt(key)),
+        date: new Date(parseInt(key, 10)),
             messageCount: history[key].length,
             lastMessage: history[key][history[key].length - 1]?.text || '无消息',
           };
@@ -294,7 +294,7 @@ const ChatHistorySidebar = ({
                 size="tiny"
                 style={{ color: colors.textSecondary }}
               >
-                {new Date(parseInt(item.id)).toLocaleDateString()} · {item.messageCount}条消息
+                    {new Date(parseInt(item.id, 10)).toLocaleDateString()} · {item.messageCount}条消息
               </Text>
             </View>
             <View style={styles.sessionActions}>

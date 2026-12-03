@@ -3,7 +3,7 @@
  * 用于选择分类的对话框
  */
 
-import React, { useState } from 'react';
+import React from 'react';
 import { View, FlatList, TouchableOpacity, StyleSheet } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { Modal } from '../common';

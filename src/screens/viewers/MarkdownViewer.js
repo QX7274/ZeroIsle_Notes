@@ -1,20 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, ActivityIndicator, Alert, Platform, TextInput, ScrollView, TouchableOpacity, Text, Modal, Dimensions, AppState } from 'react-native';
+import { View, StyleSheet, Alert, TextInput, Dimensions, AppState } from 'react-native';
 import RNFS from 'react-native-fs';
 import { useTheme } from '../../context/ThemeContext';
-import AllInOneToolbar from '../../components/common/AllInOneToolbar';
 import ViewerLayout from '../../components/viewer/ViewerLayout';
 import PageControl from '../../components/viewer/PageControl';
 import BookmarkPanel from '../../components/viewer/BookmarkPanel';
 import DraggableImage from '../../components/viewer/DraggableImage';
 import BackButton from '../../components/viewer/BackButton';
-import { addBookmark } from '../../services/bookmarkService';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
 import realmService from '../../services/database/realmService';
-import MarkdownPreview from '../../components/common/MarkdownPreview';
 import LoadingIndicator, { LoadingMessages, ErrorIndicator } from '../../components/common/LoadingIndicator';
 import SaveButton, { SaveUtils } from '../../components/common/SaveButton';
-import FileHistoryNavigation from '../../components/viewer/FileHistoryNavigation';
 import fileHistoryService from '../../services/fileHistoryService';
 import { assignNoteWithPreviewMetadata } from '../../models/utils/notePreview';
 // 「最近访问」记录（WS-U）：打开既有 Markdown 笔记时单字段写 last_opened_at
@@ -511,7 +507,9 @@ function MarkdownViewer({ route, navigation }) {
         }
         title={title}
         showExternalToolbar={true}
+        toolbarMode="markdown"
         toolbarProps={{
+          mode: 'markdown',
           onToolChange: () => {},
           onColorChange: setStrokeColor,
           onStrokeWidthChange: setStrokeWidth,

@@ -7,7 +7,6 @@ import React, { useCallback, useState, useEffect } from 'react';
 import { View, TouchableOpacity, Alert, StyleSheet } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { Text } from '../common/Typography';
 import { Loading } from '../common';
 import { useTheme } from '../../context/ThemeContext';
 

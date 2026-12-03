@@ -4,7 +4,6 @@
  */
 import RNCalendarEvents from 'react-native-calendar-events';
 import { Platform } from 'react-native';
-import { isNetworkConnected } from '../network/networkService';
 import analyticsService from '../analytics/analyticsService';
 
 // 定义频率常量

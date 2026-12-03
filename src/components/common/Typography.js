@@ -2,7 +2,7 @@
  * 排版组件
  */
 import React from 'react';
-import { Text as RNText, StyleSheet } from 'react-native';
+import { Text as RNText } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useFontSize } from '../../context/FontSizeContext';
 

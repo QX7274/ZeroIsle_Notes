@@ -14,7 +14,6 @@ import {
 import { useTheme } from '../../context/ThemeContext';
 import { Text } from '../../components/common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import * as Haptics from '../../utils/haptics';
 import personalActivityApi from '../../services/api/personalActivityApi';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 

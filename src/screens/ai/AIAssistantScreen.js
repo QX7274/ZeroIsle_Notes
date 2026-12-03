@@ -14,7 +14,6 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 // 使用MongoDB替代AsyncStorage
-import realmService from '../../services/database/realmService';
 import tokenService from '../../services/auth/tokenService';
 import Clipboard from '@react-native-clipboard/clipboard';
 import { TouchableOpacity } from 'react-native';

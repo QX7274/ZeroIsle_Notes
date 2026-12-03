@@ -7,12 +7,9 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   ScrollView,
   TouchableOpacity,
   TextInput,
-  ActivityIndicator,
-  Switch,
   Modal,
 } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
@@ -24,7 +21,6 @@ import {
   selectNodes,
   selectEdges,
   selectIsLoading,
-  createNode,
   createEdge,
   fetchKnowledgeGraph,
 } from '../../redux/slices/knowledgeGraphSlice';
@@ -32,7 +28,6 @@ import {
 import * as knowledgeGraphApi from '../../services/api/knowledgeGraphApi';
 
 // 导入常量和工具函数
-import { dimensions } from '../../utils/constants/dimensions';
 import { useTheme } from '../../context/ThemeContext';
 
 // 导入组件
@@ -388,7 +383,8 @@ const NodeDetailScreen = ({ navigation, route }) => {
                 <Text style={styles.infoLabel}>笔记链接:</Text>
                 <TouchableOpacity
                   style={styles.noteLink}
-                  onPress={() => navigation.navigate('NoteDetail', { noteId: node.noteId })}
+                  // RISK-NAV-001：NoteDetail 不可达，改跳运行时已登记的 NoteEditor
+                  onPress={() => navigation.navigate('NoteEditor', { noteId: node.noteId })}
                 >
                   <Text style={styles.noteLinkText}>查看笔记</Text>
                   <Icon name="arrow-forward" size={16} color={colors.primary} />

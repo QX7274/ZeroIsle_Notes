@@ -1,6 +1,6 @@
 import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { Progress, Card, Statistic, Table, Button, Space, message, Spin } from 'antd';
-import { ReloadOutlined, StopOutlined, DownloadOutlined } from '@ant-design/icons';
+import { ReloadOutlined, DownloadOutlined } from '@ant-design/icons';
 import { getTaskStatus } from '../../adapters/knowledgeGraphAdapter';
 import './BuildProgressPanel.css';
 

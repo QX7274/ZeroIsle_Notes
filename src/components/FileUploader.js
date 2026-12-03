@@ -3,7 +3,7 @@
  * 支持PDF和WORD文档的选择与上传
  */
 import React, { useState } from 'react';
-import { View, StyleSheet, TouchableOpacity, Text, Alert, Platform } from 'react-native';
+import { View, StyleSheet, TouchableOpacity, Text, Alert } from 'react-native';
 import { useDispatch } from 'react-redux';
 import Icon from 'react-native-vector-icons/Ionicons';
 import DocumentPicker from 'react-native-document-picker';
@@ -270,7 +270,7 @@ const FileUploader = ({ noteId, onUploadComplete, allowedTypes = ['pdf', 'doc', 
         disabled={isUploading}
       >
         <Icon
-          name='cloud-upload-outline'
+          name="cloud-upload-outline"
           size={24}
           color={colors.primary}
         />

@@ -3,7 +3,6 @@
  * 提供多线程渲染、GPU加速、帧率自适应等功能
  */
 
-import { Platform } from 'react-native';
 import { Skia } from '@shopify/react-native-skia';
 import realmService from '../database/realmService';
 

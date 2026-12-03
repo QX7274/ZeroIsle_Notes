@@ -4,8 +4,7 @@
  */
 
 import NetInfo from '@react-native-community/netinfo';
-import { Platform } from 'react-native';
-import { API_URL, API_VERSION } from '../../config';
+import { API_URL } from '../../config';
 
 import { eventEmitter } from '../utils/eventEmitter';
 

@@ -2,9 +2,6 @@
  * 笔记工具函数 - 提供笔记相关的辅助功能
  */
 
-import { Platform } from 'react-native';
-import { fileService } from '../files/fileService';
-import { logService } from '../../utils/logService';
 
 /**
  * 笔记类型枚举

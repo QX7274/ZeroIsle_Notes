@@ -17,9 +17,6 @@ import {
 import { useTheme } from '../../context/ThemeContext';
 import { useDispatch, useSelector } from 'react-redux';
 import {
-  register,
-  registerWithUsername,
-  registerWithEmail,
   clearError,
 } from '../../redux/slices/authSlice';
 import authStorage from '../../services/auth/authStorage';

@@ -1,9 +1,10 @@
 /**
  * 「可达笔记编辑链路」锚点回归测试（GAP-MOBILE-001 续）
  *
- * 背景：src/navigation/MainNavigator.js 未被 App 渲染，故 NoteEditorScreen 链路在运行时不可达；
- * 真正可达的「创建/打开笔记」链路为：
- *   首页 FAB → 新建内容弹窗 → NoteStyleModal → CardNoteScreen（卡片笔记）
+* 背景：src/navigation/MainNavigator.js 未被 App 渲染，故 NoteEditorScreen 链路在运行时不可达；
+ * 2026-10-02（RISK-NAV-001）已删除该未渲染导航器，并把 NoteEditor/NoteList/TagNotes
+ * 登记进 AppNavigator 的 HomeStack；本文件继续覆盖「创建/打开笔记」两条既有可达链路：
+*   首页 FAB → 新建内容弹窗 → NoteStyleModal → CardNoteScreen（卡片笔记）
  *                                          └→ SkiaPagedCanvasScreenNative（分页笔记 / 路由 FluidPagedNote）
  *
  * 目的：为上述两个可达屏幕登记稳定 testID 锚点，供 uiautomator 自动化验收与回归使用。
@@ -245,6 +246,8 @@ describe('CardNoteScreen 锚点（可达链路）', () => {
     expect(getByTestId('state.cardNote.audio.visibility.hidden')).toBeTruthy();
     expect(getByTestId('state.cardNote.voicePaused.visibility.hidden')).toBeTruthy();
     expect(getByTestId('state.cardNote.noteCreated.none')).toBeTruthy();
+    // RISK-NAV-002：keyboardVisible 不再是只写不读的死状态，暴露稳定锚点
+    expect(getByTestId('state.cardNote.keyboard.visibility.hidden')).toBeTruthy();
   });
 
   it('提供标题/正文输入锚点，且锚点可命中真实 TextInput（行为不变）', () => {

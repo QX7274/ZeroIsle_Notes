@@ -171,7 +171,7 @@ describe('createPreviewSelfHealController 未打标自愈', () => {
     controller = createPreviewSelfHealController({ backfill, reload, logger: createLogger() });
 
     for (let i = 0; i < 100000; i += 1) {
-      // eslint-disable-next-line no-await-in-loop
+
       await controller.handleUntagged('home-list');
     }
     // 让 reload 里的异步触发有机会执行

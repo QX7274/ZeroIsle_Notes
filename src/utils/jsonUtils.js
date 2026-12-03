@@ -92,12 +92,14 @@ export const cleanJSONString = (jsonString) => {
     let cleaned = jsonString.replace(/^\uFEFF/, '');
 
     // 处理意外的字符
+    // eslint-disable-next-line no-control-regex -- 有意匹配并剔除 NUL 控制字符
     cleaned = cleaned.replace(/\u0000/g, ''); // 移除NULL字符
 
     // 处理不正确的转义
     cleaned = cleaned.replace(/\\"/g, '"').replace(/\\\\/g, '\\');
 
     // 处理控制字符
+    // eslint-disable-next-line no-control-regex -- 有意匹配并剔除 C0 控制字符
     cleaned = cleaned.replace(/[\u0000-\u001F]+/g, '');
 
     // 处理意外的结束

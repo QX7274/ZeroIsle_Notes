@@ -3,7 +3,6 @@
  * 用于在前端和后端模型之间进行转换
  */
 
-import { Settings } from '../models';
 import realmService from '../services/database/realmService';
 import { logService } from '../utils/logService';
 import { offlineSyncService } from '../services/offline/offlineSyncService';

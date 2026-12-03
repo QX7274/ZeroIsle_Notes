@@ -18,7 +18,6 @@
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { colors } from '../theme/colors';
 
 const CUSTOM_THEMES_KEY = '@zeroislenotes:custom_themes';
 const ACTIVE_THEME_KEY = '@zeroislenotes:active_theme';

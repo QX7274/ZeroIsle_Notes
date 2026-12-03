@@ -4,7 +4,6 @@
  */
 
 import RNFS from 'react-native-fs';
-import { Platform } from 'react-native';
 
 class FileValidationService {
   constructor() {

@@ -9,7 +9,6 @@ import {
   TouchableOpacity,
   Modal,
   FlatList,
-  Dimensions,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import realmService from '../../services/database/realmService';

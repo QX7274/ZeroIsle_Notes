@@ -22,7 +22,7 @@ import { getSnippets, toDoc } from '../../services/kbSnippetStore';
 import { useNavigation } from '@react-navigation/native';
 import { useTheme } from '../../context/ThemeContext';
 import { SPACING, FONT_SIZES, BORDER_RADIUS } from '../../utils/constants/dimensions';
-import { EmptyState, Card } from '../../components/common';
+import { EmptyState } from '../../components/common';
 import { askKnowledgeBase, clearConversation } from '../../redux/slices/knowledgeBaseSlice';
 
 const QATab = ({ kbId }) => {

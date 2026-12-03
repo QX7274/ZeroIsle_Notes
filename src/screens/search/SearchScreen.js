@@ -21,7 +21,6 @@ import {
   selectError,
 } from '../../redux/slices/searchSlice';
 import {
-  MultiModalSearch,
   SearchResults,
   SearchHistory,
   UnifiedSearchBar,
@@ -106,7 +105,8 @@ const SearchScreen = ({ navigation, route }) => {
   const handleResultPress = (result) => {
     switch (result.type) {
       case 'note':
-        navigation.navigate('NoteDetail', { noteId: result.id });
+        // RISK-NAV-001：NoteDetail 不可达，改跳运行时已登记的 NoteEditor
+        navigation.navigate('NoteEditor', { noteId: result.id });
         break;
       case 'tag':
         navigation.navigate('TagNotes', { tagId: result.id, tagName: result.title });
