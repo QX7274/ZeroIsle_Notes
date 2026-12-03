@@ -39,11 +39,11 @@ const SHAPE_CATALOG = Object.freeze({
   arc: { label: '弧形', category: 'special', surfaces: { paged: true, infinite: true, pdf: false } },
   curve: { label: '曲线', category: 'special', surfaces: { paged: true, infinite: true, pdf: false } },
 
-  // 云朵 / 对话框 / 标注：两端原生本轮补齐绘制分支。
-  // nativePending 只是给契约测试与排查留的标记，用户侧仍然可选。
-  cloud: { label: '云朵', category: 'special', nativePending: true, surfaces: { paged: false, infinite: false, pdf: false } },
-  speech_bubble: { label: '对话框', category: 'special', nativePending: true, surfaces: { paged: false, infinite: false, pdf: false } },
-  callout: { label: '标注', category: 'special', nativePending: true, surfaces: { paged: false, infinite: false, pdf: false } },
+  // 云朵 / 对话框 / 标注：Android 分页/无限/PDF 与 iOS 三个视图均已落地绘制分支，
+  // 之前这里的 nativePending 是过期标记（用户选了能画出来，目录却声称不支持）。
+  cloud: { label: '云朵', category: 'special', surfaces: { paged: true, infinite: true, pdf: true } },
+  speech_bubble: { label: '对话框', category: 'special', surfaces: { paged: true, infinite: true, pdf: true } },
+  callout: { label: '标注', category: 'special', surfaces: { paged: true, infinite: true, pdf: true } },
 });
 
 /** 全部形状 id（顺序即 UI 展示顺序），全部可选。 */

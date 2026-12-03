@@ -83,7 +83,8 @@ describe('原生实现与形状清单一致', () => {
 
   // 待原生落地的形状必须显式登记：既不能悄悄出现在断言里，也不能悄悄消失。
   it('待落地清单精确记录尚未实现绘制分支的形状', () => {
-    expect(NATIVE_PENDING_SHAPE_IDS).toEqual(['cloud', 'speech_bubble', 'callout']);
+    // 云朵/对话框/标注已在三端落地；若这里重新出现 id，说明目录又退回了「可选但画不出」。
+    expect(NATIVE_PENDING_SHAPE_IDS).toEqual([]);
   });
 });
 

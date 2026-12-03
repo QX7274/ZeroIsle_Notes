@@ -263,6 +263,7 @@ const PenSelector = ({
                                 </Text>
                             </View>
                             <Slider
+                                testID="pen-width-slider"
                                 style={styles.slider}
                                 minimumValue={selectedPen?.minWidth || 1}
                                 maximumValue={selectedPen?.maxWidth || 20}
@@ -287,6 +288,7 @@ const PenSelector = ({
                                 </Text>
                             </View>
                             <Slider
+                                testID="pen-opacity-slider"
                                 style={styles.slider}
                                 minimumValue={0.1}
                                 maximumValue={1}

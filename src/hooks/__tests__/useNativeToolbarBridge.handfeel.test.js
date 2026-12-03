@@ -87,6 +87,8 @@ describe('HAND_FEEL_FIELDS', () => {
       pencil: { penProfile: 'pencil', pressureSensitivity: 0.55, velocitySensitivity: 0.35, taperIn: 0.08, taperOut: 0.08, smoothing: 0.45 },
       brush: { penProfile: 'brush', pressureSensitivity: 1, velocitySensitivity: 0.7, taperIn: 0.32, taperOut: 0.26, smoothing: 0.82 },
       marker: { penProfile: 'marker', pressureSensitivity: 0.18, velocitySensitivity: 0.08, taperIn: 0, taperOut: 0, smoothing: 0.3 },
+      ballpoint: { penProfile: 'ballpoint', pressureSensitivity: 0.35, velocitySensitivity: 0.2, taperIn: 0.05, taperOut: 0.05, smoothing: 0.5 },
+      calligraphy: { penProfile: 'calligraphy', pressureSensitivity: 0.8, velocitySensitivity: 0.6, taperIn: 0.4, taperOut: 0.35, smoothing: 0.9 },
     });
   });
 });
@@ -297,6 +299,75 @@ describe('bridge 手感与手势链路', () => {
     expect(dispatchedByName()).toHaveLength(0);
     expect(lastToolConfigSnapshot()).toBeNull();
     expect(ref.current).toBeTruthy();
+  });
+
+  it('只改颜色时保留用户手感，不会回退到笔型默认值', () => {
+    const ref = makeRef();
+    const { result } = renderHook(
+      (props) => useNativeToolbarBridge(ref, 'paged', props),
+      {
+        initialProps: {
+          initialToolConfig: {
+            tool: 'pen',
+            penProfile: 'fountain',
+            size: 4,
+            smoothing: 0.15,
+            pressureSensitivity: 0.3,
+            taperIn: 0.05,
+          },
+        },
+      }
+    );
+
+    act(() => {
+      result.current.setToolConfig({ color: '#ff0000' });
+    });
+
+    const snapshot = lastToolConfigSnapshot();
+    expect(snapshot.color).toBe('#ff0000');
+    // 这三个值曾因 profileDefaults 在 previousConfig 之后展开而被重置成 0.72/0.9/0.28
+    expect(snapshot.smoothing).toBe(0.15);
+    expect(snapshot.pressureSensitivity).toBe(0.3);
+    expect(snapshot.taperIn).toBe(0.05);
+    expect(snapshot.penProfile).toBe('fountain');
+  });
+
+  it('切工具时推导出工具对应的笔型，而不是继承上一个笔型', () => {
+    const ref = makeRef();
+    const { result } = renderHook(
+      (props) => useNativeToolbarBridge(ref, 'paged', props),
+      { initialProps: { initialToolConfig: { tool: 'pen', penProfile: 'fountain', size: 4 } } }
+    );
+
+    act(() => {
+      result.current.setToolConfig({ tool: 'pencil' });
+    });
+
+    expect(lastToolConfigSnapshot().penProfile).toBe('pencil');
+    // 换笔型时套用该笔型的默认手感（这里不是「换颜色」场景，不应保留钢笔值）
+    expect(lastToolConfigSnapshot().smoothing).toBe(0.45);
+
+    act(() => {
+      result.current.setToolConfig({ tool: 'highlighter' });
+    });
+
+    expect(lastToolConfigSnapshot().penProfile).toBe('marker');
+    expect(lastToolConfigSnapshot().smoothing).toBe(0.3);
+  });
+
+  it('接受圆珠笔/书法笔笔型，不再被判非法回退', () => {
+    const ref = makeRef();
+    const { result } = renderHook(() => useNativeToolbarBridge(ref, 'paged'));
+
+    act(() => {
+      result.current.setToolConfig({ tool: 'pen', penProfile: 'ballpoint' });
+    });
+    expect(lastToolConfigSnapshot().penProfile).toBe('ballpoint');
+
+    act(() => {
+      result.current.setToolConfig({ tool: 'pen', penProfile: 'calligraphy' });
+    });
+    expect(lastToolConfigSnapshot().penProfile).toBe('calligraphy');
   });
 
   it('越界的手感值即使绕过面板直接调用 bridge 也会被归一化', () => {

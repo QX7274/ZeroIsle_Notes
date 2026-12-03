@@ -294,6 +294,71 @@ describe('AllInOneToolbar 工具栏接线', () => {
     expect(legacy).toHaveLength(0);
   });
 
+  it('选择笔触类型会下发 penProfile（不只是本地高亮）', () => {
+    const { getByLabelText, getByText, onToolConfigChange } = renderToolbar();
+
+    act(() => {
+      fireEvent.press(getByLabelText('笔触类型'));
+    });
+    act(() => {
+      fireEvent.press(getByText('毛笔'));
+    });
+
+    const payload = lastPayload(onToolConfigChange);
+    expect(payload).not.toBeNull();
+    expect(payload.penProfile).toBe('brush');
+    expect(payload.tool).toBe('brush');
+    // 毛笔的粗细落在它自己的 min/max 中间值上
+    expect(payload.size).toBe(8.5);
+  });
+
+  it('圆珠笔/书法笔也能下发（不再被判非法回退钢笔）', () => {
+    const { getByLabelText, getByText, onToolConfigChange } = renderToolbar();
+
+    act(() => {
+      fireEvent.press(getByLabelText('笔触类型'));
+    });
+    act(() => {
+      fireEvent.press(getByText('圆珠笔'));
+    });
+    expect(lastPayload(onToolConfigChange).penProfile).toBe('ballpoint');
+
+    act(() => {
+      fireEvent.press(getByText('书法笔'));
+    });
+    const payload = lastPayload(onToolConfigChange);
+    expect(payload.penProfile).toBe('calligraphy');
+    expect(payload.tool).toBe('pen');
+  });
+
+  it('透明度滑块会下发 opacity，而不是只改本地预览', () => {
+    const { getByLabelText, getByTestId, onToolConfigChange } = renderToolbar();
+
+    act(() => {
+      fireEvent.press(getByLabelText('笔触类型'));
+    });
+    act(() => {
+      fireEvent(getByTestId('pen-opacity-slider'), 'valueChange', 0.55);
+    });
+
+    expect(lastPayload(onToolConfigChange).opacity).toBe(0.55);
+  });
+
+  it('形状填充开关会立即下发 fill，而不是等下次选形状', () => {
+    const { getByLabelText, getByTestId, onToolConfigChange } = renderToolbar();
+
+    act(() => {
+      fireEvent.press(getByLabelText('更多形状'));
+    });
+    act(() => {
+      fireEvent.press(getByTestId('action.shape.fillToggle'));
+    });
+
+    const payload = lastPayload(onToolConfigChange);
+    expect(payload.type).toBe('shape');
+    expect(payload.fill).toBe(true);
+  });
+
   it('内容溢出时显示「右侧还有内容」提示（不因屏幕宽而消失）', () => {
     // 测试环境的 Dimensions.get('window') 是 375 宽（见 jestSetup），
     // 远小于 9 组 28 个按钮所需宽度，因此必然溢出、必须给出提示。

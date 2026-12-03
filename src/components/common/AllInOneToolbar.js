@@ -135,6 +135,19 @@ const PEN_PROFILE_TO_TYPE = Object.freeze({
   pencil: PenTypes.PENCIL,
   brush: PenTypes.BRUSH,
   marker: PenTypes.MARKER,
+  ballpoint: PenTypes.BALLPOINT,
+  calligraphy: PenTypes.CALLIGRAPHY,
+});
+
+// 笔型 -> 原生工具 id。原生只认 pen/pencil/brush/highlighter 这几种绘制工具，
+// 圆珠笔与书法笔都走普通笔分支，靠 penProfile 区分手感。
+const PEN_PROFILE_TO_DRAWING_TOOL = Object.freeze({
+  fountain: 'pen',
+  ballpoint: 'pen',
+  calligraphy: 'pen',
+  pencil: 'pencil',
+  brush: 'brush',
+  marker: 'highlighter',
 });
 
 const resolvePenTypeFromConfig = (toolConfig) => {
@@ -1424,9 +1437,12 @@ const AllInOneToolbar = ({
         ? HIGHLIGHTER_CONFIG.opacity
         : strokeOpacity
     );
-    const nextPen = overrides.penProfile
-      ? (PEN_PROFILE_TO_TYPE[overrides.penProfile] || selectedPenType)
-      : selectedPenType;
+    // 只有「用户明确选了某个笔型」时才带 penProfile。
+    // 旧实现无条件写入 selectedPenType 并把它的 smoothing/taper 覆盖到载荷上，
+    // 导致换颜色、拨填充甚至只改粗细都会把用户在手感面板里调的参数打回笔型默认值。
+    // 不写 penProfile 时由 bridge 按工具推导（pencil -> pencil、highlighter -> marker），
+    // 工具没变则沿用当前笔型，手感字段保持用户值。
+    const baseConfig = currentToolConfig || {};
 
     return {
       tool: nextTool,
@@ -1435,12 +1451,12 @@ const AllInOneToolbar = ({
       size: nextStrokeWidth,
       strokeWidth: nextStrokeWidth,
       opacity: nextOpacity,
-      penProfile: overrides.penProfile || nextPen?.id || currentToolConfig?.penProfile || 'fountain',
-      pressureSensitivity: overrides.pressureSensitivity ?? (nextPen?.pressureSensitivity ?? currentToolConfig?.pressureSensitivity),
-      velocitySensitivity: overrides.velocitySensitivity ?? (nextPen?.velocitySensitivity ?? currentToolConfig?.velocitySensitivity),
-      taperIn: overrides.taperIn ?? (nextPen?.taper?.start ?? currentToolConfig?.taperIn),
-      taperOut: overrides.taperOut ?? (nextPen?.taper?.end ?? currentToolConfig?.taperOut),
-      smoothing: overrides.smoothing ?? (nextPen?.smoothing ?? currentToolConfig?.smoothing),
+      penProfile: overrides.penProfile,
+      pressureSensitivity: overrides.pressureSensitivity ?? baseConfig.pressureSensitivity,
+      velocitySensitivity: overrides.velocitySensitivity ?? baseConfig.velocitySensitivity,
+      taperIn: overrides.taperIn ?? baseConfig.taperIn,
+      taperOut: overrides.taperOut ?? baseConfig.taperOut,
+      smoothing: overrides.smoothing ?? baseConfig.smoothing,
       shape: overrides.shape || (nextTool === DRAWING_TOOLS.SHAPE ? activeShape : 'freehand'),
       // 形状填充：随配置下发到原生（原生按它决定实心还是描边）。
       // 注意它必须同时出现在 isSameToolConfig 的比较键里，否则拨开关不会触发下发。
@@ -1463,7 +1479,6 @@ const AllInOneToolbar = ({
     currentToolConfig,
     fingerMode,
     palmRejectionEnabled,
-    selectedPenType,
     // fill 进了载荷，就必须进依赖：否则用户拨动「填充」后 useCallback 仍返回旧闭包，
     // 下发出去的仍是旧的 fill 值（与「不下发」是同一类症状）。
     shapeFillEnabled,
@@ -1667,7 +1682,18 @@ const AllInOneToolbar = ({
         allowDelete: true,
       });
     } else {
-      notifyToolPayloadChange();
+      // 普通笔工具：把当前选中的笔型一起带上。
+      // 如果这里只发空覆盖，状态更新触发的 effect 会在 onSelectPen 之后
+      // 再发一版不含 penProfile 的配置，把刚选中的圆珠笔/书法笔又抹回默认笔型。
+      // 只有「选中笔型对应的绘制工具」与当前工具一致时才带，避免在工具栏上
+      // 直接切 pencil/brush 时被旧的 selectedPenType 覆盖（那种情况交给 bridge 推导）。
+      const selectedProfile = selectedPenType?.id;
+      const selectedTool = PEN_PROFILE_TO_DRAWING_TOOL[selectedProfile];
+      if (selectedTool && selectedTool === activeTool) {
+        notifyToolPayloadChange({ type: activeTool, penProfile: selectedProfile });
+      } else {
+        notifyToolPayloadChange();
+      }
     }
   }, [
     activeColor,
@@ -4261,21 +4287,39 @@ const AllInOneToolbar = ({
           onSelectPen={(pen) => {
             setSelectedPenType(pen);
             handwritingService.setPenType(pen.id);
-            // 更新粗细范围
-            if (pen.minWidth && pen.maxWidth) {
-              const midWidth = (pen.minWidth + pen.maxWidth) / 2;
-              setActiveStrokeWidth(midWidth);
-              onStrokeWidthChange?.(midWidth);
-            }
+            const drawingTool = PEN_PROFILE_TO_DRAWING_TOOL[pen.id] || DRAWING_TOOLS.PEN;
+            // 只改 penProfile、不改 activeTool 的话，随后由 activeStrokeWidth 触发的
+            // 同步 effect 仍按旧工具发一版配置，把刚选的笔型覆盖掉。
+            setActiveTool(drawingTool);
+            const midWidth = pen.minWidth && pen.maxWidth
+              ? (pen.minWidth + pen.maxWidth) / 2
+              : activeStrokeWidth;
+            setActiveStrokeWidth(midWidth);
+            onStrokeWidthChange?.(midWidth);
+            // 笔型必须随 toolConfig 下发，否则原生只知道 tool=pen，
+            // 圆珠笔/书法笔与钢笔在画布上完全同一条笔迹。
+            notifyToolPayloadChange({
+              tool: PEN_PROFILE_TO_DRAWING_TOOL[pen.id] || DRAWING_TOOLS.PEN,
+              type: PEN_PROFILE_TO_DRAWING_TOOL[pen.id] || DRAWING_TOOLS.PEN,
+              penProfile: pen.id,
+              size: midWidth,
+              strokeWidth: midWidth,
+              smoothing: pen.smoothing,
+              taperIn: pen.taper?.start,
+              taperOut: pen.taper?.end,
+            });
           }}
           strokeWidth={activeStrokeWidth}
           onStrokeWidthChange={(width) => {
             setActiveStrokeWidth(width);
             onStrokeWidthChange?.(width);
+            notifyToolPayloadChange({ size: width, strokeWidth: width });
           }}
           opacity={strokeOpacity}
           onOpacityChange={(opacity) => {
             setStrokeOpacity(opacity);
+            // 透明度此前只改本地 state，原生收到的一直是旧值。
+            notifyToolPayloadChange({ opacity });
           }}
           color={activeColor}
         />
@@ -4296,7 +4340,20 @@ const AllInOneToolbar = ({
             onStrokeWidthChange?.(width);
           }}
           fillEnabled={shapeFillEnabled}
-          onFillToggle={() => setShapeFillEnabled(!shapeFillEnabled)}
+          onFillToggle={() => {
+            const nextFill = !shapeFillEnabled;
+            setShapeFillEnabled(nextFill);
+            // 同步切换工具：否则随后由 notify 依赖变化触发的 effect 会按旧工具
+            // （例如 pen）再发一版，把 fill=true 与 type=shape 一起冲掉。
+            setActiveTool(DRAWING_TOOLS.SHAPE);
+            // 只 setState 不会触发下发：isSameToolConfig 之前比较到 fill 才会放行，
+            // 但前提是这里真的调用了 notify。否则用户看到开关变了，画布仍是空心。
+            notifyToolPayloadChange({
+              type: DRAWING_TOOLS.SHAPE,
+              shape: selectedEnhancedShape?.id || activeShape,
+              fill: nextFill,
+            });
+          }}
           color={activeColor}
         />
       </View>

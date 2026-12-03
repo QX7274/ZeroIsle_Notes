@@ -325,6 +325,7 @@ const ShapeToolSelector = ({
                             <View style={styles.optionRow}>
                                 <Text style={[styles.optionLabel, { color: textColor }]}>填充</Text>
                                 <TouchableOpacity
+                                    testID="action.shape.fillToggle"
                                     style={[
                                         styles.toggleButton,
                                         fillEnabled && { backgroundColor: colors.primary },

@@ -61,6 +61,24 @@ const PROFILE_DEFAULTS = Object.freeze({
     taperOut: 0,
     smoothing: 0.3,
   },
+  // 笔触选择器里的两种笔型。此前 inferPenProfile 只认 fountain/pencil/brush/marker，
+  // 选中「圆珠笔/书法笔」时 penProfile 被判非法并回退到上一个笔型，原生看到的是旧手感。
+  ballpoint: {
+    penProfile: 'ballpoint',
+    pressureSensitivity: 0.35,
+    velocitySensitivity: 0.2,
+    taperIn: 0.05,
+    taperOut: 0.05,
+    smoothing: 0.5,
+  },
+  calligraphy: {
+    penProfile: 'calligraphy',
+    pressureSensitivity: 0.8,
+    velocitySensitivity: 0.6,
+    taperIn: 0.4,
+    taperOut: 0.35,
+    smoothing: 0.9,
+  },
 });
 
 const TOOL_TO_PROFILE = Object.freeze({
@@ -68,6 +86,8 @@ const TOOL_TO_PROFILE = Object.freeze({
   pencil: 'pencil',
   brush: 'brush',
   highlighter: 'marker',
+  ballpoint: 'ballpoint',
+  calligraphy: 'calligraphy',
 });
 
 const TOOL_TO_INTERACTION_MODE = Object.freeze({
@@ -127,16 +147,23 @@ const normalizeColor = (value, fallback = DEFAULT_TOOL_CONFIG.color) => {
   return fallback;
 };
 
-const inferPenProfile = (tool, nextProfile, previousProfile) => {
+const inferPenProfile = (tool, nextProfile, previousProfile, previousTool) => {
   if (typeof nextProfile === 'string' && PROFILE_DEFAULTS[nextProfile]) {
     return nextProfile;
+  }
+
+  // 工具切换时优先用工具对应的笔型。旧顺序先看 previousProfile，
+  // 导致「钢笔 -> 铅笔」永远继承 fountain：笔型选择器与工具栏的笔型切换都失效。
+  const toolProfile = TOOL_TO_PROFILE[tool];
+  if (toolProfile && tool !== previousTool) {
+    return toolProfile;
   }
 
   if (typeof previousProfile === 'string' && PROFILE_DEFAULTS[previousProfile]) {
     return previousProfile;
   }
 
-  return TOOL_TO_PROFILE[tool] || DEFAULT_TOOL_CONFIG.penProfile;
+  return toolProfile || DEFAULT_TOOL_CONFIG.penProfile;
 };
 
 export const buildHandwritingToolConfig = (partialConfig = {}, previousConfig = DEFAULT_TOOL_CONFIG) => {
@@ -145,14 +172,19 @@ export const buildHandwritingToolConfig = (partialConfig = {}, previousConfig = 
     : { tool: partialConfig };
 
   const tool = mergedInput.tool || mergedInput.type || previousConfig.tool || DEFAULT_TOOL_CONFIG.tool;
-  const penProfile = inferPenProfile(tool, mergedInput.penProfile, previousConfig.penProfile);
+  const penProfile = inferPenProfile(tool, mergedInput.penProfile, previousConfig.penProfile, previousConfig.tool);
   const profileDefaults = PROFILE_DEFAULTS[penProfile] || PROFILE_DEFAULTS.fountain;
   const defaultOpacity = tool === 'highlighter' ? 0.4 : previousConfig.opacity ?? DEFAULT_TOOL_CONFIG.opacity;
+  // 只有笔型真的换了才套用该笔型的默认手感。
+  // 旧实现每次合并都无条件展开 profileDefaults（位于 previousConfig 之后），
+  // 于是用户在手感面板调好压感/平滑后，随便换一次颜色就把它们重置回默认值。
+  const profileChanged = penProfile !== previousConfig.penProfile;
+  const handFeelBase = profileChanged ? profileDefaults : previousConfig;
+  const baseConfig = profileChanged ? { ...previousConfig, ...profileDefaults } : previousConfig;
 
   return {
     ...DEFAULT_TOOL_CONFIG,
-    ...previousConfig,
-    ...profileDefaults,
+    ...baseConfig,
     ...mergedInput,
     tool,
     color: normalizeColor(mergedInput.color ?? previousConfig.color),
@@ -163,20 +195,20 @@ export const buildHandwritingToolConfig = (partialConfig = {}, previousConfig = 
     // 必须显式保留 fill：否则 toolbar 的填充开关传到这一层就没了。
     fill: mergedInput.fill ?? previousConfig.fill ?? DEFAULT_TOOL_CONFIG.fill,
     pressureSensitivity: clamp(
-      mergedInput.pressureSensitivity ?? previousConfig.pressureSensitivity ?? profileDefaults.pressureSensitivity,
+      mergedInput.pressureSensitivity ?? handFeelBase.pressureSensitivity ?? profileDefaults.pressureSensitivity,
       0,
       1,
       profileDefaults.pressureSensitivity
     ),
     velocitySensitivity: clamp(
-      mergedInput.velocitySensitivity ?? previousConfig.velocitySensitivity ?? profileDefaults.velocitySensitivity,
+      mergedInput.velocitySensitivity ?? handFeelBase.velocitySensitivity ?? profileDefaults.velocitySensitivity,
       0,
       1,
       profileDefaults.velocitySensitivity
     ),
-    taperIn: clamp(mergedInput.taperIn ?? previousConfig.taperIn ?? profileDefaults.taperIn, 0, 1, profileDefaults.taperIn),
-    taperOut: clamp(mergedInput.taperOut ?? previousConfig.taperOut ?? profileDefaults.taperOut, 0, 1, profileDefaults.taperOut),
-    smoothing: clamp(mergedInput.smoothing ?? previousConfig.smoothing ?? profileDefaults.smoothing, 0, 1, profileDefaults.smoothing),
+    taperIn: clamp(mergedInput.taperIn ?? handFeelBase.taperIn ?? profileDefaults.taperIn, 0, 1, profileDefaults.taperIn),
+    taperOut: clamp(mergedInput.taperOut ?? handFeelBase.taperOut ?? profileDefaults.taperOut, 0, 1, profileDefaults.taperOut),
+    smoothing: clamp(mergedInput.smoothing ?? handFeelBase.smoothing ?? profileDefaults.smoothing, 0, 1, profileDefaults.smoothing),
     // 契约 4.2 的开关/枚举键：先按「本次传入 -> 上次配置 -> 契约默认值」取值，再统一归一化
     // （宽松 bool、枚举白名单、倍率与停顿阈值边界）。这些键与笔型无关——契约只给了一份
     // 全局默认值，所以不放进 PROFILE_DEFAULTS，避免凭空发明按笔型分叉的默认值。

@@ -74,6 +74,8 @@ export const PEN_PROFILE_LABELS = Object.freeze({
   pencil: '铅笔',
   brush: '毛笔',
   marker: '马克笔',
+  ballpoint: '圆珠笔',
+  calligraphy: '书法笔',
 });
 
 /**
@@ -115,6 +117,25 @@ export const HAND_FEEL_PROFILE_DEFAULTS = Object.freeze({
     taperOut: 0,
     smoothing: 0.3,
   }),
+  // 下面两种笔型来自「笔触类型」选择器（handwritingService.PenTypes）。
+  // 它们此前没有对应的 bridge 默认值：选中圆珠笔/书法笔后 penProfile 被丢弃，
+  // 原生仍按钢笔绘制，用户看到的选择完全不生效。
+  ballpoint: Object.freeze({
+    penProfile: 'ballpoint',
+    pressureSensitivity: 0.35,
+    velocitySensitivity: 0.2,
+    taperIn: 0.05,
+    taperOut: 0.05,
+    smoothing: 0.5,
+  }),
+  calligraphy: Object.freeze({
+    penProfile: 'calligraphy',
+    pressureSensitivity: 0.8,
+    velocitySensitivity: 0.6,
+    taperIn: 0.4,
+    taperOut: 0.35,
+    smoothing: 0.9,
+  }),
 });
 
 // 荧光笔默认半透明：与工具栏 HIGHLIGHTER_CONFIG.opacity 保持一致
@@ -134,6 +155,8 @@ const TOOL_TO_PEN_PROFILE = Object.freeze({
   stylus: 'fountain',
   fountain: 'fountain',
   marker: 'marker',
+  ballpoint: 'ballpoint',
+  calligraphy: 'calligraphy',
 });
 
 const FALLBACK_PEN_PROFILE = 'fountain';
