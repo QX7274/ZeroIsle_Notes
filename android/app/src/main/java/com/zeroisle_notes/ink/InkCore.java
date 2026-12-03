@@ -175,6 +175,10 @@ public final class InkCore {
     public static final Brush PENCIL_BRUSH = new Brush("pencil", 0.55f, 0.35f, 0.8f, 0.15f, 0.08f, 0.08f, 0.45f, false);
     public static final Brush INK_BRUSH = new Brush("brush", 1.0f, 0.7f, 1.5f, 1.0f, 0.32f, 0.26f, 0.82f, false);
     public static final Brush MARKER_BRUSH = new Brush("marker", 0.18f, 0.08f, 2.0f, 0.0f, 0.0f, 0.0f, 0.3f, true);
+    // 圆珠笔/书法笔：与 iOS InkCore.h 的同名 profile 参数逐项对齐，
+    // 否则同一工具在两端画出的手感不同。
+    public static final Brush BALLPOINT_BRUSH = new Brush("ballpoint", 0.35f, 0.2f, 1.0f, 1.0f, 0.05f, 0.05f, 0.5f, false);
+    public static final Brush CALLIGRAPHY_BRUSH = new Brush("calligraphy", 0.8f, 0.6f, 1.0f, 1.0f, 0.4f, 0.35f, 0.9f, false);
 
     /** 笔刷表查询，未知 profile 一律回落 fountain，绝不返回 null。 */
     public static Brush brushFor(String profile) {
@@ -187,6 +191,12 @@ public final class InkCore {
         if ("marker".equals(profile)) {
             return MARKER_BRUSH;
         }
+        if ("ballpoint".equals(profile)) {
+            return BALLPOINT_BRUSH;
+        }
+        if ("calligraphy".equals(profile)) {
+            return CALLIGRAPHY_BRUSH;
+        }
         return FOUNTAIN_BRUSH;
     }
 
@@ -198,8 +208,14 @@ public final class InkCore {
         if ("brush".equals(tool)) {
             return "brush";
         }
-        if ("highlighter".equals(tool)) {
+        if ("highlighter".equals(tool) || "marker".equals(tool)) {
             return "marker";
+        }
+        if ("ballpoint".equals(tool)) {
+            return "ballpoint";
+        }
+        if ("calligraphy".equals(tool)) {
+            return "calligraphy";
         }
         return "fountain";
     }

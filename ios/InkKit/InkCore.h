@@ -151,6 +151,9 @@ static inline ZIInkParams ZIInkParamsFromToolConfig(NSDictionary * _Nullable con
   if ([profile isEqualToString:@"pencil"]) {
     params.pressureSensitivity = 0.55;
     params.velocitySensitivity = 0.35;
+    // Android PENCIL_BRUSH 的 taperWeight 是 0.15（铅笔收锋更克制），此处必须一致，
+    // 否则同一支铅笔在 iPad 上会比 Android 更尖。
+    params.taperWeight = 0.15;
     params.taperIn = 0.08;
     params.taperOut = 0.08;
     params.smoothing = 0.45;
