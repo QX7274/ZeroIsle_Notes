@@ -632,7 +632,11 @@ public class NativePDFView extends FrameLayout {
                         paint.setColor(strokeObj.getInt("color"));
                         paint.setStrokeWidth((float) strokeObj.getDouble("strokeWidth"));
                         paint.setAlpha(strokeObj.getInt("alpha"));
-                        paint.setStyle(Paint.Style.STROKE);
+                        // 形状填充必须一起持久化：旧文件没有 fill 键，按描边还原，
+                        // 不能把已填充的形状静默变成空心轮廓。
+                        paint.setStyle(strokeObj.optBoolean("fill", false)
+                            ? Paint.Style.FILL
+                            : Paint.Style.STROKE);
                         paint.setStrokeCap(Paint.Cap.ROUND);
                         paint.setStrokeJoin(Paint.Join.ROUND);
                         paint.setAntiAlias(true);
@@ -695,6 +699,9 @@ public class NativePDFView extends FrameLayout {
                     strokeObj.put("color", stroke.paint.getColor());
                     strokeObj.put("strokeWidth", stroke.paint.getStrokeWidth());
                     strokeObj.put("alpha", stroke.paint.getAlpha());
+                    // 形状的填充状态是用户可见属性，必须随笔迹一起导出，
+                    // 否则保存/重新打开后填充形状会退回空心轮廓。
+                    strokeObj.put("fill", stroke.paint.getStyle() == Paint.Style.FILL);
 
                     // 序列化Path数据（简化版 - 只保存关键点）
                     strokeObj.put("pathData", serializePathToString(stroke.path));

@@ -25,4 +25,11 @@ describe('Android NativePDFView setToolConfig', () => {
       'currentPaint.setAlpha(Math.round(currentPaint.getAlpha() * currentStrokeOpacity))',
     );
   });
+
+  test('persists and restores the shape fill style', () => {
+    expect(source).toContain(
+      'strokeObj.put("fill", stroke.paint.getStyle() == Paint.Style.FILL)',
+    );
+    expect(source).toContain('strokeObj.optBoolean("fill", false)');
+  });
 });
