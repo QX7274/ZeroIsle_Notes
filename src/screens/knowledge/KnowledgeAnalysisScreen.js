@@ -136,8 +136,8 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
     setAnalysisError(null);
 
     try {
-      const response = await knowledgeGraphApi.analyzeStructure();
-      setAnalysisData(response);
+      const response = await knowledgeGraphApi.analyzeGraph();
+      setAnalysisData(response?.data || null);
     } catch (err) {
       setAnalysisError('加载分析数据失败: ' + (err.message || '请稍后重试'));
     } finally {
@@ -175,7 +175,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
 
     try {
       const response = await knowledgeGraphApi.findPath(selectedSourceNode.id, selectedTargetNode.id);
-      setPathData(response.path);
+      setPathData(response?.data?.path || []);
     } catch (err) {
       setPathError('查找路径失败: ' + (err.message || '请稍后重试'));
     } finally {
@@ -195,8 +195,12 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
 
     try {
       const response = await knowledgeGraphApi.getRelatedConcepts(selectedConceptNode.id);
+      const payload = response?.data || response;
+      const concepts = Array.isArray(payload)
+        ? payload
+        : payload?.concepts || payload?.related_concepts || payload?.results || [];
       setConceptsData({
-        concepts: response,
+        concepts,
         centerNode: selectedConceptNode,
       });
     } catch (err) {

@@ -306,12 +306,12 @@ export const deleteEdge = async (id) => {
  */
 export const findPath = async (sourceId, targetId, params = {}) => {
   try {
-    const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.FIND_PATH, {
-      params: {
-        source_id: sourceId,
-        target_id: targetId,
-        ...params,
-      },
+    // 后端 find_path 是 POST action，且从 request.data 读取 id；
+    // 之前用 GET+params 会 405，路径查找永远失败。
+    const response = await instance.post(API_ENDPOINTS.KNOWLEDGE_GRAPH.FIND_PATH, {
+      source_id: sourceId,
+      target_id: targetId,
+      ...params,
     });
     return {
       success: true,
