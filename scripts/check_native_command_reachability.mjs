@@ -76,6 +76,14 @@ const NATIVE_TABLES = [
     ios: 'ios/NativeInfiniteCanvasView/NativeInfiniteCanvasViewManager.m',
     android: 'android/app/src/main/java/com/zeroisle_notes/nativeinfinite/NativeInfiniteCanvasViewManager.java',
   },
+  {
+    // PDF 此前不在这张表里，于是「JS 协议命令在原生命中是否可达」这条守护
+    // 从来没有覆盖过 PDF —— 套索选中操作在 PDF 上缺失就是这么漏过去的。
+    label: 'PDF',
+    type: 'PDF',
+    ios: 'ios/NativePDFView/NativePDFViewManager.m',
+    android: 'android/app/src/main/java/com/zeroisle_notes/nativepdf/NativePDFViewManager.java',
+  },
 ];
 
 function check(label, type, table) {

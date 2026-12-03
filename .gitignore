@@ -136,3 +136,8 @@ android_sdk_status.txt
 android/*.log
 **/__pycache__/
 **/*.pyc
+
+# Build-generated React Native assets (not source)
+android/app/src/main/assets/index.android.bundle
+android/app/src/main/res/drawable-mdpi/node_modules_*.png
+android/app/src/main/res/drawable-mdpi/src_assets_*.png
