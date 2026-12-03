@@ -66,7 +66,8 @@ const CardNoteScreen = ({ route, navigation }) => {
     image: '',
     cover: '',
     author: '用户',
-    authorAvatar: 'https://via.placeholder.com/50',
+    // 无头像时保持空字符串，由卡片组件渲染首字占位，不请求外部占位图
+    authorAvatar: '',
     likes: 0,
     comments: 0,
     shares: 0,
@@ -78,7 +79,7 @@ const CardNoteScreen = ({ route, navigation }) => {
     setCardData(prev => ({
       ...prev,
       author: user.nickname || user.username || prev.author,
-      authorAvatar: user.avatar || prev.authorAvatar,
+      authorAvatar: user.avatar || '',
     }));
   }, [user]);
 

@@ -291,10 +291,18 @@ export const XiaohongshuCard = ({ data, onPress, style }) => {
       {/* 底部信息栏 */}
       <View style={[styles.xhsFooter, { backgroundColor: colors.card }]}>
         <View style={styles.xhsAuthorContainer}>
-          <Image
-            source={{ uri: data.authorAvatar }}
-            style={styles.xhsAvatar}
-          />
+          {data.authorAvatar ? (
+            <Image
+              source={{ uri: data.authorAvatar }}
+              style={styles.xhsAvatar}
+            />
+          ) : (
+            <View style={[styles.xhsAvatar, styles.avatarFallback]}>
+              <Text style={styles.avatarFallbackText}>
+                {(data.author || '?').trim().charAt(0).toUpperCase()}
+              </Text>
+            </View>
+          )}
           <Text style={[styles.xhsAuthorName, { color: colors.text }]} numberOfLines={1}>
             {data.author}
           </Text>
@@ -344,10 +352,18 @@ export const DouyinCard = ({ data, onPress, style }) => {
         <View style={styles.dyInteractionBar}>
           {/* 头像 */}
           <View style={styles.dyAvatarContainer}>
-            <Image
-              source={{ uri: data.authorAvatar }}
-              style={styles.dyAvatar}
-            />
+            {data.authorAvatar ? (
+              <Image
+                source={{ uri: data.authorAvatar }}
+                style={styles.dyAvatar}
+              />
+            ) : (
+              <View style={[styles.dyAvatar, styles.avatarFallback]}>
+                <Text style={styles.avatarFallbackText}>
+                  {(data.author || '?').trim().charAt(0).toUpperCase()}
+                </Text>
+              </View>
+            )}
             <View style={styles.dyFollowButton}>
               <Icon name="add" size={16} color="#fff" />
             </View>
@@ -435,10 +451,18 @@ export const ZhihuCard = ({ data, onPress, style }) => {
       {/* 底部信息栏 */}
       <View style={styles.zhFooter}>
         <View style={styles.zhAuthorContainer}>
-          <Image
-            source={{ uri: data.authorAvatar }}
-            style={styles.zhAvatar}
-          />
+          {data.authorAvatar ? (
+            <Image
+              source={{ uri: data.authorAvatar }}
+              style={styles.zhAvatar}
+            />
+          ) : (
+            <View style={[styles.zhAvatar, styles.avatarFallback]}>
+              <Text style={styles.avatarFallbackText}>
+                {(data.author || '?').trim().charAt(0).toUpperCase()}
+              </Text>
+            </View>
+          )}
           <Text style={[styles.zhAuthorName, { color: colors.text }]}>
             {data.author}
           </Text>
@@ -701,6 +725,16 @@ const styles = StyleSheet.create({
   zhStatText: {
     fontSize: 12,
     marginLeft: 4,
+  },
+  avatarFallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#D8D8D8',
+  },
+  avatarFallbackText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#666',
   },
 });
 
