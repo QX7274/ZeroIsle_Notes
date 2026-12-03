@@ -512,12 +512,16 @@ const NoteShareDialog = ({ visible, onClose, noteId, noteTitle }) => {
                 >
                   <Icon name="bar-chart" size={20} color={colors.primary} />
                 </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.shareAction}
-                  onPress={() => handleResetShareLink(share.id)}
-                >
-                  <Icon name="refresh" size={20} color={colors.primary} />
-                </TouchableOpacity>
+                {(share.access_type === 'link' || share.access_type === 'password') && (
+                  <TouchableOpacity
+                    style={styles.shareAction}
+                    testID={`action.share.reset.${share.id}`}
+                    accessibilityLabel="重置分享链接"
+                    onPress={() => handleResetShareLink(share.id)}
+                  >
+                    <Icon name="refresh" size={20} color={colors.primary} />
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   style={styles.shareAction}
                   onPress={() => handleDeleteShare(share.id)}
