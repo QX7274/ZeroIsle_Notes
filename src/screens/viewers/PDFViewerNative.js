@@ -55,7 +55,8 @@ const PDF_VIEW_COMMANDS = {
   GO_TO_PAGE: 'goToPage',
   RECOGNIZE_HANDWRITING: 'recognizeHandwriting',
   ADD_TEXT_ANNOTATION: 'addTextAnnotation',
-  EXPORT_PDF: 'exportPDF',
+  // 协议名是 exportAnnotations；原生 exportPDF 是 4 参 Promise 形态，参数个数不符会被丢弃。
+  EXPORT_PDF: 'exportAnnotations',
 };
 
 const PDFViewerNative = ({ route, navigation }) => {

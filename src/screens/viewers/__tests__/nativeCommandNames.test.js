@@ -12,7 +12,7 @@ describe('PDF / 无限画布原生命令名契约', () => {
     expect(source).not.toMatch(/EXPORT_PDF:\s*'7'/);
     expect(source).not.toMatch(/ADD_TEXT_ANNOTATION:\s*'6'/);
     expect(source).toContain("GO_TO_PAGE: 'goToPage'");
-    expect(source).toContain("EXPORT_PDF: 'exportPDF'");
+    expect(source).toContain("EXPORT_PDF: 'exportAnnotations'");
     expect(source).toContain("ADD_TEXT_ANNOTATION: 'addTextAnnotation'");
   });
 
