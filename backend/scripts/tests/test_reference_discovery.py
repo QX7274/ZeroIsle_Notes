@@ -49,7 +49,8 @@ def _registry_user_reference_fields():
         if not hasattr(model, '_get_collection_name'):
             continue
         collection = model._get_collection_name()
-        if collection == 'users':
+        # EmbeddedDocument/抽象基类没有实际集合，不参与迁移
+        if not collection or collection == 'users':
             continue
         for field_name, field in model._fields.items():
             if isinstance(field, ReferenceField) and field.document_type is User:
