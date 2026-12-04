@@ -10,7 +10,7 @@ jest.mock('../network/networkService', () => ({
   networkService: { isOnline: jest.fn() },
 }));
 jest.mock('../../adapters', () => ({
-  tagAdapter: { getTags: jest.fn(), createBatchTags: jest.fn() },
+  tagAdapter: { getTags: jest.fn(), createBatchTags: jest.fn(), findOrCreateTag: jest.fn(), updateTag: jest.fn(), deleteTag: jest.fn() },
 }));
 jest.mock('../../utils/logService', () => ({
   logService: { error: jest.fn(), warn: jest.fn() },
@@ -28,7 +28,7 @@ describe('tagApi 端点契约', () => {
   });
 
   test('getTags 使用相对路径 /notes/tags/', async () => {
-    api.get.mockResolvedValue({ data: [{ id: 1 }] });
+    api.get.mockResolvedValue([{ id: 1 }]);
     const result = await tagApi.getTags();
     expect(api.get).toHaveBeenCalledWith('/notes/tags/', expect.any(Object));
     expect(result).toEqual([{ id: 1 }]);
@@ -49,8 +49,24 @@ describe('tagApi 端点契约', () => {
     expect(api.get).not.toHaveBeenCalled();
   });
 
+  test('createTag 返回服务端标签本体并同步到本地', async () => {
+    api.post.mockResolvedValue({ id: 'tag-1', name: '学习', color: '#fff' });
+    tagAdapter.findOrCreateTag.mockResolvedValue({});
+    const result = await tagApi.createTag({ name: '学习' });
+    expect(result).toEqual({ id: 'tag-1', name: '学习', color: '#fff' });
+    expect(tagAdapter.findOrCreateTag).toHaveBeenCalledWith('学习', 'current_user', {
+      color: '#fff',
+      _id: 'tag-1',
+    });
+  });
+
+  test('getTags 对拦截器已解包的裸数组不再二次取 data', async () => {
+    api.get.mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
+    await expect(tagApi.getTags()).resolves.toEqual([{ id: 'a' }, { id: 'b' }]);
+  });
+
   test('searchTags 走 /notes/tags/ 的 search 参数（后端无 /tags/search/）', async () => {
-    api.get.mockResolvedValue({ data: [] });
+    api.get.mockResolvedValue([]);
     await tagApi.searchTags('abc');
     expect(api.get).toHaveBeenCalledWith('/notes/tags/', { params: { search: 'abc' } });
   });

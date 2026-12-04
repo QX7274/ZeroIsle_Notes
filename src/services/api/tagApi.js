@@ -4,6 +4,7 @@
  */
 
 import api from './apiClient';
+import { unwrapResponse } from './unwrapResponse';
 import { tagAdapter } from '../../adapters';
 import { networkService } from '../network/networkService';
 import { logService } from '../../utils/logService';
@@ -29,7 +30,7 @@ const tagApi = {
 
       // 使用API客户端从服务器获取标签
       const response = await api.get('/notes/tags/', { params: options });
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       logService.error('获取标签列表失败', error);
       if (networkService.isOnline()) {
@@ -65,19 +66,20 @@ const tagApi = {
 
       // 使用API客户端在服务器创建标签
       const response = await api.post('/notes/tags/', data);
+      const created = unwrapResponse(response);
 
       // 同步到本地
       try {
         const userId = data.userId || 'current_user';
-        await tagAdapter.findOrCreateTag(response.data.name, userId, {
-          color: response.data.color,
-          _id: response.data.id,
+        await tagAdapter.findOrCreateTag(created.name, userId, {
+          color: created.color,
+          _id: created.id,
         });
       } catch (syncError) {
         logService.warn('同步标签到本地失败', syncError);
       }
 
-      return response.data;
+      return created;
     } catch (error) {
       logService.error('创建标签失败', error);
 
@@ -110,18 +112,19 @@ const tagApi = {
 
       // 使用API客户端在服务器更新标签
       const response = await api.put(`/notes/tags/${id}/`, data);
+      const updated = unwrapResponse(response);
 
       // 同步到本地
       try {
         await tagAdapter.updateTag(id, {
-          name: response.data.name,
-          color: response.data.color,
+          name: updated.name,
+          color: updated.color,
         });
       } catch (syncError) {
         logService.warn('同步标签更新到本地失败', syncError);
       }
 
-      return response.data;
+      return updated;
     } catch (error) {
       logService.error(`更新标签(ID: ${id})失败`, error);
 
@@ -160,7 +163,7 @@ const tagApi = {
         logService.warn('同步标签删除到本地失败', syncError);
       }
 
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       logService.error(`删除标签(ID: ${id})失败`, error);
 
@@ -196,7 +199,7 @@ const tagApi = {
 
       // 使用API客户端从服务器获取标签下的笔记
       const response = await api.get(`/notes/tags/${id}/notes/`, { params: options });
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       logService.error(`获取标签(ID: ${id})下的笔记失败`, error);
       if (networkService.isOnline()) {
@@ -234,7 +237,7 @@ const tagApi = {
 
       // 使用API客户端从服务器获取标签统计
       const response = await api.get('/notes/tags/statistics/');
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       logService.error('获取标签统计失败', error);
       if (networkService.isOnline()) {
@@ -270,7 +273,7 @@ const tagApi = {
 
       // 使用API客户端从服务器搜索标签
       const response = await api.get('/notes/tags/', { params: { search: query } });
-      return response.data;
+      return unwrapResponse(response);
     } catch (error) {
       logService.error(`搜索标签(关键词: ${query})失败`, error);
       if (networkService.isOnline()) {
@@ -308,9 +311,8 @@ const tagApi = {
       const created = [];
       for (const name of names) {
         const res = await api.post('/notes/tags/', { name });
-        created.push(res.data);
+        created.push(unwrapResponse(res));
       }
-      const response = { data: created };
 
       // 同步到本地
       try {
@@ -320,7 +322,7 @@ const tagApi = {
         logService.warn('同步批量标签到本地失败', syncError);
       }
 
-      return response.data;
+      return created;
     } catch (error) {
       logService.error('批量创建标签失败', error);
 
