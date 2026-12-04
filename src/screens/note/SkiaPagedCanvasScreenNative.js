@@ -24,7 +24,7 @@ import {
 
 const RNNativePagedNoteView = requireNativeComponent('NativePagedNoteView');
 import { useTheme } from '../../context/ThemeContext';
-import { useDispatch } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import { addNote } from '../../redux/slices/notesSlice';
 import { recognizeTextInRegion } from '../../native/recognitionBridge';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
@@ -61,6 +61,9 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
   const { title, noteId, noteStyle, createNew, fromFileHistory } = route.params || {};
   const { colors } = useTheme();
   const dispatch = useDispatch();
+  const autoSaveEnabled = useSelector(
+    state => state.settings?.autoSave !== false
+  );
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -377,6 +380,14 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
   // ✅ 自动保存机制：仅调度导出，不在笔迹路径重复写库
   useEffect(() => {
+    if (!autoSaveEnabled) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      return undefined;
+    }
+
     if (hasUnsavedChanges && noteId && noteViewRef.current) {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
@@ -394,7 +405,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         autoSaveTimerRef.current = null;
       }
     };
-  }, [hasUnsavedChanges, noteId, scheduleExportNote]);
+  }, [autoSaveEnabled, hasUnsavedChanges, noteId, scheduleExportNote]);
 
   // ✅ 组件卸载时保存数据
   useEffect(() => {

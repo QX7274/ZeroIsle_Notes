@@ -41,7 +41,7 @@ import {
 import { markNoteOpenedAt } from '../../services/offline/getNotes';
 import permanentStorageBridge from '../../native/permanentStorageBridge';
 import { recognizeTextInRegion } from '../../native/recognitionBridge';
-import { useDispatch } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import { addNote } from '../../redux/slices/notesSlice';
 import ViewerLayout from '../../components/viewer/ViewerLayout';
 import BackButton from '../../components/viewer/BackButton';
@@ -57,6 +57,9 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   const { noteId, title, canvasStyle, createNew, fromFileHistory } = route.params || {};
   const { colors } = useTheme();
   const dispatch = useDispatch();
+  const autoSaveEnabled = useSelector(
+    state => state.settings?.autoSave !== false
+  );
 
   // 处理 noteId，确保是有效的字符串ID
   const noteObjectId = React.useMemo(() => {
@@ -301,6 +304,14 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
 
   // ✅ 自动保存机制
   useEffect(() => {
+    if (!autoSaveEnabled) {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      return undefined;
+    }
+
     if (hasUnsavedChanges && noteObjectId && canvasViewRef.current) {
       if (autoSaveTimerRef.current) {
         clearTimeout(autoSaveTimerRef.current);
@@ -325,7 +336,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         clearTimeout(autoSaveTimerRef.current);
       }
     };
-  }, [hasUnsavedChanges, noteObjectId]);
+  }, [autoSaveEnabled, hasUnsavedChanges, noteObjectId]);
 
   // ✅ 监听应用状态变化，应用进入后台时保存数据
   useEffect(() => {
