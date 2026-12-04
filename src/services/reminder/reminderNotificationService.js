@@ -14,6 +14,7 @@ import {
   checkNotificationPermission,
   requestNotificationPermission,
 } from '../../utils/permissions';
+import { getReminderNotificationPolicy } from './notificationPreferences';
 
 
 // 本地存储键
@@ -227,6 +228,13 @@ class ReminderNotificationService {
         return null;
       }
 
+      // 设置页的总开关/提醒开关/静默时段必须真正生效
+      const policy = getReminderNotificationPolicy(notificationTime);
+      if (!policy.schedule) {
+        console.log('通知设置已关闭，不安排提醒通知:', policy.reason, reminder.title);
+        return null;
+      }
+
       // 生成通知ID
       const notificationId = `reminder_${reminder.id || realmService.createObjectId()}`;
 
@@ -243,6 +251,11 @@ class ReminderNotificationService {
         color = '#2ecc71'; // 绿色
       }
 
+      // 优先级设置映射到系统通知级别
+      const priorityLevel = policy.priority || 'medium';
+      const systemPriority = priorityLevel === 'high' ? 'high' : priorityLevel === 'low' ? 'min' : 'default';
+      const systemImportance = priorityLevel === 'high' ? 'high' : priorityLevel === 'low' ? 'low' : 'default';
+
       // 安排通知
       PushNotification.localNotificationSchedule({
         id: notificationId,
@@ -251,13 +264,13 @@ class ReminderNotificationService {
         message: reminder.description || '您有一个待办事项需要处理',
         date: notificationTime,
         allowWhileIdle: true,
-        playSound: true,
-        soundName: 'default',
-        vibrate: true,
-        vibration: 300,
-        priority: 'high',
+        playSound: !policy.silent,
+        soundName: policy.silent ? undefined : 'default',
+        vibrate: !policy.silent,
+        vibration: policy.silent ? 0 : 300,
+        priority: systemPriority,
         visibility: 'private',
-        importance: 'high',
+        importance: systemImportance,
         color: color,
         userInfo: {
           reminderId: reminder.id,
