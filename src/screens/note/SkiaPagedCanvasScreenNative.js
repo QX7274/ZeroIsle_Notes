@@ -17,7 +17,6 @@ import {
   Platform,
   Alert,
   requireNativeComponent,
-  UIManager,
   AppState,
   findNodeHandle,
 } from 'react-native';
@@ -217,13 +216,10 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
   const dispatchExportNote = useCallback(() => {
     if (!noteViewRef.current || !noteId) {return false;}
-    UIManager.dispatchViewManagerCommand(
-      findNodeHandle(noteViewRef.current),
-      '3',
-      [noteId]
-    );
-    return true;
-  }, [noteId]);
+    // 用命令名而不是数字 ID：iOS/Android 的原生侧都按名字查找命令，
+    // 数字会在任一端静默丢弃（见 useNativeToolbarBridge 的 getCommandName 注释）。
+    return toolbarPropsBase.exportNote(noteId);
+  }, [noteId, toolbarPropsBase]);
 
   const scheduleExportNote = useCallback(async (reason, options = {}) => {
     const { immediate = false, minIntervalMs = 1200 } = options;
@@ -287,15 +283,12 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
       console.log('[SkiaPagedCanvasScreenNative] 执行内存清理...');
       // 清理不必要的缓存和临时数据
       if (noteViewRef.current) {
+        // 原生端没有 cleanupMemory 命令；数字 8 在 Android 上会被当成
+        // setCurrentTool（切错工具），因此这里只做 JS 侧清理，不再误发命令。
         try {
-          // 通知原生组件清理内存
-          UIManager.dispatchViewManagerCommand(
-            findNodeHandle(noteViewRef.current),
-            '8', // cleanupMemory 命令
-            []
-          );
+          lastExportAtRef.current = 0;
         } catch (err) {
-          console.error('[SkiaPagedCanvasScreenNative] 原生内存清理失败:', err);
+          console.error('[SkiaPagedCanvasScreenNative] 内存清理失败:', err);
         }
       }
     });
@@ -478,11 +471,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
                   ? noteData.pages
                   : JSON.stringify(noteData.pages);
 
-                UIManager.dispatchViewManagerCommand(
-                  nodeHandle,
-                  '12', // importNote 命令
-                  [pagesData]
-                );
+                toolbarPropsBase.importAnnotations(pagesData);
                 console.log('✅ [分页笔记] 页面数据已发送至原生组件，数据长度:', pagesData.length);
               } else {
                 console.error('❌ [分页笔记] 无法获取原生组件句柄');
@@ -492,11 +481,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
               console.log('📥 [分页笔记] 恢复页面位置:', noteData.currentPage);
               const nodeHandle = findNodeHandle(noteViewRef.current);
               if (nodeHandle) {
-                UIManager.dispatchViewManagerCommand(
-                  nodeHandle,
-                  '7', // setCurrentPage 命令
-                  [noteData.currentPage - 1] // 转换为0-based
-                );
+                toolbarPropsBase.setPage(noteData.currentPage - 1); // 转换为0-based
               }
             } else {
               console.log('ℹ️ [分页笔记] 没有需要导入的数据');
@@ -509,7 +494,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         }
       }, 500); // 延迟500ms确保原生组件完全准备好
     }
-  }, [noteId]);
+  }, [noteId, toolbarPropsBase]);
 
   const createNewNote = useCallback(async () => {
     try {
@@ -655,16 +640,12 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
     // 将识别文本插入到笔记中（命令ID: 2）
     if (noteViewRef.current) {
       try {
-        UIManager.dispatchViewManagerCommand(
-          findNodeHandle(noteViewRef.current),
-          '2', // insertText 命令
-          [text]
-        );
+        toolbarPropsBase.insertRecognizedText(text);
       } catch (err) {
         console.error('[SkiaPagedCanvasScreenNative] 插入文本命令失败:', err);
       }
     }
-  }, []);
+  }, [toolbarPropsBase]);
 
   const handleHandwritingRecognized = useCallback((event) => {
     const { strokeId, recognizedText: legacyText, text, confidence } = event.nativeEvent;
@@ -883,11 +864,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
       if (noteViewRef.current && noteId) {
         // 导出笔记数据
-        UIManager.dispatchViewManagerCommand(
-          findNodeHandle(noteViewRef.current),
-          '3', // exportNote 命令
-          [noteId]
-        );
+        toolbarPropsBase.exportNote(noteId);
 
         // 等待一小段时间让导出命令完成
         await new Promise(resolve => setTimeout(resolve, 300));
@@ -909,7 +886,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         navigation.navigate('Home');
       }
     }
-  }, [fromFileHistory, navigation, noteId]);
+  }, [fromFileHistory, navigation, noteId, toolbarPropsBase]);
 
   console.log('[SkiaPagedCanvasScreenNative] 渲染组件，isLoading:', isLoading, 'error:', error, 'noteId:', noteId);
 
@@ -1141,11 +1118,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
               const newPage = currentPage - 1;
               setCurrentPage(newPage);
               if (noteViewRef.current) {
-                UIManager.dispatchViewManagerCommand(
-                  findNodeHandle(noteViewRef.current),
-                  '7', // setCurrentPage
-                  [newPage - 1] // 原生是0-based索引
-                );
+                toolbarPropsBase.setPage(newPage - 1); // 原生是0-based索引
               }
             }
           }}
@@ -1154,11 +1127,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
               const newPage = currentPage + 1;
               setCurrentPage(newPage);
               if (noteViewRef.current) {
-                UIManager.dispatchViewManagerCommand(
-                  findNodeHandle(noteViewRef.current),
-                  '7', // setCurrentPage
-                  [newPage - 1]
-                );
+                toolbarPropsBase.setPage(newPage - 1);
               }
             }
           }}
@@ -1166,11 +1135,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
             if (!isNaN(pageNum) && pageNum >= 1 && pageNum <= totalPages) {
               setCurrentPage(pageNum);
               if (noteViewRef.current) {
-                UIManager.dispatchViewManagerCommand(
-                  findNodeHandle(noteViewRef.current),
-                  '7', // setCurrentPage
-                  [pageNum - 1]
-                );
+                toolbarPropsBase.setPage(pageNum - 1);
               }
             }
           }}

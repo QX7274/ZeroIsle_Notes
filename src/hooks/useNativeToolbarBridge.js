@@ -744,6 +744,17 @@ export const useNativeToolbarBridge = (nativeViewRef, viewType, options = {}) =>
     dispatchCommand(nativeViewRef, viewType, 'importAnnotations', [serializedPayload]);
   }, [nativeViewRef, viewType]);
 
+  // 分页笔记退出前必须原生命令把自己的笔迹落盘；exportNote(noteId) 与
+  // exportAnnotations(payload) 的参数语义不同，不能混用。
+  const exportNote = useCallback((noteId) => (
+    dispatchCommand(nativeViewRef, viewType, 'exportNote', [String(noteId || '')])
+  ), [nativeViewRef, viewType]);
+
+  // 识别结果直接写入当前页（原生 insertText），区别于 addText 的独立文本标注。
+  const insertRecognizedText = useCallback((text) => (
+    dispatchCommand(nativeViewRef, viewType, 'insertText', [String(text || '')])
+  ), [nativeViewRef, viewType]);
+
   const toolbarProps = useMemo(() => ({
     onToolChange: handleToolChange,
     onToolConfigChange: handleToolConfigChange,
@@ -785,6 +796,8 @@ export const useNativeToolbarBridge = (nativeViewRef, viewType, options = {}) =>
     resetViewport,
     exportAnnotations,
     importAnnotations,
+    exportNote,
+    insertRecognizedText,
   }), [
     applyToolConfig,
     canRedo,
@@ -793,6 +806,8 @@ export const useNativeToolbarBridge = (nativeViewRef, viewType, options = {}) =>
     currentPage,
     currentToolConfig,
     exportAnnotations,
+    exportNote,
+    insertRecognizedText,
     handleAIToolSelect,
     handleBookmarkAdd,
     handleBookmarkList,
