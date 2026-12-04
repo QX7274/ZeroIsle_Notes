@@ -10,7 +10,7 @@ jest.mock('../network/networkService', () => ({
   networkService: { isOnline: jest.fn() },
 }));
 jest.mock('../../adapters', () => ({
-  tagAdapter: { getTags: jest.fn(), createBatchTags: jest.fn(), findOrCreateTag: jest.fn(), updateTag: jest.fn(), deleteTag: jest.fn() },
+  tagAdapter: { getTags: jest.fn(), createTag: jest.fn(), createBatchTags: jest.fn(), findOrCreateTag: jest.fn(), updateTag: jest.fn(), deleteTag: jest.fn() },
 }));
 jest.mock('../../utils/logService', () => ({
   logService: { error: jest.fn(), warn: jest.fn() },
@@ -63,6 +63,22 @@ describe('tagApi 端点契约', () => {
   test('getTags 对拦截器已解包的裸数组不再二次取 data', async () => {
     api.get.mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
     await expect(tagApi.getTags()).resolves.toEqual([{ id: 'a' }, { id: 'b' }]);
+  });
+
+
+  test.each([
+    ['createTag', () => tagApi.createTag({ name: 'x' }), 'post'],
+    ['updateTag', () => tagApi.updateTag('t1', { name: 'y' }), 'put'],
+    ['deleteTag', () => tagApi.deleteTag('t1'), 'delete'],
+    ['createBatchTags', () => tagApi.createBatchTags(['a', 'b']), 'post'],
+  ])('%s 在线失败必须抛出，不得回退本地 adapter 伪造成功', async (name, call, method) => {
+    const err = new Error('500 Server Error');
+    api[method].mockRejectedValue(err);
+    await expect(call()).rejects.toThrow('500 Server Error');
+    expect(tagAdapter.createTag).not.toHaveBeenCalled();
+    expect(tagAdapter.updateTag).not.toHaveBeenCalled();
+    expect(tagAdapter.deleteTag).not.toHaveBeenCalled();
+    expect(tagAdapter.createBatchTags).not.toHaveBeenCalled();
   });
 
   test('searchTags 走 /notes/tags/ 的 search 参数（后端无 /tags/search/）', async () => {

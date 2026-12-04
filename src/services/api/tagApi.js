@@ -83,6 +83,10 @@ const tagApi = {
     } catch (error) {
       logService.error('创建标签失败', error);
 
+      if (networkService.isOnline()) {
+        throw error;
+      }
+
       // 尝试在本地创建标签作为备份
       try {
         const userId = data.userId || 'current_user';
@@ -128,6 +132,10 @@ const tagApi = {
     } catch (error) {
       logService.error(`更新标签(ID: ${id})失败`, error);
 
+      if (networkService.isOnline()) {
+        throw error;
+      }
+
       // 尝试在本地更新标签作为备份
       try {
         const tag = await tagAdapter.updateTag(id, data);
@@ -166,6 +174,10 @@ const tagApi = {
       return unwrapResponse(response);
     } catch (error) {
       logService.error(`删除标签(ID: ${id})失败`, error);
+
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试在本地删除标签作为备份
       try {
@@ -325,6 +337,10 @@ const tagApi = {
       return created;
     } catch (error) {
       logService.error('批量创建标签失败', error);
+
+      if (networkService.isOnline()) {
+        throw error;
+      }
 
       // 尝试在本地批量创建标签作为备份
       try {
