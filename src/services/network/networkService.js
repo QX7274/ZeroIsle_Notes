@@ -46,6 +46,8 @@ class NetworkService {
     this.unsubscribe = null;
     this.lastBackendProbeAt = 0;
     this.lastBackendProbeResult = false;
+    // 用户手动开启的“离线模式”：即使系统联网也视为离线
+    this.forceOffline = false;
   }
 
   getBackendProbeUrl() {
@@ -108,6 +110,8 @@ class NetworkService {
 
     this.initializationPromise = new Promise(async (resolve, reject) => {
       try {
+        await this.loadForceOffline();
+
         // 获取当前网络状态
         const netInfo = await NetInfo.fetch();
         this.updateNetworkState(netInfo);
@@ -258,7 +262,68 @@ class NetworkService {
    * @returns {boolean} 是否在线
    */
   isOnline() {
+    if (this.forceOffline) {
+      return false;
+    }
     return this.isOnlineValue;
+  }
+
+  isForceOffline() {
+    return this.forceOffline;
+  }
+
+  async loadForceOffline() {
+    try {
+      const { default: realmService } = await import('../database/realmService');
+      const item = await realmService.findOne('StorageItem', {
+        key: 'force_offline_mode',
+      });
+      this.forceOffline = item?.value === 'true';
+    } catch (error) {
+      this.forceOffline = false;
+    }
+  }
+
+  /**
+   * 手动切换离线模式并持久化。
+   * 开启后 isOnline() 恒为 false，apiClient 会拒绝请求。
+   */
+  async setForceOffline(value) {
+    this.forceOffline = !!value;
+    try {
+      const { default: realmService } = await import('../database/realmService');
+      const realm = await realmService.getRealm();
+      realm.write(() => {
+        const existing = realm
+          .objects('StorageItem')
+          .filtered('key = "force_offline_mode"');
+        if (existing.length > 0) {
+          existing[0].value = this.forceOffline ? 'true' : 'false';
+          existing[0].updated_at = new Date();
+        } else {
+          realm.create('StorageItem', {
+            key: 'force_offline_mode',
+            value: this.forceOffline ? 'true' : 'false',
+            createdAt: new Date(),
+            updated_at: new Date(),
+          });
+        }
+      });
+    } catch (error) {
+      console.warn('离线模式持久化失败（本次运行内仍生效）:', error?.message);
+    }
+
+    eventEmitter.emit(
+      this.forceOffline ? NETWORK_EVENTS.OFFLINE : NETWORK_EVENTS.ONLINE,
+      { isOnline: this.isOnline(), forceOffline: this.forceOffline }
+    );
+    eventEmitter.emit(NETWORK_EVENTS.NETWORK_CHANGE, {
+      isOnline: this.isOnline(),
+      connectionType: this.connectionType,
+      connectionQuality: this.connectionQuality,
+      forceOffline: this.forceOffline,
+    });
+    return this.forceOffline;
   }
 
   /**
@@ -302,6 +367,9 @@ class NetworkService {
    * @returns {Promise<boolean>} 是否在线
    */
   async checkConnection() {
+    if (this.forceOffline) {
+      return false;
+    }
     try {
       const netInfo = await NetInfo.fetch();
       await this.resolveOnlineStatus(netInfo);

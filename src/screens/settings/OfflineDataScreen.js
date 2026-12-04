@@ -133,11 +133,12 @@ const OfflineDataScreen = ({ navigation }) => {
   useEffect(() => {
     const fetchStatus = async () => {
       try {
-        const currentStatus = await networkService.checkConnection();
+        const isOnline = await networkService.checkConnection();
         setStatus((prev) => ({
           ...prev,
-          ...currentStatus,
-          isOfflineMode: false,
+          isOnline,
+          isOffline: !isOnline,
+          offlineMode: networkService.isForceOffline?.() || false,
         }));
       } catch (error) {
         console.warn('获取离线状态失败:', error);
@@ -169,7 +170,7 @@ const OfflineDataScreen = ({ navigation }) => {
   const handleOfflineModeToggle = async (value) => {
     setIsLoading(true);
     try {
-      // 当前项目已移除离线存储服务，这里保持状态兼容，避免破坏现有流程
+      await networkService.setForceOffline(value);
       setStatus((prev) => ({
         ...prev,
         offlineMode: value,

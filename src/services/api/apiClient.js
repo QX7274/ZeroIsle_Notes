@@ -176,6 +176,10 @@ const saveOfflineRequest = async (config) => {
 apiClient.interceptors.request.use(
   async config => {
     try {
+      if (networkService.isForceOffline?.()) {
+        return Promise.reject(new Error('离线模式已开启，网络请求已阻止'));
+      }
+
       // 检查是否是公开路径（不需要认证的路径）
       const isPublicPath = PUBLIC_AUTH_PATHS.some(
         path => config.url && config.url.includes(path)

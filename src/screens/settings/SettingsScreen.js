@@ -365,7 +365,7 @@ const SettingsScreen = ({ navigation }) => {
         <View style={styles.section}>
           <Text variant="heading" level="h6" style={styles.sectionTitle}>数据</Text>
           <View style={[styles.sectionContent, { backgroundColor: colors.card }]}>
-            {renderSettingItem({ icon: 'cloud-off', title: '离线模式', description: settings.offlineMode ? '已启用' : '已禁用', onPress: () => navigateTo('OfflineData') })}
+            {renderSettingItem({ icon: 'cloud-off', title: '离线管理', description: '离线模式、待同步队列与缓存', onPress: () => navigateTo('OfflineData') })}
             {renderSettingItem({ icon: 'save', title: '自动保存', description: '编辑笔记时自动保存', onPress: handleAutoSaveToggle, value: settings.autoSave, type: 'switch' })}
             {renderSettingItem({ icon: 'sync', title: '数据同步', description: '管理云端数据同步', onPress: () => navigateTo('SyncSettings') })}
             {renderSettingItem({ icon: 'cleaning-services', title: '清理缓存', description: `当前缓存大小: ${cacheSize}`, onPress: handleClearCache })}
