@@ -251,14 +251,20 @@ class RealmNoteViewSet(viewsets.ViewSet):
                 except Category.DoesNotExist:
                     return response.Response({"detail": "分类不存在"}, status=status.HTTP_400_BAD_REQUEST)
 
-            tags = []
-            tag_ids = validated_data.get('tag_ids', []) or validated_data.get('tags', [])
-            for tag_id in tag_ids:
-                try:
-                    tags.append(Tag.objects.get(id=tag_id, user=mongo_user))
-                except Tag.DoesNotExist:
-                    logger.warning(f"更新笔记时指定的标签不存在: {tag_id}")
-                    pass
+            # 只有请求里显式带了标签字段才替换，避免「更新正文」把服务端标签清空。
+            # 客户端上行 payload 目前只包含标题/正文/收藏，不带 tags；旧实现会把
+            # note.tags 直接覆盖成 []，导致用户编辑一次笔记就丢光标签。
+            tags_provided = 'tags' in request.data or 'tag_ids' in request.data
+            tags = list(note.tags or [])
+            if tags_provided:
+                tag_ids = validated_data.get('tag_ids', []) or validated_data.get('tags', [])
+                tags = []
+                for tag_id in tag_ids:
+                    try:
+                        tags.append(Tag.objects.get(id=tag_id, user=mongo_user))
+                    except Tag.DoesNotExist:
+                        logger.warning(f"更新笔记时指定的标签不存在: {tag_id}")
+                        pass
 
             # 更新字段
             note.title = validated_data['title']

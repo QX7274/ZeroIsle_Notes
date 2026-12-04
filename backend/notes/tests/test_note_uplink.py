@@ -12,7 +12,7 @@ from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 from rest_framework import status
 
-from notes.mongodb_models import Note
+from notes.mongodb_models import Note, Tag
 
 from .helpers import mongo_user_for, reset_mongo_test_data
 
@@ -58,3 +58,46 @@ class NoteUplinkCreateTestCase(TestCase):
         )
         self.assertIn(resp.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED))
         self.assertTrue(Note.objects.filter(user=self.mongo_user, title='无 id 笔记').count() == 1)
+
+
+    def test_update_without_tags_keeps_existing_tags(self):
+        """上行 payload 不带 tags 时，更新正文不能把服务端标签清空。"""
+        tag = Tag.objects.create(user=self.mongo_user, name='工作')
+        note_id = uuid.uuid4()
+        Note.objects.create(
+            id=note_id,
+            user=self.mongo_user,
+            title='带标签',
+            content='原文',
+            tags=[tag],
+        )
+
+        resp = self.client.put(
+            f'/api/v1/notes/notes/{note_id}/',
+            {'title': '改标题', 'content': '新正文'},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        note = Note.objects.get(id=note_id)
+        self.assertEqual([t.name for t in note.tags], ['工作'])
+
+    def test_update_with_explicit_empty_tags_clears_them(self):
+        """显式传 tags: [] 仍应清空，保留用户主动取消标签的语义。"""
+        tag = Tag.objects.create(user=self.mongo_user, name='临时')
+        note_id = uuid.uuid4()
+        Note.objects.create(
+            id=note_id,
+            user=self.mongo_user,
+            title='带标签',
+            content='原文',
+            tags=[tag],
+        )
+
+        resp = self.client.put(
+            f'/api/v1/notes/notes/{note_id}/',
+            {'title': '改标题', 'content': '新正文', 'tags': []},
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        self.assertEqual(list(Note.objects.get(id=note_id).tags), [])
+
