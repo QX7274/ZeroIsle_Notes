@@ -49,11 +49,13 @@ import { useAutoSaveOnExit } from '../../hooks/useAutoSaveOnExit';
 import pdfTextExtractionService from '../../services/document/pdfTextExtractionService';
 
 
+// iOS 的 enforceCommand 只按 RCT_EXPORT_METHOD 方法名查表，数字 ID 会被静默丢弃；
+// Android 也以命令名为键。两端统一使用名称，不再发送历史数字 ID。
 const PDF_VIEW_COMMANDS = {
-  GO_TO_PAGE: '1',
-  RECOGNIZE_HANDWRITING: '5',
-  ADD_TEXT_ANNOTATION: '6',
-  EXPORT_PDF: '7',
+  GO_TO_PAGE: 'goToPage',
+  RECOGNIZE_HANDWRITING: 'recognizeHandwriting',
+  ADD_TEXT_ANNOTATION: 'addTextAnnotation',
+  EXPORT_PDF: 'exportPDF',
 };
 
 const PDFViewerNative = ({ route, navigation }) => {

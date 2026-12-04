@@ -22,12 +22,13 @@ import {
   AppState,
 } from 'react-native';
 
+// 与 PDF 同样：iOS 只认 RCT_EXPORT_METHOD 名称，数字 ID 会被静默丢弃。
 const INFINITE_CANVAS_COMMANDS = {
-  RECOGNIZE_HANDWRITING: '1',
-  ADD_TEXT_ELEMENT: '2',
-  EXPORT_CANVAS: '3',
-  UNDO: '4',
-  REDO: '5',
+  RECOGNIZE_HANDWRITING: 'recognizeHandwriting',
+  ADD_TEXT_ELEMENT: 'addTextElement',
+  EXPORT_CANVAS: 'exportCanvas',
+  UNDO: 'undo',
+  REDO: 'redo',
 };
 
 const RNNativeInfiniteCanvasView = requireNativeComponent('NativeInfiniteCanvasView');

@@ -755,6 +755,24 @@ export const useNativeToolbarBridge = (nativeViewRef, viewType, options = {}) =>
     dispatchCommand(nativeViewRef, viewType, 'insertText', [String(text || '')])
   ), [nativeViewRef, viewType]);
 
+  // PDF/无限画布的历史入口曾直接发数字命令（'1'/'3'/'7' ...），iOS 按方法名查表会静默丢弃。
+  // 这里统一暴露命名命令；exportAnnotations 在命令表里按 surface 别名到 exportPDF/exportCanvas。
+  const setPage = useCallback((pageIndex) => (
+    dispatchCommand(nativeViewRef, viewType, 'setPage', [Number(pageIndex) || 0])
+  ), [nativeViewRef, viewType]);
+
+  const exportPDF = useCallback((...args) => (
+    dispatchCommand(nativeViewRef, viewType, 'exportAnnotations', args)
+  ), [nativeViewRef, viewType]);
+
+  const exportCanvas = useCallback((...args) => (
+    dispatchCommand(nativeViewRef, viewType, 'exportAnnotations', args)
+  ), [nativeViewRef, viewType]);
+
+  const addTextAnnotation = useCallback((text) => (
+    dispatchCommand(nativeViewRef, viewType, 'addText', [String(text || '')])
+  ), [nativeViewRef, viewType]);
+
   const toolbarProps = useMemo(() => ({
     onToolChange: handleToolChange,
     onToolConfigChange: handleToolConfigChange,
@@ -798,6 +816,10 @@ export const useNativeToolbarBridge = (nativeViewRef, viewType, options = {}) =>
     importAnnotations,
     exportNote,
     insertRecognizedText,
+    setPage,
+    exportPDF,
+    exportCanvas,
+    addTextAnnotation,
   }), [
     applyToolConfig,
     canRedo,
@@ -828,6 +850,10 @@ export const useNativeToolbarBridge = (nativeViewRef, viewType, options = {}) =>
     handleToolConfigChange,
     handleUndo,
     importAnnotations,
+    setPage,
+    exportPDF,
+    exportCanvas,
+    addTextAnnotation,
     requestRecognition,
     resetViewport,
     scheduleRecognition,
