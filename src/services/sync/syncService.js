@@ -10,6 +10,7 @@
  * 6. 错误处理：处理同步过程中的错误
  */
 
+import { AppState } from 'react-native';
 import realmService from '../database/realmService';
 import { logService } from '../../utils/logService';
 import { networkService } from '../network/networkService';
@@ -321,9 +322,50 @@ class SyncService {
         type: 'key-data',
       });
 
+      // 后台自动同步失败时给出系统通知（设置页可关闭）
+      await this.notifyBackgroundSyncFailure(error);
+
       throw error;
     } finally {
       this.isSyncing = false;
+    }
+  }
+
+  /**
+   * 后台同步失败通知：仅应用不在前台时发送，避免前台重复打扰。
+   * 受设置页总开关与“同步通知”开关控制。
+   * @private
+   */
+  async notifyBackgroundSyncFailure(error) {
+    try {
+      if (AppState.currentState === 'active') {
+        return;
+      }
+
+      const settings =
+        require('../../redux/store').default.getState()?.settings || {};
+      const masterEnabled =
+        settings.notificationEnabled !== false &&
+        settings.notifications !== false;
+      if (!masterEnabled || settings.syncNotification === false) {
+        return;
+      }
+
+      const { default: notificationService } = await import(
+        '../notification/notificationService'
+      );
+      await notificationService.initialize?.();
+      notificationService.showNotification({
+        title: '同步失败',
+        message:
+          error?.message || '后台同步未完成，请检查网络后重试。',
+        channelId: 'default-channel',
+        priority: 'default',
+        importance: 'default',
+        data: { type: 'sync-failure' },
+      });
+    } catch (notifyError) {
+      logService.warn?.('发送同步失败通知失败', notifyError);
     }
   }
 
