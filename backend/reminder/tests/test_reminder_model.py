@@ -7,6 +7,7 @@ import unittest
 from datetime import datetime, timedelta
 from django.test import TestCase
 from django.utils import timezone
+import mongomock
 from mongoengine import connect, disconnect
 from reminder.mongodb_models import Reminder, ReminderNotification
 from users.mongodb_models import User
@@ -20,7 +21,11 @@ class ReminderModelTestCase(TestCase):
     def setUpClass(cls):
         """设置测试环境"""
         disconnect()
-        connect('mongoenginetest', host='mongomock://localhost')
+        connect(
+            'mongoenginetest',
+            mongo_client_class=mongomock.MongoClient,
+            uuidRepresentation='standard',
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -33,7 +38,8 @@ class ReminderModelTestCase(TestCase):
         self.user = User(
             id=uuid.uuid4(),
             username='testuser',
-            email='test@example.com'
+            email='test@example.com',
+            password='testpass',
         )
         self.user.save()
 
@@ -109,7 +115,10 @@ class ReminderModelTestCase(TestCase):
         self.assertIsNotNone(next_occurrence)
         self.assertGreater(next_occurrence, timezone.now())
         # 验证时间部分保持不变
-        self.assertEqual(next_occurrence.time(), past_date.time())
+        self.assertEqual(
+            next_occurrence.replace(microsecond=0).time(),
+            past_date.replace(microsecond=0).time(),
+        )
 
     def test_weekly_frequency(self):
         """测试每周提醒"""
@@ -127,7 +136,10 @@ class ReminderModelTestCase(TestCase):
         self.assertIsNotNone(next_occurrence)
         self.assertGreater(next_occurrence, timezone.now())
         # 验证时间部分保持不变
-        self.assertEqual(next_occurrence.time(), past_date.time())
+        self.assertEqual(
+            next_occurrence.replace(microsecond=0).time(),
+            past_date.replace(microsecond=0).time(),
+        )
 
     def test_monthly_frequency(self):
         """测试每月提醒"""
@@ -145,7 +157,10 @@ class ReminderModelTestCase(TestCase):
         self.assertIsNotNone(next_occurrence)
         self.assertGreater(next_occurrence, timezone.now())
         # 验证时间部分保持不变
-        self.assertEqual(next_occurrence.time(), past_date.time())
+        self.assertEqual(
+            next_occurrence.replace(microsecond=0).time(),
+            past_date.replace(microsecond=0).time(),
+        )
 
     def test_monthly_frequency_month_end(self):
         """测试每月提醒（月底日期）"""

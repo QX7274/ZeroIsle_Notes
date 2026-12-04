@@ -1,7 +1,48 @@
+import bson
+import bson.binary
+from bson.codec_options import CodecOptions
 import pytest
 import os
 import mongomock
 from django.conf import settings
+
+
+def _install_mongomock_uuid_shim():
+    """让 mongomock 接受原生 uuid.UUID（pymongo 4 默认 UNSPECIFIED）。
+
+    testing.py 的 uuidRepresentation='standard' 对 mongomock 不生效，
+    mongomock 的 BSON.encode 不透传 codec_options。这里仅替换测试进程内
+    mongomock 的校验编码器，真实 Mongo 路径不受影响。
+    """
+    try:
+        import mongomock.collection as collection
+    except Exception:  # pragma: no cover
+        return False
+    if getattr(collection, '_uuid_compat_shim_installed', False):
+        return True
+
+    standard = CodecOptions(
+        uuid_representation=bson.binary.UuidRepresentation.STANDARD
+    )
+
+    class _UuidFriendlyBSON:
+        @staticmethod
+        def encode(document, check_keys=False, codec_options=None):
+            chosen = codec_options
+            if chosen is None or getattr(
+                chosen, 'uuid_representation', None
+            ) == bson.binary.UuidRepresentation.UNSPECIFIED:
+                chosen = standard
+            return bson.BSON.encode(
+                document, check_keys=check_keys, codec_options=chosen
+            )
+
+    collection.BSON = _UuidFriendlyBSON
+    collection._uuid_compat_shim_installed = True
+    return True
+
+
+_install_mongomock_uuid_shim()
 
 def pytest_configure():
     # 确保在测试环境中

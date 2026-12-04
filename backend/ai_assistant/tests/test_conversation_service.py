@@ -61,8 +61,9 @@ class ConversationServiceTests(TestCase):
         service.send_message(mock_conversation, "What's the weather in Boston?", mock_user)
 
         # Assertions
-        # - The conversation should have had three messages added: assistant (tool call), tool (result), assistant (final answer)
-        self.assertEqual(mock_conversation.add_message.call_count, 3)
+        # - user message + assistant (tool call) + tool (result) + assistant (final answer)
+        self.assertEqual(mock_conversation.add_message.call_count, 4)
+        mock_conversation.add_message.assert_any_call('user', "What's the weather in Boston?")
 
         # - Check the tool call message
         mock_conversation.add_message.assert_any_call(

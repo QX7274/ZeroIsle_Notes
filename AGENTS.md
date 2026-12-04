@@ -34,6 +34,9 @@ python -X utf8 -m pytest -q backend/notes/tests # per-app suites live here, not 
 - Do **not** combine `backend/tests/test_enhanced_search.py` with other suites in one pytest invocation: its
   `setUp` calls `mongoengine.disconnect_all()` and reconnects to db `test_db`, so later tests see the wrong database
   (notes tag/serializer tests then fail with missing data). Run it separately, or that file last.
+- Likewise run each `backend/<app>/tests` suite in its **own** pytest invocation. Sharing one mongomock process across
+  apps leaks users/indexes and produces dozens of unrelated failures; individually they pass (2026-12 verified).
+  `backend/conftest.py` installs the UUID shim, but does not reset collections between apps.
 
 ```bash
 # admin backoffice — MUST run inside admin_system/backend (own pytest.ini, admin_backend.settings)

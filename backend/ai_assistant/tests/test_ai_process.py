@@ -4,6 +4,7 @@ import pytest
 from django.urls import reverse
 from rest_framework.test import APIClient
 from django.test import override_settings
+from django.core.cache import cache
 from django.contrib.auth import get_user_model
 
 
@@ -66,11 +67,18 @@ class TestAIProcess:
         assert resp.status_code == 200
         assert getattr(resp, 'streaming', False)
         content = b''.join(resp.streaming_content).decode('utf-8')
-        # 断言SSE格式片段
-        # json.dumps会转义非ascii字符，并可能产生空格
-        assert '"content": "\u7532"' in content
-        assert '"content": " \u4e59"' in content
-        assert '"content": "\u4e19"' in content
+        # json.dumps 会把中文转义为 \uXXXX，按 SSE data 行解析而不是做字符串包含断言
+        chunks = []
+        for line in content.splitlines():
+            if not line.startswith('data: '):
+                continue
+            try:
+                payload = json.loads(line[len('data: '):])
+            except json.JSONDecodeError:
+                continue
+            if payload.get('content'):
+                chunks.append(payload['content'])
+        assert chunks == ['甲', '乙', '丙']
 
     @override_settings(REST_FRAMEWORK={
         'DEFAULT_AUTHENTICATION_CLASSES': (
@@ -83,11 +91,17 @@ class TestAIProcess:
             'rest_framework.throttling.UserRateThrottle',
         ],
         'DEFAULT_THROTTLE_RATES': {
-            'user': '2/min',  # 降低阈值方便测试
+            'user_minute': '2/min',
+            'user_day': '100/day',
         },
     })
     def test_minute_throttling(self, monkeypatch):
         from ai_assistant.services.openai_service import OpenAIService
+        from ai_assistant.throttling import UserMinuteRateThrottle
+        # SimpleRateThrottle 在导入时把 THROTTLE_RATES 绑定为类属性，
+        # override_settings 的 REST_FRAMEWORK 不会重新读取它。
+        monkeypatch.setitem(UserMinuteRateThrottle.THROTTLE_RATES, 'user_minute', '2/min')
+        cache.clear()
         monkeypatch.setattr(OpenAIService, 'generate_content', lambda self, **kw: {'content': 'ok', 'usage': {}})
 
         # 第1、2次请求成功

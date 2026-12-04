@@ -4,7 +4,9 @@
 
 import logging
 from code.models import CodeExecution
-from code.services.code_service import CodeService
+# 直接使用同包实现，避免 code.services 包入口反向导入 code_editor.services
+# 造成 partially initialized module 循环。
+from .code_service import CodeService
 
 logger = logging.getLogger('backend')
 

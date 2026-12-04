@@ -1,85 +1,70 @@
+"""Contract tests for IndexerService.index_object/remove_index."""
+
+import pickle
+from unittest.mock import MagicMock
+
 from django.test import TestCase
-from unittest.mock import patch, MagicMock
 
 from ..services.indexer_service import IndexerService
-from ..services.vector_service import VectorService
 from ..mongodb_models import SearchIndex
 from users.mongodb_models import User
 
-class IndexerServiceTests(TestCase):
 
+class FakeNote:
+    def __init__(self, note_id, title, content):
+        self.id = note_id
+        self.title = title
+        self.content = content
+        self.tags = []
+
+
+class IndexerServiceTests(TestCase):
     def setUp(self):
-        """Set up a clean environment for each test."""
-        # Create a dummy user
-        self.user = User.objects.create(username='testuser', email='test@example.com')
-        self.vector_service = VectorService()
-        self.indexer_service = IndexerService(vector_service=self.vector_service)
+        SearchIndex.objects.all().delete()
+        User.objects.all().delete()
+        self.user = User.objects.create(
+            username='testuser', email='test@example.com', password='testpass'
+        )
+        self.vector_service = MagicMock()
+        self.vector_service.generate_vector.return_value = pickle.dumps('vector')
+        self.indexer = IndexerService()
+        self.indexer.vector_service = self.vector_service
 
     def tearDown(self):
-        """Clean up the database."""
         SearchIndex.objects.all().delete()
         User.objects.all().delete()
 
-    @patch.object(VectorService, 'vectorize_text')
-    def test_index_document_creates_new_index(self, mock_vectorize_text):
-        """Test that a new document is indexed correctly."""
-        mock_vectorize_text.return_value = [0.1, 0.2, 0.3]  # Mock vector
-
-        content = "This is the content of the note."
-        obj_id = "some_note_id"
-        index_type = "note"
-
-        self.indexer_service.index_document(obj_id, content, index_type, self.user)
+    def test_index_object_creates_new_index(self):
+        note = FakeNote('note-1', 'Title', 'Body')
+        index = self.indexer.index_object(note, index_type='note', user=self.user)
 
         self.assertEqual(SearchIndex.objects.count(), 1)
-        index = SearchIndex.objects.first()
-        self.assertEqual(index.object_id, obj_id)
-        self.assertEqual(index.content, content)
-        self.assertEqual(index.index_type, index_type)
+        self.assertEqual(index.content_type, 'FakeNote')
+        self.assertEqual(index.object_id, 'note-1')
+        self.assertEqual(index.title, 'Title')
+        self.assertEqual(index.content, 'Body')
         self.assertEqual(index.user, self.user)
-        self.assertIsNotNone(index.vector)
-        mock_vectorize_text.assert_called_once_with(content)
+        self.assertEqual(index.vector, pickle.dumps('vector'))
+        self.vector_service.generate_vector.assert_called_once_with('Title', 'Body')
 
-    @patch.object(VectorService, 'vectorize_text')
-    def test_index_document_updates_existing_index(self, mock_vectorize_text):
-        """Test that an existing document is updated correctly."""
-        obj_id = "some_note_id"
-        index_type = "note"
-        
-        # Create an initial index
-        SearchIndex.objects.create(
-            object_id=obj_id,
-            content="Initial content",
-            index_type=index_type,
-            user=self.user,
-            vector=[0.1, 0.1, 0.1]
-        )
-        self.assertEqual(SearchIndex.objects.count(), 1)
+    def test_index_object_updates_existing_index(self):
+        note = FakeNote('note-1', 'Title', 'Body')
+        self.indexer.index_object(note, index_type='note', user=self.user)
 
-        # Now, update it
-        new_content = "Updated content"
-        mock_vectorize_text.return_value = [0.9, 0.8, 0.7]
-        self.indexer_service.index_document(obj_id, new_content, index_type, self.user)
+        updated = FakeNote('note-1', 'New title', 'New body')
+        self.vector_service.generate_vector.return_value = pickle.dumps('vector-2')
+        self.indexer.index_object(updated, index_type='note', user=self.user)
 
         self.assertEqual(SearchIndex.objects.count(), 1)
-        updated_index = SearchIndex.objects.get(object_id=obj_id)
-        self.assertEqual(updated_index.content, new_content)
-        self.assertEqual(list(updated_index.vector), [0.9, 0.8, 0.7])
-        mock_vectorize_text.assert_called_once_with(new_content)
+        index = SearchIndex.objects.get(object_id='note-1')
+        self.assertEqual(index.title, 'New title')
+        self.assertEqual(index.content, 'New body')
+        self.assertEqual(bytes(index.vector), pickle.dumps('vector-2'))
 
-    def test_remove_document(self):
-        """Test removing a document from the index."""
-        obj_id = "some_note_id"
-        
-        # Create an index to remove
-        SearchIndex.objects.create(
-            object_id=obj_id,
-            content="Content to be removed",
-            index_type="note",
-            user=self.user
-        )
-        self.assertEqual(SearchIndex.objects.count(), 1)
+    def test_remove_index(self):
+        note = FakeNote('note-1', 'Title', 'Body')
+        self.indexer.index_object(note, index_type='note', user=self.user)
 
-        self.indexer_service.remove_document(obj_id)
+        self.assertTrue(self.indexer.remove_index(note))
         self.assertEqual(SearchIndex.objects.count(), 0)
-
+        self.assertFalse(self.indexer.remove_index(note))

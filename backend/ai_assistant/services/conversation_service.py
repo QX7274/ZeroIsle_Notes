@@ -21,17 +21,19 @@ class ConversationService:
     处理对话相关的业务逻辑
     """
 
+    # 类级别路由表：便于测试与运行时统一覆盖
+    provider_routing = {
+        'gpt-': 'openai',
+        'ernie-': 'baidu',
+        'spark-': 'xunfei',
+    }
+
     def __init__(self):
         """初始化 (使用服务注册表)"""
         self.providers = {
             'openai': OpenAIService(),
             'baidu': BaiduService(),
             'xunfei': XunfeiService(),
-        }
-        self.provider_routing = {
-            'gpt-': 'openai',
-            'ernie-': 'baidu',
-            'spark-': 'xunfei',
         }
         self.token_counter = TokenCounter()
         self.tool_registry = tool_registry
@@ -43,6 +45,11 @@ class ConversationService:
                 provider = self.providers.get(provider_key)
                 if provider:
                     return provider
+        # 未命中路由时回退默认提供者，避免新增模型直接不可用
+        default_provider = self.providers.get('openai')
+        if default_provider:
+            logger.warning('模型 %s 未命中路由，回退到 openai', model_name)
+            return default_provider
         raise ValueError(f"不支持的模型或提供者: {model_name}")
 
     def create_conversation(self, user, title=None, model=None, system_prompt=None):

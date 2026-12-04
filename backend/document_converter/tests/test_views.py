@@ -4,6 +4,10 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.cache import cache
 import json
 
+
+def _json(response):
+    return json.loads(response.content.decode('utf-8'))
+
 # Mock Django settings for standalone run
 from django.conf import settings
 if not settings.configured:
@@ -20,13 +24,13 @@ class DocumentConverterViewsTests(TestCase):
         self.user.id = 1
         cache.clear()
         # Patch Note model used in views to avoid real DB access
-        self.note_patcher = mock.patch('backend.document_converter.views.Note')
+        self.note_patcher = mock.patch('document_converter.views.Note')
         self.mock_Note = self.note_patcher.start()
         self.mock_note_instance = mock.MagicMock()
         self.mock_note_instance.id = 'note-1'
         self.mock_Note.objects.get.return_value = self.mock_note_instance
         # Patch NoteAttachment to avoid GridFS/DB
-        self.attachment_patcher = mock.patch('backend.document_converter.views.NoteAttachment')
+        self.attachment_patcher = mock.patch('document_converter.views.NoteAttachment')
         self.mock_Attachment = self.attachment_patcher.start()
         attachment_instance = mock.MagicMock()
         # ensure .file.put exists
@@ -37,7 +41,7 @@ class DocumentConverterViewsTests(TestCase):
         self.note_patcher.stop()
         self.attachment_patcher.stop()
 
-    @mock.patch('backend.document_converter.views.convert_document_task')
+    @mock.patch('document_converter.views.convert_document_task')
     def test_upload_view_triggers_async_task(self, mock_task_delay):
         """Test that a valid file upload triggers a Celery task."""
         # Create a mock file
@@ -54,7 +58,7 @@ class DocumentConverterViewsTests(TestCase):
 
         self.assertEqual(response.status_code, 202) # 202 Accepted
         mock_task_delay.delay.assert_called_once()
-        response_data = response.json()
+        response_data = _json(response)
         self.assertEqual(response_data['task_id'], 'test-task-id')
 
     def test_upload_view_file_size_limit(self):
@@ -91,6 +95,7 @@ class DocumentConverterViewsTests(TestCase):
         # 2. Another user should be denied
         other_user = mock.MagicMock()
         other_user.is_authenticated = True
+        other_user.is_staff = False
         other_user.id = 2
         request = self.factory.get(f'/status/{task_id}/')
         request.user = other_user
@@ -110,12 +115,12 @@ class DocumentConverterViewsTests(TestCase):
         with mock.patch('django.core.files.storage.default_storage.exists', return_value=True):
             response = views.generate_download_token(request)
         self.assertEqual(response.status_code, 200)
-        token_data = response.json()
+        token_data = _json(response)
         self.assertTrue(token_data['success'])
         token = token_data['token']
 
 
-    @mock.patch('backend.document_converter.views.storage_service')
+    @mock.patch('document_converter.views.storage_service')
     def test_generate_token_returns_presigned_when_available(self, mock_storage_service):
         """When object storage is enabled and storage_key exists, API should return presigned URL."""
         filename = "test_presigned.pdf"
@@ -129,13 +134,13 @@ class DocumentConverterViewsTests(TestCase):
 
         response = views.generate_download_token(request)
         self.assertEqual(response.status_code, 200)
-        data = response.json()
+        data = _json(response)
         self.assertTrue(data['success'])
         self.assertEqual(data['mode'], 'presigned')
         self.assertEqual(data['download_url'], 'https://example.com/presigned')
         self.assertIn('presigned_url', data)
 
-    @mock.patch('backend.document_converter.views.storage_service')
+    @mock.patch('document_converter.views.storage_service')
     def test_status_enriches_presigned_url(self, mock_storage_service):
         """Status endpoint should enrich pdf_url with presigned when storage_key present."""
         task_id = 'task-with-key'
@@ -156,12 +161,12 @@ class DocumentConverterViewsTests(TestCase):
         request.user = self.user
         response = views.conversion_status_by_id(request, task_id)
         self.assertEqual(response.status_code, 200)
-        data = response.json()['data']
+        data = _json(response)['data']
         self.assertEqual(data['pdf_url'], 'https://example.com/presigned2')
         self.assertEqual(data['download_mode'], 'presigned')
 
 
-    @mock.patch('backend.document_converter.views.convert_document_task')
+    @mock.patch('document_converter.views.convert_document_task')
     def test_base64_upload_enqueues_task(self, mock_task_delay):
         import base64
         payload = {
@@ -178,11 +183,11 @@ class DocumentConverterViewsTests(TestCase):
 
         response = views.Base64ConvertView.as_view()(request)
         self.assertEqual(response.status_code, 202)
-        data = response.json()
+        data = _json(response)
         self.assertTrue(data['success'])
         self.assertEqual(data['task_id'], 'b64-task-id')
 
-    @mock.patch('backend.document_converter.views.storage_service')
+    @mock.patch('document_converter.views.storage_service')
     def test_generate_token_local_fallback_when_no_presigned(self, mock_storage_service):
         filename = 'local_only.pdf'
         cache.set(f"docconv:file_owner:{filename}", self.user.id)
@@ -195,7 +200,7 @@ class DocumentConverterViewsTests(TestCase):
 
         response = views.generate_download_token(request)
         self.assertEqual(response.status_code, 200)
-        data = response.json()
+        data = _json(response)
         self.assertTrue(data['success'])
         self.assertEqual(data['mode'], 'local')
         self.assertIn('token', data)

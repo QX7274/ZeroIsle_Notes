@@ -74,7 +74,12 @@ class ReminderService:
         try:
             # 检查是否更新了时间或频率
             reschedule = False
-            if 'due_date' in data or 'frequency' in data or 'is_enabled' in data:
+            if (
+                'due_date' in data
+                or 'frequency' in data
+                or 'is_enabled' in data
+                or 'is_completed' in data
+            ):
                 reschedule = True
 
             # 更新提醒字段
@@ -202,7 +207,8 @@ class ReminderService:
             (Q(frequency='once', due_date__gte=start_date, due_date__lte=end_date) |
              (Q(frequency__ne='once') & (Q(repeat_end_date__gte=start_date) | Q(repeat_end_date=None)))) &
             Q(user=user) &
-            Q(is_enabled=True)
+            Q(is_enabled=True) &
+            Q(is_completed=False)
         )
 
         occurrences = []

@@ -7,6 +7,7 @@ import unittest
 from datetime import timedelta
 from django.test import TestCase
 from django.utils import timezone
+import mongomock
 from mongoengine import connect, disconnect
 from reminder.mongodb_models import Reminder, ReminderNotification
 from users.mongodb_models import User
@@ -20,7 +21,11 @@ class ReminderNotificationTestCase(TestCase):
     def setUpClass(cls):
         """设置测试环境"""
         disconnect()
-        connect('mongoenginetest', host='mongomock://localhost')
+        connect(
+            'mongoenginetest',
+            mongo_client_class=mongomock.MongoClient,
+            uuidRepresentation='standard',
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -33,7 +38,8 @@ class ReminderNotificationTestCase(TestCase):
         self.user = User(
             id=uuid.uuid4(),
             username='testuser',
-            email='test@example.com'
+            email='test@example.com',
+            password='testpass',
         )
         self.user.save()
 

@@ -121,7 +121,9 @@ class SearchConfiguration(Document):
     @classmethod
     def get_config(cls):
         """获取全局唯一的配置对象，如果不存在则创建。"""
-        config, created = cls.objects.get_or_create(singleton_id='global_search_config')
+        config = cls.objects(singleton_id='global_search_config').first()
+        if config is None:
+            config = cls(singleton_id='global_search_config').save()
         return config
 
 

@@ -1,124 +1,86 @@
+"""Tests for VectorService's current corpus/vector API."""
+
 import os
 import pickle
-import unittest
-from unittest.mock import patch, MagicMock
-import numpy as np
-from django.conf import settings
+import shutil
+import tempfile
+from unittest.mock import patch
 
-# Configure a minimal Django settings environment to allow imports
-if not settings.configured:
-    settings.configure(
-        INSTALLED_APPS=[
-            'django.contrib.contenttypes',
-            'django.contrib.auth',
-            'search',
-            'users',
-        ]
-    )
+from django.test import TestCase, override_settings
 
-# Now, import the service we want to test
 from ..services.vector_service import VectorService
 
-class VectorServiceTests(unittest.TestCase):
 
+class VectorServiceTests(TestCase):
     def setUp(self):
-        """Set up a clean environment for each test."""
-        # Reset the singleton instance before each test
-        if hasattr(VectorService, '_instance'):
-            del VectorService._instance
-        
-        self.vocab_path = './test_vector_vocabulary.pkl'
-        self.test_corpus = ['this is a sample', 'this is another sample']
+        self.tmpdir = tempfile.mkdtemp()
+        self.vocab_path = os.path.join(self.tmpdir, 'vector_vocabulary.pkl')
+        VectorService._instance = None
+        VectorService._vectorizer = None
+        VectorService._is_fitted = False
+        VectorService._vocabulary_path = None
+        self._path_patch = patch.object(
+            type(__import__('django.conf').conf.settings),
+            'VECTOR_VOCABULARY_PATH',
+            self.vocab_path,
+            create=True,
+        )
+        self._path_patch.start()
+        self.service = VectorService()
 
     def tearDown(self):
-        """Clean up any created files."""
-        if os.path.exists(self.vocab_path):
-            os.remove(self.vocab_path)
+        self._path_patch.stop()
+        VectorService._instance = None
+        VectorService._vectorizer = None
+        VectorService._is_fitted = False
+        VectorService._vocabulary_path = None
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
 
-    @patch('search.services.vector_service.VOCABULARY_FILE_PATH', './test_vector_vocabulary.pkl')
-    def test_singleton_instance(self):
-        """Test that VectorService is a singleton."""
-        service1 = VectorService()
-        service2 = VectorService()
-        self.assertIs(service1, service2, "VectorService should be a singleton")
+    def test_singleton(self):
+        self.assertIs(VectorService(), self.service)
 
-    @patch('search.services.vector_service.VOCABULARY_FILE_PATH', './test_vector_vocabulary.pkl')
-    @patch('sklearn.feature_extraction.text.TfidfVectorizer.fit')
-    def test_initialization_creates_vocabulary(self, mock_tfidf_fit):
-        """Test that a new vocabulary file is created if it doesn't exist."""
-        self.assertFalse(os.path.exists(self.vocab_path), "Vocabulary file should not exist initially")
-        
-        # The service initialization should trigger a `fit` call if no vocab file exists
-        service = VectorService()
-        
-        # Since fit is called on an empty corpus, the vocab file is not created yet.
-        # Let's test the save method directly.
-        service.vectorizer.vocabulary_ = {'sample': 0, 'this': 1}
-        service._save_vocabulary()
+    def test_generate_vector_requires_fitted_vocabulary(self):
+        self.assertFalse(self.service.is_fitted())
+        self.assertIsNone(self.service.generate_vector('title', 'content'))
+        self.assertEqual(self.service.get_vocabulary_size(), 0)
 
-        self.assertTrue(os.path.exists(self.vocab_path), "_save_vocabulary should create the vocab file")
-        with open(self.vocab_path, 'rb') as f:
-            loaded_vocab = pickle.load(f)
-        self.assertEqual(loaded_vocab, {'sample': 0, 'this': 1})
-
-    @patch('search.services.vector_service.VOCABULARY_FILE_PATH', './test_vector_vocabulary.pkl')
-    def test_initialization_loads_vocabulary(self):
-        """Test that an existing vocabulary file is loaded on initialization."""
-        # Create a dummy vocabulary file
-        dummy_vocab = {'existing': 0, 'vocab': 1}
-        with open(self.vocab_path, 'wb') as f:
-            pickle.dump(dummy_vocab, f)
-
-        service = VectorService()
-        self.assertEqual(service.vectorizer.vocabulary_, dummy_vocab)
-
-    @patch('search.services.vector_service.VOCABULARY_FILE_PATH', './test_vector_vocabulary.pkl')
-    def test_fit_vectorizer_and_save(self):
-        """Test fitting the vectorizer and saving the vocabulary."""
-        service = VectorService()
-        service.fit_vectorizer(self.test_corpus)
-        
+    def test_fit_corpus_persists_vocabulary(self):
+        fitted = self.service.fit_corpus(
+            ['django web framework', 'python programming', 'django admin task']
+        )
+        self.assertTrue(fitted)
+        self.assertTrue(self.service.is_fitted())
+        self.assertGreater(self.service.get_vocabulary_size(), 0)
         self.assertTrue(os.path.exists(self.vocab_path))
-        self.assertIn('sample', service.vectorizer.vocabulary_)
-        self.assertIn('another', service.vectorizer.vocabulary_)
 
-    @patch('search.services.vector_service.VOCABULARY_FILE_PATH', './test_vector_vocabulary.pkl')
-    def test_vectorize_text(self):
-        """Test text vectorization."""
-        service = VectorService()
-        service.fit_vectorizer(self.test_corpus)
-        
-        vector = service.vectorize_text('a new sample')
-        self.assertIsInstance(vector, np.ndarray, "Vector should be a numpy array")
-        self.assertEqual(vector.shape[0], 1, "Vector should have one dimension for a single text")
-        self.assertEqual(vector.shape[1], len(service.vectorizer.vocabulary_), "Vector dimension should match vocabulary size")
+    def test_generate_vector_serializes_sparse_matrix(self):
+        self.service.fit_corpus(['django web framework', 'python programming'])
+        vector = self.service.generate_vector('django', 'web framework')
+        self.assertIsInstance(vector, bytes)
+        matrix = pickle.loads(vector)
+        self.assertEqual(matrix.shape[0], 1)
+        self.assertGreater(matrix.shape[1], 0)
 
-    @patch('search.services.vector_service.VOCABULARY_FILE_PATH', './test_vector_vocabulary.pkl')
-    def test_vectorize_text_with_unknown_words(self):
-        """Test that vectorization handles words not in the vocabulary gracefully."""
-        service = VectorService()
-        service.fit_vectorizer(self.test_corpus)
-        
-        # This text contains words not in the fitted corpus ('new', 'words')
-        vector = service.vectorize_text('new unseen words')
-        
-        # The vector should still be valid, with zeros for the unknown words
-        self.assertIsInstance(vector, np.ndarray)
-        self.assertEqual(np.count_nonzero(vector), 0, "Vector for unseen words should be all zeros")
-    
-    @patch('search.services.vector_service.VOCABULARY_FILE_PATH', './test_vector_vocabulary.pkl')
-    def test_check_vector_dimensionality(self):
-        """Test the vector dimensionality check."""
-        service = VectorService()
-        service.fit_vectorizer(self.test_corpus)
-        vocab_size = len(service.vectorizer.vocabulary_)
+    def test_generate_vector_empty_text(self):
+        self.service.fit_corpus(['django web framework'])
+        self.assertIsNone(self.service.generate_vector('', ''))
 
-        correct_vector = np.random.rand(1, vocab_size)
-        incorrect_vector = np.random.rand(1, vocab_size + 1)
+    def test_calculate_similarity(self):
+        self.service.fit_corpus(
+            ['django web framework', 'python programming language', 'cooking recipes']
+        )
+        a = self.service.generate_vector('django', 'web framework')
+        b = self.service.generate_vector('django', 'web framework')
+        c = self.service.generate_vector('cooking', 'recipes')
+        self.assertAlmostEqual(self.service.calculate_similarity(a, b), 1.0, places=5)
+        self.assertLess(self.service.calculate_similarity(a, c), 0.5)
+        self.assertEqual(self.service.calculate_similarity(None, a), 0.0)
+        self.assertEqual(self.service.calculate_similarity(a, b'broken'), 0.0)
 
-        self.assertTrue(service.check_vector_dimensionality(correct_vector), "Should return True for correct dimension")
-        self.assertFalse(service.check_vector_dimensionality(incorrect_vector), "Should return False for incorrect dimension")
-
-if __name__ == '__main__':
-    unittest.main()
-
+    def test_vocabulary_reloaded_by_new_instance(self):
+        self.service.fit_corpus(['django web framework', 'python programming'])
+        VectorService._instance = None
+        reloaded = VectorService()
+        self.assertTrue(reloaded.is_fitted())
+        self.assertGreater(reloaded.get_vocabulary_size(), 0)
+        self.assertIsInstance(reloaded.generate_vector('django', 'framework'), bytes)

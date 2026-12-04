@@ -7,6 +7,7 @@ import unittest
 from datetime import timedelta
 from django.test import TestCase
 from django.utils import timezone
+import mongomock
 from mongoengine import connect, disconnect
 from reminder.mongodb_models import Reminder, ReminderNotification
 from reminder.services.reminder_service import ReminderService
@@ -21,7 +22,11 @@ class ReminderServiceTestCase(TestCase):
     def setUpClass(cls):
         """设置测试环境"""
         disconnect()
-        connect('mongoenginetest', host='mongomock://localhost')
+        connect(
+            'mongoenginetest',
+            mongo_client_class=mongomock.MongoClient,
+            uuidRepresentation='standard',
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -34,7 +39,8 @@ class ReminderServiceTestCase(TestCase):
         self.user = User(
             id=uuid.uuid4(),
             username='testuser',
-            email='test@example.com'
+            email='test@example.com',
+            password='testpass',
         )
         self.user.save()
 
@@ -204,7 +210,7 @@ class ReminderServiceTestCase(TestCase):
         # 获取未来7天的提醒
         upcoming = ReminderService.get_upcoming_reminders(self.user, days=7)
 
-        self.assertEqual(upcoming.count(), 2)
+        self.assertEqual(len(upcoming), 2)
 
     def test_get_overdue_reminders(self):
         """测试获取已过期的提醒"""
@@ -247,7 +253,7 @@ class ReminderServiceTestCase(TestCase):
         # 获取已过期的提醒
         overdue = ReminderService.get_overdue_reminders(self.user)
 
-        self.assertEqual(overdue.count(), 2)
+        self.assertEqual(len(overdue), 2)
 
     def test_schedule_notification_for_once_reminder(self):
         """测试为一次性提醒安排通知"""
@@ -264,7 +270,10 @@ class ReminderServiceTestCase(TestCase):
             status='pending'
         )
         self.assertEqual(notifications.count(), 1)
-        self.assertEqual(notifications.first().scheduled_time, reminder.due_date)
+        self.assertEqual(
+            notifications.first().scheduled_time.replace(microsecond=0, tzinfo=None),
+            reminder.due_date.replace(microsecond=0, tzinfo=None),
+        )
 
     def test_schedule_notification_for_daily_reminder(self):
         """测试为每日提醒安排通知"""

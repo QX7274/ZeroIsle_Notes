@@ -33,8 +33,17 @@ class _OpenAIClientManager:
 
         # Conservative timeouts and basic retries
         timeout = httpx.Timeout(120.0)  # set default for all phases
+        # openai 1.51 在 httpx>=0.28 下会向 httpx.Client 传已移除的 proxies 参数
+        # （openai/_base_client.py 的 SyncHttpxClientWrapper），导致客户端构造直接
+        # TypeError。显式提供 http_client 可跳过该包装器。
+        http_client = httpx.Client(timeout=timeout, follow_redirects=True)
         # openai v1 client支持 max_retries
-        cls._client = OpenAI(api_key=api_key, timeout=timeout, max_retries=3)
+        cls._client = OpenAI(
+            api_key=api_key,
+            timeout=timeout,
+            max_retries=3,
+            http_client=http_client,
+        )
         logger.info('OpenAI v1 客户端已初始化（统一入口）')
         return cls._client
 
