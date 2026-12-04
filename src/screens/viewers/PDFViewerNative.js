@@ -55,8 +55,8 @@ const PDF_VIEW_COMMANDS = {
   GO_TO_PAGE: 'goToPage',
   RECOGNIZE_HANDWRITING: 'recognizeHandwriting',
   ADD_TEXT_ANNOTATION: 'addTextAnnotation',
-  // 协议名是 exportAnnotations；原生 exportPDF 是 4 参 Promise 形态，参数个数不符会被丢弃。
-  EXPORT_PDF: 'exportAnnotations',
+  // iOS 必须走协议名 exportAnnotations；Android 命令表里只有 exportPDF。
+  EXPORT_PDF: Platform.OS === 'ios' ? 'exportAnnotations' : 'exportPDF',
 };
 
 const PDFViewerNative = ({ route, navigation }) => {
@@ -1113,7 +1113,7 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
         UIManager.dispatchViewManagerCommand(
           findNodeHandle(pdfViewRef.current),
           PDF_VIEW_COMMANDS.ADD_TEXT_ANNOTATION,
-          [text]
+          [text, '']
         );
       } catch (err) {
         console.error('[PDFViewerNative] 添加文本注释命令失败:', err);
@@ -1214,7 +1214,7 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
         UIManager.dispatchViewManagerCommand(
           findNodeHandle(pdfViewRef.current),
           PDF_VIEW_COMMANDS.EXPORT_PDF,
-          [noteId, uri]
+          [String(noteId)]
         );
 
         // 等待一小段时间让导出命令完成

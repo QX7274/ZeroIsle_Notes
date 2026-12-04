@@ -12,16 +12,21 @@ describe('PDF / 无限画布原生命令名契约', () => {
     expect(source).not.toMatch(/EXPORT_PDF:\s*'7'/);
     expect(source).not.toMatch(/ADD_TEXT_ANNOTATION:\s*'6'/);
     expect(source).toContain("GO_TO_PAGE: 'goToPage'");
-    expect(source).toContain("EXPORT_PDF: 'exportAnnotations'");
+    expect(source).toContain('exportAnnotations');
+    expect(source).toContain("'exportPDF'");
     expect(source).toContain("ADD_TEXT_ANNOTATION: 'addTextAnnotation'");
+    // iOS 的 addTextAnnotation 导出方法带 textJson 参数，必须补第二个空串。
+    expect(source).toContain("[text, '']");
   });
 
   it('无限画布不再发送数字命令 ID', () => {
     const source = read('screens/canvas/FluidInfiniteCanvasScreenNative.js');
     expect(source).not.toMatch(/EXPORT_CANVAS:\s*'3'/);
     expect(source).not.toMatch(/ADD_TEXT_ELEMENT:\s*'2'/);
-    expect(source).toContain("EXPORT_CANVAS: 'exportCanvas'");
-    expect(source).toContain("ADD_TEXT_ELEMENT: 'addTextElement'");
+    expect(source).toContain("'exportCanvas'");
+    expect(source).toContain("'exportAnnotations'");
+    expect(source).toContain("'addTextElement'");
+    expect(source).toContain("'addText'");
     expect(source).toContain("UNDO: 'undo'");
     expect(source).toContain("REDO: 'redo'");
   });

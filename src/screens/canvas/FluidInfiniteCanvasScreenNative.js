@@ -25,8 +25,8 @@ import {
 // 与 PDF 同样：iOS 只认 RCT_EXPORT_METHOD 名称，数字 ID 会被静默丢弃。
 const INFINITE_CANVAS_COMMANDS = {
   RECOGNIZE_HANDWRITING: 'recognizeHandwriting',
-  ADD_TEXT_ELEMENT: 'addTextElement',
-  EXPORT_CANVAS: 'exportCanvas',
+  ADD_TEXT_ELEMENT: Platform.OS === 'ios' ? 'addText' : 'addTextElement',
+  EXPORT_CANVAS: Platform.OS === 'ios' ? 'exportAnnotations' : 'exportCanvas',
   UNDO: 'undo',
   REDO: 'redo',
 };
@@ -734,7 +734,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         UIManager.dispatchViewManagerCommand(
           findNodeHandle(canvasViewRef.current),
           INFINITE_CANVAS_COMMANDS.ADD_TEXT_ELEMENT,
-          [text]
+          [text, '']
         );
       } catch (err) {
         console.error('[FluidInfiniteCanvasScreenNative] 添加文本命令失败:', err);
