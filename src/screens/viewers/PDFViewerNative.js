@@ -270,29 +270,18 @@ const PDFViewerNative = ({ route, navigation }) => {
 
   const loadPDF = useCallback(async (pdfUri) => {
     try {
-      console.log('[PDFViewerNative] 开始加载PDF:', pdfUri);
 
       // ✅ 简化loadPDF：只记录信息，数据导入由handleReady处理
       if (noteId) {
         const realm = await getWritableRealmOrThrow();
         const note = realm.objectForPrimaryKey('Note', noteId);
 
-        console.log('🔍 [PDFViewerNative] 查找保存的 Note:', noteId, '找到:', !!note);
 
         if (note) {
           // 记录「最近访问」（WS-U）：noteId 命中既有 Note 才算「打开笔记」；
           // 为裸文件打开而自动建档的路径不会走到这里，因此不会误记新建。
           markNoteOpenedAt(noteId);
 
-          console.log('📖 [PDFViewerNative] PDF阅读状态信息:', {
-            savedCurrentPage: note.pdfCurrentPage,
-            savedTotalPages: note.pdfTotalPages,
-            savedScale: note.pdfScale,
-            pdfPath: note.pdfPath,
-            hasAnnotations: !!note.pdfAnnotations,
-            annotationsLength: note.pdfAnnotations?.length || 0,
-          });
-          console.log('ℹ️ [PDFViewerNative] 数据将在handleReady中导入');
         }
       }
     } catch (error) {
@@ -305,14 +294,12 @@ const PDFViewerNative = ({ route, navigation }) => {
    */
   const checkAndLoadFile = useCallback(async (fileUri) => {
     try {
-      console.log('[PDFViewerNative] 检查文件类型:', fileUri);
 
       // 检查是否是需要转换的文件类型
       const needsConversion = fileType === 'ppt' || fileUri.toLowerCase().endsWith('.ppt') || fileUri.toLowerCase().endsWith('.pptx') ||
                               fileUri.toLowerCase().endsWith('.doc') || fileUri.toLowerCase().endsWith('.docx');
 
       if (needsConversion) {
-        console.log('[PDFViewerNative] 检测到需要转换的文件，检查是否已有PDF版本');
 
         // 检查数据库中是否已有转换后的PDF路径
         if (noteId) {
@@ -332,25 +319,21 @@ const PDFViewerNative = ({ route, navigation }) => {
             const pdfPath = metadata?.pdfPath || note.pdfPath;
 
             if (pdfPath) {
-              console.log('[PDFViewerNative] 找到转换后的PDF:', pdfPath);
               // 检查文件是否存在
               const RNFS = require('react-native-fs');
               const exists = await RNFS.exists(pdfPath);
 
               if (exists) {
-                console.log('[PDFViewerNative] PDF文件存在，直接加载');
                 setConvertedPdfUri(pdfPath);
                 loadPDF(pdfPath);
                 return;
               } else {
-                console.log('[PDFViewerNative] PDF文件不存在，需要重新转换');
               }
             }
           }
         }
 
         // 如果没有转换后的PDF，提示用户需要在线转换
-        console.log('[PDFViewerNative] 需要转换文件为PDF');
         setError({
           message: `此${fileType === 'ppt' ? 'PPT' : 'Word'}文件需要转换为PDF才能查看。\n\n请确保设备已连接网络，点击"开始转换"按钮进行转换。`,
           action: 'convert',
@@ -361,7 +344,6 @@ const PDFViewerNative = ({ route, navigation }) => {
         setIsLoading(false);
       } else {
         // 直接加载PDF文件
-        console.log('[PDFViewerNative] 直接加载PDF文件');
         loadPDF(fileUri);
       }
     } catch (error) {
@@ -395,7 +377,6 @@ const PDFViewerNative = ({ route, navigation }) => {
   }), []);
 
   const handleSave = useCallback(async () => {
-    console.log('🔥🔥🔥 [PDFViewerNative] 开始保存 PDF 数据...');
     try {
       if (!pdfViewRef.current || !uri) {
         throw new Error('PDF组件或URI无效');
@@ -406,19 +387,12 @@ const PDFViewerNative = ({ route, navigation }) => {
 
       // ✅ 立即保存所有 PDF 数据到数据库（不等待原生回调）
       if (noteId) {
-        console.log('💾 [PDFViewerNative] 保存 PDF 状态到数据库...', {
-          noteId,
-          currentPage,
-          totalPages,
-          zoomLevel,
-        });
 
         const realm = await getWritableRealmOrThrow();
 
         // 🔍 验证 Schema
         const schema = realm.schema.find(s => s.name === 'Note');
         const hasPdfAnnotations = schema && 'pdfAnnotations' in schema.properties;
-        console.log('🔍 [PDFViewerNative] Schema 检查 - pdfAnnotations:', hasPdfAnnotations);
         if (!hasPdfAnnotations) {
           console.error('❌❌❌ [PDFViewerNative] Schema 缺少 pdfAnnotations 字段！需要完全重启应用！');
         }
@@ -428,7 +402,6 @@ const PDFViewerNative = ({ route, navigation }) => {
 
           // 如果不存在，创建新记录
           if (!note) {
-            console.log('📝 [PDFViewerNative] 创建新的 Note 记录');
             note = realm.create('Note', withPreviewMetadata({
               _id: noteId,
               title: title || 'PDF文档',
@@ -453,13 +426,6 @@ const PDFViewerNative = ({ route, navigation }) => {
             updated_at: new Date(),
           });
 
-          console.log('✅✅✅ [PDFViewerNative] PDF 状态已保存到数据库', {
-            noteId: note._id,
-            pdfPath: note.pdfPath,
-            pdfCurrentPage: note.pdfCurrentPage,
-            pdfTotalPages: note.pdfTotalPages,
-            pdfScale: note.pdfScale,
-          });
         });
       }
 
@@ -479,7 +445,6 @@ const PDFViewerNative = ({ route, navigation }) => {
       }
 
       setHasUnsavedChanges(false);
-      console.log('✅ [PDFViewerNative] PDF保存完成（批注已落库）');
 
       return { success: true };
     } catch (error) {
@@ -492,14 +457,12 @@ const PDFViewerNative = ({ route, navigation }) => {
   }, [currentPage, getWritableRealmOrThrow, noteId, title, totalPages, uri, zoomLevel, waitForPdfExportCompletion]);
 
   useEffect(() => {
-    console.log('[PDFViewerNative] 初始化原生 PDF 视图', { uri, noteId, fileType });
     if (uri) {
       checkAndLoadFile(uri);
     }
 
     // 添加到文件历史记录
     if (uri && title) {
-      console.log('[PDFViewerNative] 添加到文件历史记录:', { uri, title, noteId });
       fileHistoryService.addFile({
         uri,
         title,
@@ -513,13 +476,11 @@ const PDFViewerNative = ({ route, navigation }) => {
   // 隐藏Android系统导航栏，实现沉浸式全屏体验
   useEffect(() => {
     if (Platform.OS === 'android') {
-      console.log('[PDFViewerNative] 隐藏Android系统导航栏');
       StatusBar.setHidden(true);
     }
 
     return () => {
       if (Platform.OS === 'android') {
-        console.log('[PDFViewerNative] 恢复Android系统导航栏');
         StatusBar.setHidden(false);
       }
     };
@@ -533,7 +494,6 @@ const PDFViewerNative = ({ route, navigation }) => {
       }
 
       autoSaveTimerRef.current = setTimeout(() => {
-        console.log('[PDFViewerNative] 自动保存触发...');
         handleSave().catch(err => console.error('自动保存失败:', err));
       }, 3000);
     }
@@ -551,7 +511,6 @@ const PDFViewerNative = ({ route, navigation }) => {
 
     return () => {
       if (hasUnsavedChanges && pdfView && uri) {
-        console.log('[PDFViewerNative] 组件卸载，保存数据...');
         try {
           UIManager.dispatchViewManagerCommand(
             findNodeHandle(pdfView),
@@ -569,7 +528,6 @@ const PDFViewerNative = ({ route, navigation }) => {
   useEffect(() => {
     const unsubscribeBlur = navigation.addListener('blur', () => {
       if (hasUnsavedChanges && pdfViewRef.current && uri) {
-        console.log('[PDFViewerNative] 屏幕失去焦点，保存数据...');
         try {
           UIManager.dispatchViewManagerCommand(
             findNodeHandle(pdfViewRef.current),
@@ -591,7 +549,6 @@ const PDFViewerNative = ({ route, navigation }) => {
   useEffect(() => {
     const handleAppStateChange = async (nextAppState) => {
       if (nextAppState === 'background' && hasUnsavedChanges && pdfViewRef.current && uri) {
-        console.log('[PDFViewerNative] 应用进入后台，立即保存数据...');
         try {
           // 保存PDF状态和注释
           if (noteId) {
@@ -616,7 +573,6 @@ const PDFViewerNative = ({ route, navigation }) => {
             PDF_VIEW_COMMANDS.EXPORT_PDF,
             [noteId || uri]
           );
-          console.log('[PDFViewerNative] 后台保存完成');
         } catch (err) {
           console.error('[PDFViewerNative] 后台保存失败:', err);
         }
@@ -648,7 +604,6 @@ const PDFViewerNative = ({ route, navigation }) => {
       setConversionProgress(0);
       setError(null);
 
-      console.log('[PDFViewerNative] 开始转换文件:', uri);
 
       // 动态导入转换服务（真实链路：上行笔记 → 202 任务 → 轮询 → 下载 PDF）
       const documentConversionService = require('../../services/document/documentConversionService').default;
@@ -656,7 +611,6 @@ const PDFViewerNative = ({ route, navigation }) => {
       const result = await documentConversionService.convertToPDFNonBlocking(uri, {
         noteId,
         onProgress: (progress) => {
-          console.log('[PDFViewerNative] 转换进度:', progress);
           setConversionProgress(progress.progress || 0);
         },
       });
@@ -666,7 +620,6 @@ const PDFViewerNative = ({ route, navigation }) => {
       }
 
       const pdfPath = result.pdfPath;
-      console.log('[PDFViewerNative] 转换成功，PDF已就绪:', pdfPath);
 
       // 更新数据库中的PDF路径
       if (noteId) {
@@ -695,7 +648,6 @@ const PDFViewerNative = ({ route, navigation }) => {
             note.metadata = JSON.stringify(metadata);
             note.updated_at = toRealmDate();
 
-            console.log('[PDFViewerNative] 数据库已更新PDF路径');
           }
         });
       }
@@ -720,7 +672,6 @@ const PDFViewerNative = ({ route, navigation }) => {
   // 原生组件事件处理
   const handleReady = useCallback(async (event) => {
     const { totalPages: loadedTotalPages } = event.nativeEvent;
-    console.log('[PDFViewerNative] PDF 加载完成，总页数:', loadedTotalPages);
 
     // ⚠️ 先更新状态
     setTotalPages(loadedTotalPages);
@@ -744,7 +695,6 @@ const PDFViewerNative = ({ route, navigation }) => {
 
     // ✅ 在 PDF 加载完成后导入注释（稍作延迟确保原生组件完全就绪）
     if (noteId && pdfViewRef.current && loadedTotalPages > 0) {
-      console.log('🚀 [PDFViewerNative] PDF加载完成，准备导入注释数据，总页数:', loadedTotalPages);
 
       // 等待一小段时间确保原生组件完全初始化和状态更新
       await new Promise(resolve => setTimeout(resolve, 200));
@@ -754,21 +704,12 @@ const PDFViewerNative = ({ route, navigation }) => {
         const note = realm.objectForPrimaryKey('Note', noteId);
 
         if (note && note.pdfAnnotations) {
-          console.log('📥 [PDFViewerNative] 找到保存的注释，开始导入');
-          console.log('🔍 [PDFViewerNative] 原始注释数据长度:', note.pdfAnnotations.length);
 
           const rawAnnotations = JSON.parse(note.pdfAnnotations);
-          console.log('🔍 [PDFViewerNative] 解析后的注释数据:', {
-            isArray: Array.isArray(rawAnnotations),
-            hasPages: !!rawAnnotations.pages,
-            pagesCount: rawAnnotations.pages?.length || 0,
-            totalPages: rawAnnotations.totalPages,
-          });
 
           // ✅ 检测数据格式并转换
           let annotations;
           if (Array.isArray(rawAnnotations)) {
-            console.log('🔄 [PDFViewerNative] 检测到旧格式数据，正在转换...');
             annotations = convertOldFormatToNew(rawAnnotations, loadedTotalPages);
           } else if (rawAnnotations.pages) {
             annotations = rawAnnotations;
@@ -782,30 +723,18 @@ const PDFViewerNative = ({ route, navigation }) => {
 
           // 🔍 打印详细的笔迹信息
           if (annotations.pages && annotations.pages.length > 0) {
-            console.log('🔍 [PDFViewerNative] 准备导入的注释详情:');
             annotations.pages.forEach((page, idx) => {
-              console.log(`  页面 ${page.page}: ${page.strokes?.length || 0} 条笔迹`);
               if (page.strokes && page.strokes.length > 0 && idx === 0) {
                 // 打印第一页第一条笔迹的详细信息
-                console.log('  第一条笔迹示例:', {
-                  id: page.strokes[0].id,
-                  hasPathData: !!page.strokes[0].pathData,
-                  pathDataLength: page.strokes[0].pathData?.length || 0,
-                  color: page.strokes[0].color,
-                  strokeWidth: page.strokes[0].strokeWidth,
-                });
               }
             });
           }
 
           const annotationsStr = JSON.stringify(annotations);
-          console.log('🔍 [PDFViewerNative] 序列化后的注释数据长度:', annotationsStr.length);
 
           const nodeHandle = findNodeHandle(pdfViewRef.current);
-          console.log('🔍 [PDFViewerNative] nodeHandle:', nodeHandle, 'pdfViewRef.current:', !!pdfViewRef.current);
 
           if (nodeHandle) {
-            console.log('🚀 [PDFViewerNative] 准备发送命令 - nodeHandle:', nodeHandle, '命令ID: 8, 数据长度:', annotationsStr.length);
 
             try {
               UIManager.dispatchViewManagerCommand(
@@ -813,7 +742,6 @@ const PDFViewerNative = ({ route, navigation }) => {
                 UIManager.getViewManagerConfig('NativePDFView').Commands.importAnnotations,
                 [annotationsStr]
               );
-              console.log('✅ [PDFViewerNative] 注释数据已通过getViewManagerConfig发送');
             } catch (e) {
               console.error('❌ [PDFViewerNative] getViewManagerConfig失败，尝试直接使用命令ID', e);
               // Fallback: 直接使用命令ID
@@ -822,7 +750,6 @@ const PDFViewerNative = ({ route, navigation }) => {
                 8,
                 [annotationsStr]
               );
-              console.log('✅ [PDFViewerNative] 注释数据已通过直接命令ID发送');
             }
           } else {
             console.error('❌ [PDFViewerNative] 无法找到原生组件的nodeHandle！');
@@ -889,7 +816,6 @@ const PDFViewerNative = ({ route, navigation }) => {
 
   const handlePageChange = useCallback((event) => {
     const { page } = event.nativeEvent;
-    console.log('[PDFViewerNative] 页面切换:', page);
     // page从原生来是0-based，UI显示需要1-based
     setCurrentPage(page + 1);
   }, []);
@@ -951,16 +877,7 @@ const PDFViewerNative = ({ route, navigation }) => {
 
   const handleStrokeCommitted = useCallback(async (event) => {
     const strokeData = event.nativeEvent;
-    console.log('🖊️ [PDFViewerNative] 笔迹已提交:', strokeData.strokeId);
     setLastStrokeId(strokeData.strokeId); // 保存最近的笔迹ID
-    console.log('🔍 [PDFViewerNative] 笔迹数据详情:', {
-      hasPathData: !!strokeData.pathData,
-      pathDataLength: strokeData.pathData?.length || 0,
-      color: strokeData.color,
-      strokeWidth: strokeData.strokeWidth,
-      currentPage,
-      totalPages,
-    });
 
     // ✅ 双重保存策略：立即保存到数据库（不依赖原生回调）
     if (noteId && strokeData) {
@@ -978,7 +895,6 @@ const PDFViewerNative = ({ route, navigation }) => {
         await realm.write(() => {
           const note = realm.objectForPrimaryKey('Note', noteId);
           if (note) {
-            console.log('💾 [实时保存] 找到 Note 记录，立即保存笔迹数据');
             // 获取现有的注释数据（格式：{totalPages, pages:[{page, strokes:[]}]}）
             let annotationsObj = { totalPages: totalPages, pages: [] };
             if (note.pdfAnnotations) {
@@ -1023,7 +939,6 @@ const PDFViewerNative = ({ route, navigation }) => {
             note.is_synced = false;
             note.syncStatus = 'pending';
 
-            console.log('✅ [实时保存] 笔迹已立即保存，页面', currentPage, '总笔迹:', pageData.strokes.length);
           } else {
             console.warn('⚠️ [实时保存] Note 不存在，创建新记录');
             // 如果不存在，创建新记录（使用0-based索引和'modified'模式）
@@ -1053,7 +968,6 @@ const PDFViewerNative = ({ route, navigation }) => {
               created_at: new Date(),
               updated_at: new Date(),
             }), 'modified');
-            console.log('✅ [实时保存] 新Note记录已创建并保存笔迹');
           }
         });
 
@@ -1071,15 +985,6 @@ const PDFViewerNative = ({ route, navigation }) => {
         const verifyNote = realm.objectForPrimaryKey('Note', noteId);
         if (verifyNote && verifyNote.pdfAnnotations) {
           const verifyData = JSON.parse(verifyNote.pdfAnnotations);
-          console.log('✅ [实时保存] 验证成功:', {
-            noteId: verifyNote._id,
-            hasPdfAnnotations: true,
-            pdfAnnotationsLength: verifyNote.pdfAnnotations.length,
-            // ✅ 验证页面索引是否正确（应该是0-based）
-            pageIndices: verifyData.pages?.map(p => p.page),
-            currentPageIndex: pageIndex,
-            expectedIndex: currentPage - 1,
-          });
         }
       } catch (error) {
         console.error('❌ [实时保存] 保存笔迹失败:', error);
@@ -1105,7 +1010,6 @@ const PDFViewerNative = ({ route, navigation }) => {
  * 新格式: {totalPages, pages: [{page, strokes: [{id, pathData, color, strokeWidth, alpha, toolType}]}]}
  */
 const convertOldFormatToNew = (oldFormatArray, totalPages) => {
-  console.log('🔄 [PDFViewerNative] 开始转换旧格式数据，笔迹数:', oldFormatArray.length);
 
   const pagesMap = new Map();
 
@@ -1144,11 +1048,6 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
     });
   });
 
-  console.log('✅ [PDFViewerNative] 格式转换完成:', {
-    totalPages: newFormat.totalPages,
-    pagesCount: newFormat.pages.length,
-    totalStrokes: newFormat.pages.reduce((sum, p) => sum + p.strokes.length, 0),
-  });
 
   return newFormat;
 };
@@ -1164,15 +1063,6 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
     }
 
     try {
-      console.log('[PDFViewerNative] PDF导出成功，保存注释数据...', {
-        outputPath,
-        hasAnnotations: !!annotationsData,
-        annotationsDataType: typeof annotationsData,
-        annotationsDataLength: annotationsData?.length || 0,
-        currentPage,
-        zoomLevel,
-        noteId,
-      });
 
       // 如果没有noteId，需要创建一个Note记录
       if (!noteId) {
@@ -1187,7 +1077,6 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
       // 🔍 验证 Schema 是否包含 pdfAnnotations 字段
       const schema = realm.schema.find(s => s.name === 'Note');
       const hasPdfAnnotations = schema && 'pdfAnnotations' in schema.properties;
-      console.log('🔍 [PDFViewerNative] Schema 检查 - 是否有 pdfAnnotations 字段:', hasPdfAnnotations);
       if (!hasPdfAnnotations) {
         console.error('❌❌❌ [PDFViewerNative] Schema 中没有 pdfAnnotations 字段！需要完全重启应用！');
       }
@@ -1197,7 +1086,6 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
 
         // 如果note不存在，创建一个新的
         if (!note) {
-          console.log('[PDFViewerNative] Note不存在，创建新的Note记录');
           note = realm.create('Note', withPreviewMetadata({
             _id: noteId,
             title: title || 'PDF文档',
@@ -1223,24 +1111,12 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
           updated_at: new Date(),
         });
 
-        console.log('✅✅✅ [PDFViewerNative] PDF状态已保存到数据库', {
-          noteId,
-          currentPage: note.pdfCurrentPage,
-          totalPages: note.pdfTotalPages,
-          hasAnnotations: !!note.pdfAnnotations,
-          annotationsLength: note.pdfAnnotations?.length || 0,
-        });
 
         // 🔍 立即读取验证
         const verification = realm.objectForPrimaryKey('Note', noteId);
-        console.log('🔍 [PDFViewerNative] 保存后立即验证:', {
-          noteExists: !!verification,
-          annotationsLength: verification?.pdfAnnotations?.length || 0,
-        });
       });
 
       setHasUnsavedChanges(false);
-      console.log('[PDFViewerNative] PDF注释数据保存完成');
 
       // 批注此前只写本地 Realm，换机即丢；标脏 + 入队，联网时上行（NA-FILE-08）。
       try {
@@ -1444,7 +1320,6 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
   const handleHandwritingRecognized = useCallback((event) => {
     const { strokeId, recognizedText: legacyText, text, confidence, scope } = event.nativeEvent;
     const recognizedText = typeof text === 'string' && text.length > 0 ? text : legacyText;
-    console.log('[PDFViewerNative] 手写识别结果:', { strokeId, recognizedText, confidence, scope });
 
     // 显示识别结果
     if (recognizedText) {
@@ -1517,7 +1392,6 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
   useAutoSaveOnExit(
     async () => {
       if (pdfViewRef.current && noteId && uri) {
-        console.log('[PDF] 应用生命周期触发保存');
         await handleSave();
       }
     },
@@ -1538,10 +1412,8 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
     // 与 Android exportPDF 期望的输出路径不一致，批注可能静默丢失。
     if (pdfViewRef.current && noteId && uri) {
       try {
-        console.log('🔄 [PDF] 退出前保存数据...');
         await handleSave();
         await realmService.forceFlush();
-        console.log('✅ [PDF] 退出前保存完成');
       } catch (error) {
         console.error('[PDF] 退出前保存失败:', error);
         Alert.alert(
@@ -1800,7 +1672,6 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
             onStrokesSelected={handleStrokesSelected}
             onLayout={(event) => {
               const { width, height } = event.nativeEvent.layout;
-              console.log('[PDFViewerNative] 原生组件 onLayout:', width, 'x', height);
             }}
           />
         )}

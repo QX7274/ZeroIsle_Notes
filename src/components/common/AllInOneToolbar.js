@@ -1409,7 +1409,6 @@ const AllInOneToolbar = ({
           setCurrentPreset(savedPreset);
         }
       } catch (error) {
-        console.log('加载工具栏配置失败:', error);
       }
     };
 
@@ -1553,7 +1552,6 @@ const AllInOneToolbar = ({
       };
       await AsyncStorage.setItem(STORAGE_KEYS.TOOLBAR_PREFERENCES, JSON.stringify(prefs));
     } catch (error) {
-      console.log('保存工具栏配置失败:', error);
     }
   }, [activeColor, activeStrokeWidth, activeTool, showRuler, showGrid]);
 
@@ -1634,7 +1632,6 @@ const AllInOneToolbar = ({
 
     try {
       const response = await launchImageLibrary(options);
-      console.log('图片选择响应:', response);
 
       if (response?.didCancel) {
         return;

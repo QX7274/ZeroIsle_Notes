@@ -126,8 +126,23 @@ export const buildAnnotationUpdatePayload = annotation => {
 };
 
 const findStorageItem = (realm, key) => {
-  const items = Array.from(realm.objects('StorageItem'));
-  return items.find(item => item && item.key === key) || null;
+  const results = realm.objects('StorageItem');
+  if (results && typeof results.filtered === 'function') {
+    // 按主键键名在 Realm 层过滤，避免 StorageItem 增长后每次全表 materialize。
+    return results.filtered('key == $0', key)[0] || null;
+  }
+  return Array.from(results || []).find(item => item && item.key === key) || null;
+};
+
+const listAnnotationStorageItems = realm => {
+  const results = realm.objects('StorageItem');
+  if (results && typeof results.filtered === 'function') {
+    return Array.from(results.filtered('key BEGINSWITH $0', ANNOTATION_CACHE_PREFIX))
+      .filter(item => item && typeof item.key === 'string');
+  }
+  return Array.from(results || []).filter(
+    item => item && typeof item.key === 'string' && item.key.startsWith(ANNOTATION_CACHE_PREFIX)
+  );
 };
 
 /** 读取本地注释 id → 服务端 UUID 映射。 */
@@ -174,9 +189,7 @@ export const applyAnnotationIdMappings = (realm, mappings) => {
     return 0;
   }
 
-  const items = Array.from(realm.objects('StorageItem')).filter(
-    item => item && typeof item.key === 'string' && item.key.startsWith(ANNOTATION_CACHE_PREFIX)
-  );
+  const items = listAnnotationStorageItems(realm);
 
   let updated = 0;
   realm.write(() => {
@@ -227,9 +240,7 @@ export const removeAnnotationFromCache = (realm, annotationId) => {
     return 0;
   }
 
-  const items = Array.from(realm.objects('StorageItem')).filter(
-    item => item && typeof item.key === 'string' && item.key.startsWith(ANNOTATION_CACHE_PREFIX)
-  );
+  const items = listAnnotationStorageItems(realm);
 
   let updated = 0;
   realm.write(() => {

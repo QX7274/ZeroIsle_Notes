@@ -1,6 +1,8 @@
 import { modalAnimationType } from '../../utils/motion';
-﻿/**
- * 鐭ヨ瘑搴撳垪琛ㄥ睆骞? * @description 鏄剧ず鐢ㄦ埛鎷ユ湁鍜屽弬涓庣殑鐭ヨ瘑搴撳垪琛紝骞舵彁渚涘垱寤烘柊鐭ヨ瘑搴撶殑鍏ュ彛銆? */
+/**
+ * 知识库列表屏幕
+ * @description 显示用户拥有和参与的知识库列表，并提供创建新知识库的入口。
+ */
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   View,
@@ -216,7 +218,7 @@ const KnowledgeBaseListScreen = () => {
   return (
     <SafeAreaView style={styles.container}>
       {inlineHint ? <Text style={styles.hintText}>{inlineHint}</Text> : null}
-      {/* 椤堕儴瀵艰埅鏍忥紙缁熶竴杩斿洖鎸夐挳鏍峰紡锛?*/}
+      {/* 顶部导航栏（统一返回按钮样式） */}
       <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, 8) }]}>
         <View style={styles.headerTopRow}>
           <ScreenHeaderBackButton

@@ -1,4 +1,5 @@
-// 导出所有屏幕组�?export * from './common';
+// 导出所有屏幕组件
+export * from './common';
 export * from './ai';
 export * from './canvas';
 export * from './code';

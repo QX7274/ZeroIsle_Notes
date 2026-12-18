@@ -248,14 +248,12 @@ const CardNoteScreen = ({ route, navigation }) => {
     const loadNote = async () => {
       try {
         if (noteId) {
-          console.log('CardNoteScreen: 尝试加载现有笔记:', noteId);
 
           // 尝试从离线存储加载笔记
           const realm = await realmService.getRealm();
           const existingNote = realm.objectForPrimaryKey('Note', noteId);
 
           if (isMounted && existingNote) {
-            console.log('CardNoteScreen: 找到现有笔记:', existingNote.title);
             setTitle(existingNote.title || initialTitle);
             setContent(existingNote.content || initialContent);
             setWordCount(existingNote.word_count || 0);
@@ -281,26 +279,19 @@ const CardNoteScreen = ({ route, navigation }) => {
               setAudioFiles(parseAudioFiles(existingNote.audioFiles));
             }
 
-            console.log('CardNoteScreen: 笔记数据恢复完成');
           } else if (isMounted) {
-            console.log('CardNoteScreen: 未找到笔记:', noteId);
             // 如果找不到笔记，检查是否应该创建新的
             if (route.params?.createNew || route.params?.isNew) {
-              console.log('CardNoteScreen: 明确要求创建新笔记');
               await createNewNoteRef.current();
             } else {
-              console.log('CardNoteScreen: 未明确要求创建新笔记，保持空白状态');
               // 保持初始状态，不创建新笔记
             }
           }
         } else if (isMounted) {
-          console.log('CardNoteScreen: 没有noteId，检查是否需要创建新笔记');
           // 只有在明确指定创建新笔记时才创建
           if (route.params?.createNew || route.params?.isNew) {
-            console.log('CardNoteScreen: 明确要求创建新笔记');
             await createNewNoteRef.current();
           } else {
-            console.log('CardNoteScreen: 未明确要求创建新笔记，保持空白状态');
             // 保持初始状态，不创建新笔记
           }
         }
@@ -355,13 +346,11 @@ const CardNoteScreen = ({ route, navigation }) => {
     try {
       // 检查是否已经创建过笔记，避免重复创建
       if (noteCreated) {
-        console.log('CardNoteScreen: 笔记已创建，跳过重复创建');
         return;
       }
 
       // 使用UUID v4生成一个安全的、唯一的ID
       const newNoteId = noteId || uuid.v4();
-      console.log('CardNoteScreen: 创建新笔记，ID:', newNoteId, '使用传入ID:', !!noteId, '传入ID:', noteId);
 
       // owner 与读取侧（getNotes 的 LOCAL_NOTES_QUERY）同一口径：
       // 以前写 user?._id（登录上下文为 user.id，恒为 undefined）会落成
@@ -401,11 +390,6 @@ const CardNoteScreen = ({ route, navigation }) => {
           dispatch(addNote(savedNote));
         }
 
-        console.log('CardNoteScreen: 新笔记创建成功', {
-          id: newNoteId,
-          title: newNote.title,
-          contentLength: newNote.content?.length || 0,
-        });
 
         // 更新本地状态
         setTitle(newNote.title);
@@ -446,7 +430,6 @@ const CardNoteScreen = ({ route, navigation }) => {
       const fileHistoryService = require('../../services/fileHistoryService').default;
       const effectiveTitle = (title || initialTitle || '卡片笔记').trim();
       if (isMounted && (noteId || effectiveTitle) && effectiveTitle && fileHistoryService && fileHistoryService.addFile) {
-        console.log('CardNoteScreen: 添加到文件历史记录:', { noteId, effectiveTitle });
         fileHistoryService.addFile({
           uri: noteId || effectiveTitle,
           title: effectiveTitle,
@@ -456,13 +439,6 @@ const CardNoteScreen = ({ route, navigation }) => {
           noteId: noteId,
         });
       } else {
-        console.log('CardNoteScreen: 跳过添加到文件历史记录:', {
-          isMounted,
-          noteId,
-          effectiveTitle,
-          hasFileHistoryService: !!fileHistoryService,
-          hasAddFile: !!(fileHistoryService && fileHistoryService.addFile),
-        });
       }
     } catch (e) {
       console.error('CardNoteScreen: 添加到文件历史记录失败:', e);
@@ -476,11 +452,9 @@ const CardNoteScreen = ({ route, navigation }) => {
   // ✅ 监听屏幕焦点变化，失焦时保存数据
   useEffect(() => {
     const unsubscribeFocus = navigation.addListener('focus', () => {
-      console.log('[CardNoteScreen] 屏幕获得焦点');
     });
 
     const unsubscribeBlur = navigation.addListener('blur', () => {
-      console.log('[CardNoteScreen] 屏幕失去焦点，保存数据...');
       // 失焦时保存数据
       if (noteId && (title.trim() || content.trim())) {
         saveNoteRef.current().catch(err => console.error('[CardNoteScreen] 失焦保存失败:', err));
@@ -511,7 +485,6 @@ const CardNoteScreen = ({ route, navigation }) => {
       }
 
       // ✅ 组件卸载时保存 - 只有在有noteId且有内容时才保存
-      console.log('[CardNoteScreen] 组件卸载，保存数据...');
       if (latest.noteId && (latest.title.trim() || latest.content.trim())) {
         Promise.resolve(saveNoteRef.current?.()).catch(err =>
           console.warn('[CardNoteScreen] 组件卸载时保存笔记失败:', err),
@@ -533,9 +506,7 @@ const CardNoteScreen = ({ route, navigation }) => {
 
     ImagePicker.launchImageLibrary(options, async (response) => {
       if (response.didCancel) {
-        console.log('用户取消了图片选择');
       } else if (response.error) {
-        console.log('ImagePicker 错误: ', response.error);
         Alert.alert('错误', '选择图片失败');
       } else if (response.assets && response.assets.length > 0) {
         // NA-CARD-10：图片选择器给的是临时 URI，必须复制到应用目录，
@@ -575,7 +546,6 @@ const CardNoteScreen = ({ route, navigation }) => {
       // 如果没有noteId，不保存，避免创建重复笔记
       const currentNoteId = noteId;
       if (!currentNoteId) {
-        console.log('CardNoteScreen: 没有noteId，跳过保存，避免创建重复笔记');
         // NA-CARD-02：必须抛错，否则 SaveButton 会把「未保存」提示成成功。
         throw new Error('缺少笔记 ID，无法保存卡片笔记');
       }
@@ -650,15 +620,6 @@ const CardNoteScreen = ({ route, navigation }) => {
         }
       }
 
-      console.log('卡片笔记保存成功:', finalNote.id);
-      console.log('保存的笔记数据:', {
-        id: finalNote.id,
-        title: finalNote.title,
-        type: finalNote.type,
-        noteType: finalNote.noteType,
-        file_type: finalNote.file_type,
-        contentLength: finalNote.content?.length || 0,
-      });
       return { success: true, note: finalNote };
     } catch (error) {
       console.error('保存失败:', error.message);
@@ -755,7 +716,6 @@ const CardNoteScreen = ({ route, navigation }) => {
       // 保存计时器引用
       recordingTimerRef.current = timer;
 
-      console.log('开始录音:', recordingPath);
     } catch (error) {
       console.error('开始录音失败:', error);
       Alert.alert('错误', '开始录音失败: ' + error.message);
@@ -798,7 +758,6 @@ const CardNoteScreen = ({ route, navigation }) => {
                 const audioReference = `\n\n[录音：${audioFile.name} · ${formatDuration(recordingDuration)}]\n\n`;
                 setContent(prev => prev + audioReference);
 
-                console.log('录音标记已插入到笔记中:', audioFile);
               },
             },
           ]

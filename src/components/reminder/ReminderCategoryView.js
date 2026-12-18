@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
@@ -21,7 +21,7 @@ const ReminderCategoryView = ({ navigation }) => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
-  // 鑾峰彇鍒嗙被鏁版嵁
+  // 获取分类数据
   const fetchCategories = useCallback(async () => {
     try {
       setLoading(true);
@@ -53,7 +53,7 @@ const ReminderCategoryView = ({ navigation }) => {
         params: { category: categoryId, is_completed: false },
       });
 
-      // 鎸変紭鍏堢骇鍒嗙粍
+      // 按优先级分组
       const highPriority = response.data.results.filter(item => item.priority === 'high');
       const mediumPriority = response.data.results.filter(item => item.priority === 'medium');
       const lowPriority = response.data.results.filter(item => item.priority === 'low');
@@ -70,7 +70,7 @@ const ReminderCategoryView = ({ navigation }) => {
 
       if (mediumPriority.length > 0) {
         sections.push({
-          title: '涓紭鍏堢骇',
+          title: '中优先级',
           data: mediumPriority,
           priority: 'medium',
         });
@@ -93,12 +93,12 @@ const ReminderCategoryView = ({ navigation }) => {
     }
   };
 
-  // 鍒濆鍔犺浇
+  // 初始加载
   useEffect(() => {
     fetchCategories();
   }, [fetchCategories]);
 
-  // 澶勭悊鍒嗙被閫夋嫨
+  // 处理分类选择
   const handleCategorySelect = (categoryId) => {
     setSelectedCategory(categoryId);
     fetchRemindersByCategory(categoryId);
@@ -188,7 +188,7 @@ const ReminderCategoryView = ({ navigation }) => {
     );
   };
 
-  // 娓叉煋鍒嗙粍澶撮儴
+  // 渲染分组头部
   const renderSectionHeader = ({ section }) => (
     <View
       style={[
@@ -205,7 +205,7 @@ const ReminderCategoryView = ({ navigation }) => {
     </View>
   );
 
-  // 鑾峰彇褰撳墠閫変腑鍒嗙被鍚嶇О
+  // 获取当前选中分类名称
   const getSelectedCategoryName = () => {
     const category = categories.find(cat => cat.id === selectedCategory);
     return category ? category.name : '鍏ㄩ儴';
@@ -227,7 +227,7 @@ const ReminderCategoryView = ({ navigation }) => {
       <View style={styles.reminderSection}>
         <View style={[styles.reminderHeader, { borderBottomColor: theme.border }]}>
           <Text style={[styles.reminderHeaderTitle, { color: theme.text }]}>
-            {getSelectedCategoryName()} 鎻愰啋
+            {getSelectedCategoryName()} 提醒
           </Text>
           <TouchableOpacity
             style={[styles.addButton, { backgroundColor: theme.primary }]}
@@ -263,7 +263,7 @@ const ReminderCategoryView = ({ navigation }) => {
               <Icon name="category" size={42} color={theme.textDisabled} />
             </View>
             <Text style={[styles.emptyText, { color: theme.textDisabled }]}>
-              璇ュ垎绫讳笅娌℃湁鎻愰啋
+              该分类下没有提醒
             </Text>
           </View>
         )}

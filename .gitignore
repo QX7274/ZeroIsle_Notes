@@ -141,7 +141,7 @@ android/*.log
 
 # Build-generated React Native assets (not source)
 android/app/src/main/assets/index.android.bundle
-android/app/src/main/res/drawable-mdpi/node_modules_*.png
-android/app/src/main/res/drawable-mdpi/src_assets_*.png
+android/app/src/main/res/drawable-*/node_modules_*.png
+android/app/src/main/res/drawable-*/src_assets_*.png
 android/link-assets-manifest.json
 android/deps.txt

@@ -183,4 +183,17 @@ describe('annotationSync 字段与 id 映射', () => {
       content: '新内容',
     });
   });
+
+  test('Realm 提供 filtered 时优先下推过滤，避免全表物化', () => {
+    const filteredItems = [
+      { key: 'annotation_id_map', value: JSON.stringify({ local: 'server' }) },
+    ];
+    const filtered = jest.fn((query, ...args) => filteredItems);
+    const objects = jest.fn(() => ({ filtered }));
+    const realm = { objects, write: cb => cb() };
+
+    expect(loadAnnotationIdMap(realm)).toEqual({ local: 'server' });
+    expect(filtered).toHaveBeenCalledWith('key == $0', 'annotation_id_map');
+    expect(objects).toHaveBeenCalledWith('StorageItem');
+  });
 });

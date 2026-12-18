@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 知识图谱屏幕
  * 用于可视化笔记之间的关系和知识连接
  */
@@ -18,7 +18,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import Icon from 'react-native-vector-icons/MaterialIcons';
 
 // 导入知识图谱组件
-import { GraphVisualization } from '../../components/knowledge';
+import GraphVisualization from '../../components/knowledge/GraphVisualization';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 
 // 导入Redux相关

@@ -5,6 +5,7 @@
 import { useState, useCallback, useEffect } from 'react';
 import { useRealm as useRealmContext } from '../context/RealmContext';
 import { logService } from '../utils/logService';
+import { paginateResults } from '../models/utils/queryPagination';
 
 /**
  * 使用 Realm 数据库操作的钩子
@@ -55,16 +56,8 @@ const useRealm = (collectionName) => {
         filteredResults = filteredResults.sorted(field, ascending);
       }
 
-      // 转换为普通数组
-      const resultsArray = Array.from(filteredResults);
-
-      // 应用分页
-      let paginatedResults = resultsArray;
-      if (options.skip || options.limit) {
-        const skip = options.skip || 0;
-        const limit = options.limit || resultsArray.length;
-        paginatedResults = resultsArray.slice(skip, skip + limit);
-      }
+      // 分页前置到 Realm Results 层，避免大集合先 Array.from 整表再截页（RISK-PERF-002）。
+      const paginatedResults = Array.from(paginateResults(filteredResults, options));
 
       setResults(paginatedResults);
       setIsLoading(false);

@@ -149,7 +149,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         return;
       }
 
-      console.log('[FluidInfiniteCanvasScreenNative] 创建新画布，ID:', noteObjectId.toString());
 
       const now = new Date();
       const newCanvas = {
@@ -174,12 +173,10 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       });
 
       dispatch(addNote(savedNote));
-      console.log('[FluidInfiniteCanvasScreenNative] 新画布创建成功，ID:', savedNote._id.toString(), '类型:', savedNote.type);
 
       // 设置画布样式状态
       const finalCanvasStyle = canvasStyle || 'white';
       setLoadedCanvasStyle(finalCanvasStyle);
-      console.log('🎨 [画布] 新画布样式已设置:', finalCanvasStyle);
       // 同步创建原生侧永久存储记录（参考PDF实现）
       try {
         // 确保 permanentStorageBridge 已初始化
@@ -194,7 +191,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
             created_at: new Date().toISOString(),
             updated_at: new Date().toISOString(),
           });
-          console.log('[Canvas] 原生永久存储创建成功');
         } else {
           console.warn('[Canvas] permanentStorageBridge 未初始化或方法不存在，跳过原生存储');
         }
@@ -216,12 +212,10 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
     const loadMeasurement = startMeasurement('canvas.load', {
       screen: 'infinite',
     });
-    console.log('🔍 [画布] loadCanvas 被调用，ID:', id);
     setIsLoading(true);
     setError(null);
 
     try {
-      console.log('[FluidInfiniteCanvasScreenNative] 加载画布ID:', id);
 
       const realm = await realmService.getRealm();
       const canvas = realm.objectForPrimaryKey('Note', id);
@@ -239,34 +233,21 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
           }
         }
 
-          console.log('📖📖📖 [FluidInfiniteCanvasScreenNative] 恢复画布状态:', {
-            hasStrokeData: !!canvas.strokeData,
-            strokeDataLength: canvas.strokeData?.length || 0,
-            viewport: parsedViewport,
-            canvasStyle: canvas.canvasStyle,
-          });
 
         // 加载保存的样式
-        console.log('🎨 [画布] 开始加载样式，当前样式:', canvas.canvasStyle, '类型:', typeof canvas.canvasStyle);
         if (canvas.canvasStyle) {
-          console.log('🎨 [画布] 设置样式为:', canvas.canvasStyle);
           setLoadedCanvasStyle(canvas.canvasStyle);
-          console.log('🎨 [画布] 样式已加载:', canvas.canvasStyle);
         } else {
           // 如果没有保存的样式，使用默认样式
-          console.log('🎨 [画布] 没有保存的样式，使用默认样式: white');
           setLoadedCanvasStyle('white');
-          console.log('🎨 [画布] 使用默认样式: white');
         }
 
         // 强制同步样式到数据库（如果样式不一致）
         if (canvas.canvasStyle && canvas.canvasStyle !== 'white') {
-          console.log('🎨 [画布] 检测到非默认样式，强制同步到数据库');
           try {
             realm.write(() => {
               canvas.canvasStyle = canvas.canvasStyle; // 确保样式一致
             });
-            console.log('🎨 [画布] 样式已同步到数据库');
           } catch (e) {
             console.warn('🎨 [画布] 样式同步失败:', e);
           }
@@ -277,7 +258,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         viewportRef.current = parsedViewport;
 
         // ✅ 数据导入将在handleReady中进行，不使用setTimeout
-        console.log('ℹ️ [FluidInfiniteCanvasScreenNative] 数据将在handleReady中导入');
       } else {
         console.warn('[FluidInfiniteCanvasScreenNative] 未找到画布:', id);
       }
@@ -294,26 +274,20 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
 
   // 初始化画布
   useEffect(() => {
-    console.log('[FluidInfiniteCanvasScreenNative] 初始化原生无限画布', { noteId, title, canvasStyle, createNew });
-    console.log('🔍 [画布] 初始化检查 - createNew:', createNew, 'noteObjectId:', noteObjectId);
 
     if (createNew && noteObjectId) {
-      console.log('🔍 [画布] 调用 createNewCanvas');
       // 创建新画布并保存
       createNewCanvas();
     } else if (noteObjectId) {
-      console.log('🔍 [画布] 调用 loadCanvas');
       // 记录「最近访问」（WS-U）：打开既有画布才写；createNew 分支不记（新建不算访问）
       markNoteOpenedAt(noteObjectId);
       loadCanvas(noteObjectId);
     } else {
-      console.log('🔍 [画布] 没有调用任何函数 - createNew:', createNew, 'noteObjectId:', noteObjectId);
     }
   }, [canvasStyle, createNew, createNewCanvas, loadCanvas, noteId, noteObjectId, title]);
 
   // 跟踪画布样式变化
   useEffect(() => {
-    console.log('🎨 [画布] 样式状态变化:', loadedCanvasStyle);
   }, [loadedCanvasStyle]);
 
   // 添加到文件历史（进入页面或标题变化时）
@@ -324,7 +298,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       const fileHistoryService = require('../../services/fileHistoryService').default;
       const effectiveTitle = (displayTitle || '无限画布').trim();
       if (isMounted && noteId && effectiveTitle && fileHistoryService && fileHistoryService.addFile) {
-        console.log('[FluidInfiniteCanvasScreenNative] 添加到文件历史记录:', { noteId, effectiveTitle });
         fileHistoryService.addFile({
           uri: `canvas://${noteId}`,
           title: effectiveTitle,
@@ -334,13 +307,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
           noteId: noteId,
         });
       } else {
-        console.log('[FluidInfiniteCanvasScreenNative] 跳过添加到文件历史记录:', {
-          isMounted,
-          noteId,
-          effectiveTitle,
-          hasFileHistoryService: !!fileHistoryService,
-          hasAddFile: !!(fileHistoryService && fileHistoryService.addFile),
-        });
       }
     } catch (e) {
       console.error('[FluidInfiniteCanvasScreenNative] 添加到文件历史记录失败:', e);
@@ -358,7 +324,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
     noteId: noteObjectId,
     ready: Boolean(canvasViewRef.current),
     onAutoSave: () => {
-      console.log('[FluidInfiniteCanvasScreenNative] 自动保存触发...');
       try {
         UIManager.dispatchViewManagerCommand(
           findNodeHandle(canvasViewRef.current),
@@ -376,7 +341,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   useEffect(() => {
     const handleAppStateChange = async (nextAppState) => {
       if (nextAppState === 'background' && hasUnsavedChanges && canvasViewRef.current && noteObjectId) {
-        console.log('[FluidInfiniteCanvasScreenNative] 应用进入后台，立即保存数据...');
         try {
           // 先保存基本状态（realm.write 同步执行、不返回 Promise，不能链 .then/.catch）
           const realm = await realmService.getRealm();
@@ -397,7 +361,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
             INFINITE_CANVAS_COMMANDS.EXPORT_CANVAS,
             [noteObjectId.toString()]
           );
-          console.log('[FluidInfiniteCanvasScreenNative] 后台保存完成');
         } catch (err) {
           console.error('[FluidInfiniteCanvasScreenNative] 后台保存失败:', err);
         }
@@ -417,7 +380,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
 
     return () => {
       if (hasUnsavedChanges && canvasView && noteObjectId) {
-        console.log('[FluidInfiniteCanvasScreenNative] 组件卸载，保存数据...');
         try {
           UIManager.dispatchViewManagerCommand(
             findNodeHandle(canvasView),
@@ -435,7 +397,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   useEffect(() => {
     const unsubscribeBlur = navigation.addListener('blur', async () => {
       if (hasUnsavedChanges && canvasViewRef.current && noteObjectId) {
-        console.log('[FluidInfiniteCanvasScreenNative] 屏幕失去焦点，保存数据...');
         try {
           UIManager.dispatchViewManagerCommand(
             findNodeHandle(canvasViewRef.current),
@@ -501,7 +462,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       }
 
       if (strokeIdsToRecognize.length === 0) {
-        console.log('[Recognition] 没有可识别的笔迹');
         return '';
       }
 
@@ -512,7 +472,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         count: strokeIdsToRecognize.length,
       });
 
-      console.log(`[Recognition] 结果: "${recognizedText}"`);
       return recognizedText;
     } catch (error) {
       console.error('[FluidInfiniteCanvasScreenNative] 手写识别失败:', error);
@@ -568,7 +527,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       }
 
       const recognizedText = await recognizeTextInRegion('infinite', reactTag, { x, y, width, height });
-      console.log('[RegionOCR] Recognized text:', recognizedText);
       pendingOCRResolverRef.current && pendingOCRResolverRef.current(recognizedText || '');
     } catch (error) {
       console.error('[RegionOCR] 识别失败:', error);
@@ -583,9 +541,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
 
   // 处理原生组件就绪事件
   const handleReady = useCallback((event) => {
-    console.log('[FluidInfiniteCanvasScreenNative] 原生组件就绪', event.nativeEvent);
     setIsLoading(false);
-    console.log('🔍 [画布] handleReady 简化版本执行完成');
   }, []);
 
   const handleViewportChange = useCallback((event) => {
@@ -630,7 +586,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
 
   const handleStrokeCommitted = useCallback((event) => {
     const strokeData = event.nativeEvent;
-    console.log('[FluidInfiniteCanvasScreenNative] 笔迹提交:', strokeData.strokeId);
 
     if (noteObjectId && strokeData) {
       setHasUnsavedChanges(true);
@@ -679,13 +634,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
     }
 
     try {
-      console.log('[FluidInfiniteCanvasScreenNative] 导出成功，保存数据到数据库...', {
-        canvasId,
-        dataLength: data?.length || 0,
-        dataType: typeof data,
-        viewport: viewportRef.current,
-
-      });
 
       // 转换 canvasId 为 ObjectId
       let canvasObjectId;
@@ -746,7 +694,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       }
 
       setHasUnsavedChanges(false);
-      console.log('[FluidInfiniteCanvasScreenNative] 画布数据已保存到数据库');
 
       // 同步写入原生永久存储（参考PDF实现）
       try {
@@ -759,7 +706,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
             canvasStyle: loadedCanvasStyle,
             updated_at: new Date().toISOString(),
           });
-          console.log('[Canvas] 原生永久存储更新成功');
         } else {
           console.warn('[Canvas] permanentStorageBridge 未初始化或方法不存在，跳过原生存储更新');
         }
@@ -826,7 +772,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   const handleHandwritingRecognized = useCallback((event) => {
     const { strokeId, recognizedText: legacyText, text, confidence } = event.nativeEvent;
     const recognizedText = typeof text === 'string' && text.length > 0 ? text : legacyText;
-    console.log('[FluidInfiniteCanvasScreenNative] 手写识别结果:', { strokeId, recognizedText, confidence });
 
     // 显示识别结果
     if (recognizedText && confidence > 0.7) {
@@ -842,13 +787,11 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   const handleStrokesSelected = useCallback(async (event) => {
     const { strokeIds } = event.nativeEvent;
     if (strokeIds && strokeIds.length > 0) {
-      console.log(`[Lasso] 选中 ${strokeIds.length} 个笔迹`);
       // 把选中集合交给工具栏：否则「删除/复制/移动」没有作用对象，
       // 只能显示成「暂不支持」（分页画布已这样做，无限画布此前漏了这一步）。
       setSelectedStrokeIds(strokeIds);
     } else {
       setSelectedStrokeIds([]);
-      console.log('[Lasso] 没有选中任何笔迹');
     }
   }, []);
 
@@ -966,7 +909,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   }, [shareImageBusy, exportPdfBusy]);
 
   const handleSave = useCallback(async () => {
-    console.log('[FluidInfiniteCanvasScreenNative] 保存画布...');
     try {
       if (!canvasViewRef.current || !noteObjectId) {
         throw new Error('原生组件或画布ID无效');
@@ -1005,7 +947,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         return exportResult;
       }
 
-      console.log('[FluidInfiniteCanvasScreenNative] 画布保存成功');
       return { success: true };
     } catch (error) {
       resolvePendingManualSave({
@@ -1036,7 +977,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   // NA-CANVAS-03：退出前走 handleSave 的导出确认，失败不静默离开。
   const handleGoBack = useCallback(async () => {
     if (canvasViewRef.current && noteObjectId) {
-      console.log('🔄 [画布] 退出前保存数据...');
       const result = await handleSave();
       if (result?.success === false) {
         Alert.alert(
@@ -1050,7 +990,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         return;
       }
       await realmService.forceFlush();
-      console.log('✅ [画布] 退出前保存完成');
     }
     exitCanvas();
   }, [exitCanvas, handleSave, noteObjectId]);
@@ -1068,7 +1007,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   useAutoSaveOnExit(
     async () => {
       if (canvasViewRef.current && noteObjectId) {
-        console.log('[画布] 应用生命周期触发保存');
         await handleSave();
       }
     },
@@ -1199,7 +1137,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
           }}
           onLayout={(event) => {
             const { width, height } = event.nativeEvent.layout;
-            console.log('[FluidInfiniteCanvasScreenNative] 原生组件 onLayout，size:', width, 'x', height);
           }}
         />
 

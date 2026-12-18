@@ -16,7 +16,7 @@ export const isTextImportFile = fileName =>
 
 export const decodeTextContent = raw =>
   String(raw == null ? '' : raw)
-    .replace(/^﻿/, '')
+    .replace(/^/, '')
     .replace(/\r\n?/g, '\n');
 
 export const deriveImportedTitle = fileName => {

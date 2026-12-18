@@ -68,7 +68,7 @@ export const loadReminders = createAsyncThunk(
           offlineOperations,
         };
       } else {
-        // 浠嶢PI鑾峰彇鏁版嵁
+        // 从API获取数据
         const response = await reminderApi.getAllReminders();
         const offlineOperations = await reminderNotificationService.getOfflineOperations();
         return {
@@ -177,14 +177,14 @@ export const deleteReminder = createAsyncThunk(
   }
 );
 
-// 鍒涘缓鎻愰啋浜嬮」鍒囩墖
+// 创建提醒事项切片
 const reminderSlice = createSlice({
   name: 'reminders',
   initialState: {
     reminders: [],
     loading: false,
     error: null,
-    offlineReminders: [], // 绂荤嚎鎻愰啋鍒楄〃
+    offlineReminders: [], // 离线提醒列表
     syncStatus: {
       syncing: false,
       lastSynced: null,
@@ -200,7 +200,7 @@ const reminderSlice = createSlice({
     },
   },
   reducers: {
-    // 娣诲姞鏈湴鎻愰啋浜嬮」锛堢绾挎ā寮忥級
+    // 添加本地提醒事项（离线模式）
     addLocalReminder: (state, action) => {
       const newReminder = {
         ...action.payload,
@@ -213,7 +213,7 @@ const reminderSlice = createSlice({
       state.offlineReminders.push(newReminder);
     },
 
-    // 鏇存柊鏈湴鎻愰啋浜嬮」锛堢绾挎ā寮忥級
+    // 更新本地提醒事项（离线模式）
     updateLocalReminder: (state, action) => {
       const { id, reminderData } = action.payload;
       const index = state.reminders.findIndex(reminder => reminder.id === id);
@@ -226,7 +226,7 @@ const reminderSlice = createSlice({
       }
     },
 
-    // 鍒犻櫎鏈湴鎻愰啋浜嬮」锛堢绾挎ā寮忥級
+    // 删除本地提醒事项（离线模式）
     deleteLocalReminder: (state, action) => {
       const id = action.payload;
       const reminder = state.reminders.find(r => r.id === id);
@@ -260,7 +260,7 @@ const reminderSlice = createSlice({
       state.syncStatus.error = null;
     },
 
-    // 娓呴櫎绂荤嚎鎻愰啋
+    // 清除离线提醒
     clearOfflineReminders: (state) => {
       state.offlineReminders = [];
       state.syncStatus.unsyncedCount = 0;
@@ -268,7 +268,7 @@ const reminderSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      // 鍔犺浇鎻愰啋浜嬮」
+      // 加载提醒事项
       .addCase(loadReminders.pending, (state) => {
         state.loading = true;
         state.error = null;
@@ -294,7 +294,7 @@ const reminderSlice = createSlice({
         state.error = action.payload || { message: '加载提醒事项失败' };
       })
 
-      // 娣诲姞鎻愰啋浜嬮」
+      // 添加提醒事项
       .addCase(addReminder.pending, (state) => {
         state.loading = true;
         state.error = null;
@@ -308,7 +308,7 @@ const reminderSlice = createSlice({
         state.error = action.payload || { message: '添加提醒事项失败' };
       })
 
-      // 鏇存柊鎻愰啋浜嬮」
+      // 更新提醒事项
       .addCase(updateReminder.pending, (state) => {
         state.loading = true;
         state.error = null;
@@ -325,7 +325,7 @@ const reminderSlice = createSlice({
         state.error = action.payload || { message: '更新提醒事项失败' };
       })
 
-      // 鍒犻櫎鎻愰啋浜嬮」
+      // 删除提醒事项
       .addCase(deleteReminder.pending, (state) => {
         state.loading = true;
         state.error = null;
@@ -339,7 +339,7 @@ const reminderSlice = createSlice({
         state.error = action.payload || { message: '删除提醒事项失败' };
       })
 
-      // 鍚屾绂荤嚎鎻愰啋浜嬮」
+      // 同步离线提醒事项
       .addCase(syncReminders.pending, (state) => {
         state.syncStatus.syncing = true;
         state.syncStatus.error = null;
@@ -396,5 +396,5 @@ export const selectSyncStatus = (state) => state.reminders.syncStatus;
 export const selectFilters = (state) => state.reminders.filters;
 export const selectUnsyncedCount = (state) => state.reminders.syncStatus.unsyncedCount;
 
-// 瀵煎嚭reducer
+// 导出reducer
 export default reminderSlice.reducer;

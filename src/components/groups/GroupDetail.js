@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 群组详情组件
  */
 import React, { useEffect, useRef, useState } from 'react';

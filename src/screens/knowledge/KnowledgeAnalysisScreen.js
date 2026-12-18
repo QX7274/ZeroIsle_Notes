@@ -1,8 +1,8 @@
 import { modalAnimationType } from '../../utils/motion';
-﻿/**
- * 鐭ヨ瘑鍥捐氨鍒嗘瀽灞忓箷
- * 鐢ㄤ簬鍒嗘瀽鐭ヨ瘑鍥捐氨缁撴瀯銆佹煡鎵捐矾寰勫拰鐩稿叧姒傚康
- * 鎻愪緵鑷姩鍒嗙被銆佺煡璇嗗浘璋辨瀯寤哄拰鍒嗘瀽鍔熻兘
+/**
+ * 知识图谱分析屏幕
+ * 用于分析知识图谱结构、查找路径和相关概念
+ * 提供自动分类、知识图谱构建和分析功能
  */
 
 import React, { useCallback, useState, useEffect } from 'react';
@@ -17,7 +17,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 
-// 瀵煎叆Redux鐩稿叧
+// 导入Redux相关
 import {
   selectNodes,
   selectEdges,
@@ -26,31 +26,29 @@ import {
   fetchKnowledgeGraph,
 } from '../../redux/slices/knowledgeGraphSlice';
 
-// 瀵煎叆API鏈嶅姟
+// 导入API服务
 import * as knowledgeGraphApi from '../../services/api/knowledgeGraphApi';
 
 // 瀵煎叆甯搁噺鍜屽伐鍏峰嚱鏁?
 import { useTheme } from '../../context/ThemeContext';
 import { navigationRef, navigateHomeStackScreen } from '../../navigation/navigationRef';
 
-// 瀵煎叆缁勪欢
+// 导入组件
 import { Button, Loading, Toast } from '../../components/common';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
-import {
-  PathVisualization,
-  StructureAnalysis,
-  RelatedConceptsView,
-  AutoClassification,
-  KnowledgeGraphBuilder,
-} from '../../components/knowledge';
+import PathVisualization from '../../components/knowledge/PathVisualization';
+import StructureAnalysis from '../../components/knowledge/StructureAnalysis';
+import RelatedConceptsView from '../../components/knowledge/RelatedConceptsView';
+import AutoClassification from '../../components/knowledge/AutoClassification';
+import KnowledgeGraphBuilder from '../../components/knowledge/KnowledgeGraphBuilder';
 
 /**
- * 鐭ヨ瘑鍥捐氨鍒嗘瀽灞忓箷缁勪欢
+ * 知识图谱分析屏幕组件
  */
 const KnowledgeAnalysisScreen = ({ navigation, route }) => {
   const dispatch = useDispatch();
 
-  // 鑾峰彇涓婚棰滆壊
+  // 获取主题颜色
   const { colors } = useTheme();
 
   // 鑾峰彇鍔ㄦ€佹牱寮?
@@ -131,10 +129,10 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
     handleTabChange('concepts');
   };
 
-  // 鑾峰彇璺敱鍙傛暟
+  // 获取路由参数
   const noteId = route?.params?.noteId;
 
-  // 鍔犺浇缁撴瀯鍒嗘瀽鏁版嵁
+  // 加载结构分析数据
   const loadStructureAnalysis = useCallback(async () => {
     setIsAnalysisLoading(true);
     setAnalysisError(null);
@@ -150,11 +148,11 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
   }, []);
 
   // 鍒濆鍖栧姞杞界煡璇嗗浘璋辨暟鎹?
-  // 鍔犺浇鐭ヨ瘑鍥捐氨鏁版嵁
+  // 加载知识图谱数据
   const loadKnowledgeGraph = useCallback(async () => {
     try {
       await dispatch(fetchKnowledgeGraph()).unwrap();
-      // 鍔犺浇缁撴瀯鍒嗘瀽鏁版嵁
+      // 加载结构分析数据
       if (activeTab === 'structure') {
         loadStructureAnalysis();
       }
@@ -169,7 +167,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
     loadKnowledgeGraph();
   }, [loadKnowledgeGraph]);
 
-  // 鏌ユ壘璺緞
+  // 查找路径
   const findPath = async () => {
     if (!selectedSourceNode || !selectedTargetNode) {
       setPathError('请选择源节点和目标节点');
@@ -189,7 +187,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
     }
   };
 
-  // 鏌ユ壘鐩稿叧姒傚康
+  // 查找相关概念
   const findRelatedConcepts = async () => {
     if (!selectedConceptNode) {
       setConceptsError('请选择一个知识点');
@@ -247,7 +245,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
   const handleTabChange = (tab) => {
     setActiveTab(tab);
 
-    // 鍔犺浇瀵瑰簲鏍囩椤电殑鏁版嵁
+    // 加载对应标签页的数据
     switch (tab) {
       case 'structure':
         if (!analysisData && !isAnalysisLoading) {
@@ -261,10 +259,10 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
         // 鐩稿叧姒傚康闇€瑕佺敤鎴烽€夋嫨鑺傜偣鍚庢墜鍔ㄨЕ鍙?
         break;
       case 'auto-classification':
-        // 鑷姩鍒嗙被涓嶉渶瑕侀鍔犺浇鏁版嵁
+        // 自动分类不需要预加载数据
         break;
       case 'graph-builder':
-        // 鐭ヨ瘑鍥捐氨鏋勫缓涓嶉渶瑕侀鍔犺浇鏁版嵁
+        // 知识图谱构建不需要预加载数据
         break;
       default:
         break;
@@ -282,7 +280,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
     navigateHomeStackScreen('CardNote', params);
   };
 
-  // 澶勭悊鍒嗙被閫夋嫨
+  // 处理分类选择
   const handleCategorySelected = (category) => {
     // 瀵艰埅鍒扮瑪璁扮紪杈戦〉闈紝骞朵紶閫掗€変腑鐨勫垎绫?
     // 浣跨敤宓屽瀵艰埅锛岀‘淇濆鑸埌姝ｇ‘鐨勭瑪璁扮紪杈戝睆骞?
@@ -358,7 +356,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
     </TouchableOpacity>
   );
 
-  // 鏍规嵁鑺傜偣绫诲瀷鑾峰彇棰滆壊
+  // 根据节点类型获取颜色
   const getNodeColorByType = (type) => {
     switch (type) {
       case 'note':
@@ -468,9 +466,9 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
         </TouchableOpacity>
       </View>
 
-      {/* 鍐呭鍖哄煙 */}
+      {/* 内容区域 */}
       <View style={dynamicStyles.contentContainer}>
-        {/* 鑷姩鍒嗙被 */}
+        {/* 自动分类 */}
         {activeTab === 'auto-classification' && (
           <AutoClassification
             noteId={noteId}
@@ -482,7 +480,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
           />
         )}
 
-        {/* 鐭ヨ瘑鍥捐氨鏋勫缓 */}
+        {/* 知识图谱构建 */}
         {activeTab === 'graph-builder' && (
           <KnowledgeGraphBuilder
             noteId={noteId}
@@ -490,7 +488,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
           />
         )}
 
-        {/* 缁撴瀯鍒嗘瀽 */}
+        {/* 结构分析 */}
         {activeTab === 'structure' && (
           <StructureAnalysis
             analysis={analysisData}
@@ -500,7 +498,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
           />
         )}
 
-        {/* 璺緞鏌ユ壘 */}
+        {/* 路径查找 */}
         {activeTab === 'path' && (
           <View style={dynamicStyles.pathContainer}>
             <View style={dynamicStyles.pathControls}>
@@ -617,7 +615,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
   );
 };
 
-// 浣跨敤鍐呰仈鏍峰紡锛屽洜涓烘垜浠渶瑕佽闂姩鎬佺殑棰滆壊涓婚
+// 使用内联样式，因为我们需要访问动态的颜色主题
 const getStyles = (colors) => ({
   container: {
     flex: 1,

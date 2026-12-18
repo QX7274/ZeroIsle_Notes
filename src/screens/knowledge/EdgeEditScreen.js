@@ -29,7 +29,7 @@ const colors = {
 };
 import { Button, Card, Toast } from '../../components/common';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { EdgeEditor } from '../../components/knowledge';
+import EdgeEditor from '../../components/knowledge/EdgeEditor';
 // AUD-C-005：slice 只有 createEdge，缺少其余边 CRUD thunk。
 // 旧代码 dispatch(undefined) 一进页面就崩；这里直接调用已有且完整的 API 层。
 import knowledgeGraphApi from '../../services/api/knowledgeGraphApi';

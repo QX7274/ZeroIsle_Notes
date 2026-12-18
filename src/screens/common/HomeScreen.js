@@ -234,9 +234,6 @@ const emitFirstScreenReadyLog = ({ appStartTs, source, count }) => {
   if (!Number.isFinite(startedAt) || startedAt <= 0) {
     return;
   }
-  console.log(
-    `${PERF_FIRST_SCREEN_LOG_PREFIX} ms=${Date.now() - startedAt} source=${source} count=${count}`,
-  );
 };
 
 /**
@@ -317,14 +314,9 @@ const loadNotesListPayload = async (sortOption, filter = 'all', categoryId = nul
 
       if (untaggedCount > 0) {
         // 未打标保护：本次回退全量渲染（不回归），并触发一次后台自愈回填
-        console.log(
-          `HomeScreen: 首页 ${untaggedCount}/${data.length} 条缺少预览元数据（未打标），` +
-          '回退到 getAllNotes() 并触发后台自愈回填',
-        );
         return withPreviewSelfHealFlag(loadFallbackNotes(), untaggedCount);
       }
 
-      console.log(`HomeScreen: 使用轻量 summary 首页（${policy.reason}），条数:`, data.length);
       return {
         success: true,
         data,
@@ -341,7 +333,6 @@ const loadNotesListPayload = async (sortOption, filter = 'all', categoryId = nul
 
   // —— 不可下推排序：保持既有一次性全量（顺序由 JS 侧 sortNotes 决定）——
   try {
-    console.log(`HomeScreen: 当前排序无法下推 Realm（${policy.reason}），一次性加载全量 summary`);
     const collected = [];
     let skip = 0;
 
@@ -367,7 +358,6 @@ const loadNotesListPayload = async (sortOption, filter = 'all', categoryId = nul
     }
 
     if (collected.length === 0) {
-      console.log('HomeScreen: 轻量 summary 列表为空，回退到 getAllNotes()');
       return loadFallbackNotes();
     }
 
@@ -380,16 +370,11 @@ const loadNotesListPayload = async (sortOption, filter = 'all', categoryId = nul
     // 会自愈，不应在 debug 构建里弹出 LogBox 警告遮罩（真机复验时曾遮挡页面）。
     const untaggedCount = collected.filter(isUntaggedSummary).length;
     if (untaggedCount > 0) {
-      console.log(
-        `HomeScreen: ${untaggedCount}/${collected.length} 条笔记缺少预览元数据（未打标），` +
-        '回退到 getAllNotes() 并触发后台自愈回填',
-      );
       // 本次仍回退全量渲染（不回归），同时给结果打上自愈标记，
       // 由 loadNotes 触发一次后台幂等回填；成功（updated > 0）后自动重载切回轻量路径。
       return withPreviewSelfHealFlag(loadFallbackNotes(), untaggedCount);
     }
 
-    console.log('HomeScreen: 使用轻量 summary 列表，条数:', collected.length);
     return { success: true, data: collected, isOffline: true, source: 'summary' };
   } catch (summaryError) {
     console.warn('HomeScreen: 加载轻量 summary 失败，回退到 getAllNotes():', summaryError);
@@ -648,78 +633,51 @@ const HomeScreen = ({ navigation, route }) => {
       // 直接从fileHistoryService获取最新历史记录，避免缓存延迟问题
       const history = fileHistoryService.getHistory();
 
-      console.log('HomeScreen: 查找访问记录，项目:', {
-        _id: item._id,
-        id: item.id,
-        title: item.title,
-        name: item.name,
-        file_uri: item.file_uri,
-        uri: item.uri,
-        fileName: item.fileName,
-      });
 
-      console.log('HomeScreen: 当前历史记录前3条:', history.slice(0, 3).map(h => ({
-        id: h.id,
-        noteId: h.noteId,
-        title: h.title,
-        lastOpened: h.lastOpened,
-      })));
 
       // 查找匹配的历史记录
       const historyItem = history.find(hist => {
         // 优先匹配noteId（对于笔记类型）
         if (item._id && hist.id === item._id) {
-          console.log('HomeScreen: 通过item._id匹配:', item._id);
           return true;
         }
         if (item.id && hist.id === item.id) {
-          console.log('HomeScreen: 通过item.id匹配:', item.id);
           return true;
         }
         if (item._id && hist.noteId === item._id) {
-          console.log('HomeScreen: 通过hist.noteId匹配:', item._id);
           return true;
         }
         if (item.id && hist.noteId === item.id) {
-          console.log('HomeScreen: 通过hist.noteId匹配:', item.id);
           return true;
         }
 
         // 匹配URI（对于文件类型）
         if (item.file_uri && hist.uri === item.file_uri) {
-          console.log('HomeScreen: 通过file_uri匹配:', item.file_uri);
           return true;
         }
         if (item.file_uri && hist.file_uri === item.file_uri) {
-          console.log('HomeScreen: 通过hist.file_uri匹配:', item.file_uri);
           return true;
         }
         if (item.uri && hist.uri === item.uri) {
-          console.log('HomeScreen: 通过uri匹配:', item.uri);
           return true;
         }
         if (item.uri && hist.file_uri === item.uri) {
-          console.log('HomeScreen: 通过hist.file_uri匹配:', item.uri);
           return true;
         }
 
         // 匹配标题（作为备用）
         if (item.title && hist.title === item.title) {
-          console.log('HomeScreen: 通过标题匹配:', item.title);
           return true;
         }
         if (item.name && hist.title === item.name) {
-          console.log('HomeScreen: 通过name匹配:', item.name);
           return true;
         }
 
         // 匹配文件名（作为备用）
         if (item.fileName && hist.fileName === item.fileName) {
-          console.log('HomeScreen: 通过文件名匹配:', item.fileName);
           return true;
         }
         if (item.title && hist.fileName === item.title) {
-          console.log('HomeScreen: 通过标题匹配文件名:', item.title);
           return true;
         }
 
@@ -727,10 +685,8 @@ const HomeScreen = ({ navigation, route }) => {
       });
 
       if (historyItem) {
-        console.log('HomeScreen: 找到访问记录:', item.title || item.name, '访问时间:', historyItem.lastOpened);
         return new Date(historyItem.lastOpened);
       } else {
-        console.log('HomeScreen: 未找到访问记录:', item.title || item.name);
         return new Date(0);
       }
     };
@@ -922,7 +878,6 @@ const HomeScreen = ({ navigation, route }) => {
     // 保存到AsyncStorage
     try {
       await AsyncStorage.setItem('home_sort_preference', newSortOption);
-      console.log('排序偏好已保存:', newSortOption);
     } catch (error) {
       console.warn('保存排序偏好失败:', error);
     }
@@ -941,7 +896,6 @@ const HomeScreen = ({ navigation, route }) => {
     // 使用字符串生成有效的画布ID
     const canvasId = realmService.createObjectId();
 
-    console.log('HomeScreen: 创建无限画布，ID:', canvasId, '样式:', style, '标题:', canvasTitle);
 
     navigation.navigate('InfiniteCanvas', {
       title: canvasTitle,
@@ -986,11 +940,8 @@ const HomeScreen = ({ navigation, route }) => {
   // 显示卡片类型选择
   const createCardNote = () => {
     if (isNavigatingQuickEntry) {return;}
-    console.log('HomeScreen: 创建卡片笔记，显示类型选择器');
-    console.log('HomeScreen: 当前showCardTypeModal状态:', showCardTypeModal);
     setShowCreateOptions(false);
     setShowCardTypeModal(true);
-    console.log('HomeScreen: 设置showCardTypeModal为true');
   };
 
   const openTemplatePicker = () => {
@@ -1053,17 +1004,11 @@ const HomeScreen = ({ navigation, route }) => {
   // 处理卡片类型选择
   const handleCardTypeSelect = async (cardType, cardName) => {
     try {
-      console.log('HomeScreen: 处理卡片类型选择:', cardType, '卡片名称:', cardName);
 
       // 使用用户输入的卡片名称，如果没有则使用默认名称
       const cardTitle = cardName && cardName.trim() ? cardName.trim() : `卡片笔记 ${new Date().toLocaleString()}`;
       const cardId = realmService.createObjectId();
 
-      console.log('HomeScreen: 准备导航到CardNote，参数:', {
-        noteId: cardId,
-        title: cardTitle,
-        createNew: true,
-      });
 
       navigation.navigate('CardNote', {
         noteId: cardId,
@@ -1072,7 +1017,6 @@ const HomeScreen = ({ navigation, route }) => {
       });
 
       setShowCardTypeModal(false);
-      console.log('HomeScreen: 导航完成，关闭卡片类型选择器');
     } catch (error) {
       console.error('HomeScreen: 处理卡片类型选择失败:', error);
       Alert.alert('错误', '创建卡片笔记失败，请重试');
@@ -1485,7 +1429,6 @@ Week 4: □□□□□□□
 
   // 创建空笔记列表的函数
   const createTestNotes = () => {
-    console.log('创建空笔记列表');
     setIsLoading(true);
 
     // 使用空数组设置笔记
@@ -1516,7 +1459,6 @@ Week 4: □□□□□□□
           .filter(doc => doc.uri && doc.type);
 
         if (recentDocuments.length > 0) {
-          console.log('HomeScreen: 启动智能预加载，文档数量:', recentDocuments.length);
           // 异步执行预加载，不等待结果
           const preloadService = require('../../services/document/preloadService').default;
           preloadService.intelligentPreload(recentDocuments);
@@ -1531,14 +1473,12 @@ Week 4: □□□□□□□
     const loadMeasurement = startMeasurement('home.list.load');
     try {
       // 注意：setIsLoading(true) 已经在调用此方法的地方设置
-      console.log('开始加载笔记...');
       setLoadError(null);
 
       // 设置超时，确保不会一直等待API响应
       let loadTimeoutId = null;
       const timeoutPromise = new Promise((resolve) => {
         loadTimeoutId = setTimeout(() => {
-          console.log('加载笔记超时，尝试从备份恢复');
           resolve({ success: false, timeout: true });
         }, 10000); // 10秒超时，增加超时时间
       });
@@ -1582,10 +1522,6 @@ Week 4: □□□□□□□
       // 同时触发一次后台幂等回填；updated > 0 时控制器会重载一次列表切回轻量路径。
       // 控制器自带 in-flight 去重 + 会话尝试上限，失败只记日志，不弹窗、不阻塞用户操作。
       if (offlineResponse && offlineResponse.needsPreviewSelfHeal) {
-        console.log(
-          `HomeScreen: 检测到 ${offlineResponse.untaggedCount || 0} 条未打标 summary，` +
-          '本次回退全量渲染，并触发一次后台自愈回填',
-        );
         previewSelfHealController.handleUntagged('home-list').catch((selfHealError) => {
           console.warn('HomeScreen: 未打标自愈调度异常，已忽略:', selfHealError);
         });
@@ -1593,10 +1529,8 @@ Week 4: □□□□□□□
 
       // 如果超时，尝试从AsyncStorage备份恢复
       if (offlineResponse.timeout) {
-        console.log('API请求超时，尝试从AsyncStorage备份恢复');
 
         try {
-          console.log('尝试从MongoDB获取备份笔记...');
           try {
             // 使用realmService直接获取备份笔记
             const { realmService } = require('../../services/database/realmService');
@@ -1604,15 +1538,12 @@ Week 4: □□□□□□□
             const backupNotes = backupNotesObj && backupNotesObj.value ? JSON.parse(backupNotesObj.value) : null;
 
             if (backupNotes && Array.isArray(backupNotes) && backupNotes.length > 0) {
-              console.log(`从MongoDB备份恢复了 ${backupNotes.length} 条笔记`);
               dispatch(setNotesAction(backupNotes));
             } else {
-              console.log('MongoDB中没有备份笔记，返回空数组');
               dispatch(setNotesAction([]));
               setLoadError('加载超时，未能读取本地笔记，请重试');
             }
           } catch (mongoError) {
-            console.log('从MongoDB获取备份笔记失败，但这是正常的，因为可能是新用户:', mongoError);
             // 超时且备份读取失败：这是失败态，不能当作「新用户空列表」静默处理。
             dispatch(setNotesAction([]));
             setLoadError('加载超时，未能读取本地笔记，请重试');
@@ -1631,7 +1562,6 @@ Week 4: □□□□□□□
         }
       }
 
-      console.log('获取笔记响应:', offlineResponse);
 
       // 首屏就绪埋点（WS-R）：只认轻量 summary 首页为 summary-page，
       // 其余（不可下推排序的一次性全量 / 最近导入 / 全量回退 / 空列表）统一记 fallback。
@@ -1642,7 +1572,6 @@ Week 4: □□□□□□□
 
       if (offlineResponse && offlineResponse.success && offlineResponse.data && offlineResponse.data.length > 0) {
         // 如果有笔记，使用这些笔记
-        console.log('使用获取到的笔记数据:', offlineResponse.data.length, '条笔记');
 
         // 使用导出的action creator设置笔记
         dispatch(setNotesAction(offlineResponse.data));
@@ -1652,23 +1581,14 @@ Week 4: □□□□□□□
 
         // 调试：检查canvas类型的笔记
         const canvasNotes = offlineResponse.data.filter(note => note.type === 'canvas');
-        console.log('HomeScreen: 加载的canvas类型笔记数量:', canvasNotes.length);
         canvasNotes.forEach(note => {
-          console.log('HomeScreen: canvas笔记详情:', {
-            id: note._id || note.id,
-            title: note.title,
-            type: note.type,
-            canvasStyle: note.canvasStyle,
-          });
         });
 
         // 启动智能预加载（只预加载小文件，跳过延迟加载的大文件）
         const safeNotesForPreload = offlineResponse.data.filter(note => !note._isDeferred);
-        console.log(`HomeScreen: 预加载 ${safeNotesForPreload.length} 个小文件，跳过 ${offlineResponse.data.length - safeNotesForPreload.length} 个大文件`);
         startIntelligentPreload(safeNotesForPreload);
       } else {
         // 如果没有笔记，返回空数组
-        console.log('没有笔记，返回空数组');
         dispatch(setNotesAction([]));
         // 首屏就绪埋点（WS-R）：空列表同样是「数据就绪」，count=0 记录一次
         setFirstScreenReadyPayload({ source: perfReadySource, count: 0 });
@@ -1676,7 +1596,6 @@ Week 4: □□□□□□□
         return; // 提前返回，避免重复设置 isLoading
       }
 
-      console.log('笔记加载完成');
       // 注意：setIsLoading(false) 会在调用此方法的 finally 块中设置
     } catch (error) {
       console.error('加载笔记失败:', error);
@@ -1790,7 +1709,6 @@ Week 4: □□□□□□□
     const initialize = async () => {
       try {
         setIsLoading(true);
-        console.log('开始初始化 HomeScreen...');
 
         // 加载排序偏好
         try {
@@ -1801,7 +1719,6 @@ Week 4: □□□□□□□
             // 同步 ref / 已加载标记：让首次加载直接使用偏好排序，避免多加载一次
             sortOptionRef.current = savedSortOption;
             loadedSortKeyRef.current = savedSortOption;
-            console.log('已加载排序偏好:', savedSortOption);
           }
         } catch (sortError) {
           console.warn('加载排序偏好失败:', sortError);
@@ -1823,19 +1740,16 @@ Week 4: □□□□□□□
 
         // 设置超时，确保加载状态不会一直显示
         const timeoutId = setTimeout(() => {
-          console.log('初始化超时，强制结束加载状态');
           setIsLoading(false);
         }, 5000); // 5秒超时
 
         try {
           // 加载笔记 - 不等待离线存储服务初始化
-          console.log('直接加载笔记...');
           await loadNotes();
 
           // 在后台初始化离线存储服务，不阻塞UI
           // realmService 不需要手动初始化
           if (false) {
-            console.log('在后台初始化离线存储服务...');
             // realmService 不需要手动初始化
             try {
               // 这里可以添加初始化代码
@@ -1843,12 +1757,10 @@ Week 4: □□□□□□□
               console.warn('后台初始化离线存储服务失败:', err);
             }
           } else {
-            console.log('离线存储服务已初始化');
           }
 
           // 无限画布存储已移除
 
-          console.log('HomeScreen 初始化完成');
         } catch (innerError) {
           console.error('内部初始化失败:', innerError);
           // 即使内部初始化失败，也继续执行，不阻塞UI
@@ -1874,27 +1786,21 @@ Week 4: □□□□□□□
   // 文件历史记录监听器
   useEffect(() => {
     const historyListener = () => {
-      console.log('HomeScreen: 文件历史记录更新，刷新缓存');
       // 更新缓存
       const newHistory = fileHistoryService.getHistory();
-      console.log('HomeScreen: 新的历史记录:', newHistory.length, '条');
-      console.log('HomeScreen: 历史记录前3条:', newHistory.slice(0, 3).map(h => ({ title: h.title, lastOpened: h.lastOpened })));
       setFileHistoryCache(newHistory);
       // 强制触发重新排序
       setForceUpdate(prev => prev + 1);
     };
 
     fileHistoryService.addListener(historyListener);
-    console.log('HomeScreen: 文件历史记录监听器已添加');
 
     // 测试：立即获取一次历史记录
     const initialHistory = fileHistoryService.getHistory();
-    console.log('HomeScreen: 初始历史记录:', initialHistory.length, '条');
     setFileHistoryCache(initialHistory);
 
     return () => {
       fileHistoryService.removeListener(historyListener);
-      console.log('HomeScreen: 文件历史记录监听器已移除');
     };
   }, []);
 
@@ -1916,17 +1822,8 @@ Week 4: □□□□□□□
 
   // 当笔记或排序选项变化时，重新排序
   useEffect(() => {
-    console.log('HomeScreen: 重新排序触发，原因:', {
-      allNotesLength: visibleAllNotes ? visibleAllNotes.length : 0,
-      sortOption,
-      listFilter,
-      isLoading,
-      notesStateLoading: notesState.isLoading,
-      fileHistoryCacheLength: fileHistoryCache.length,
-    });
 
     if (!visibleAllNotes || visibleAllNotes.length === 0) {
-      console.log('HomeScreen: 没有笔记可显示，设置空数组');
       setNotes([]);
       return;
     }
@@ -1938,14 +1835,11 @@ Week 4: □□□□□□□
       // （含 fileHistory 的最近访问权重）那样把分页顺序打乱。
       const comparator = resolveSortComparator(policy.sort);
       const ordered = [...visibleAllNotes].sort(comparator);
-      console.log('HomeScreen: 按 Realm 等价排序排列已加载 summary:', ordered.length, '条');
       setNotes(applyPinnedFirst(ordered));
       return;
     }
 
     const sortedNotes = sortNotes(visibleAllNotes, sortOption);
-    console.log('HomeScreen: 排序完成，结果:', sortedNotes.length, '条笔记');
-    console.log('HomeScreen: 排序后前3条:', sortedNotes.slice(0, 3).map(n => n.title || n.name));
     setNotes(applyPinnedFirst(sortedNotes));
   }, [visibleAllNotes, sortOption, listFilter, isLoading, notesState.isLoading, fileHistoryCache, forceUpdate, sortNotes]);
 
@@ -1964,7 +1858,6 @@ Week 4: □□□□□□□
       return; // 数据已是该排序（例如初始化时已按偏好加载），避免重复加载
     }
 
-    console.log('HomeScreen: 排序变化，重新加载列表:', sortOption);
     listCursorRef.current = 0;
     nearBottomRef.current = false;
     setHasMore(false);
@@ -1991,7 +1884,6 @@ Week 4: □□□□□□□
       return;
     }
 
-    console.log('HomeScreen: 列表视图变化，重新加载列表:', listFilter);
     listCursorRef.current = 0;
     nearBottomRef.current = false;
     setHasMore(false);
@@ -2018,7 +1910,6 @@ Week 4: □□□□□□□
       return;
     }
 
-    console.log('HomeScreen: 标签筛选变化，重新加载列表:', tagFilter);
     listCursorRef.current = 0;
     nearBottomRef.current = false;
     setHasMore(false);
@@ -2054,7 +1945,6 @@ Week 4: □□□□□□□
       return;
     }
 
-    console.log('HomeScreen: 分类筛选变化，重新加载列表:', categoryFilter);
     listCursorRef.current = 0;
     nearBottomRef.current = false;
     setHasMore(false);
@@ -2103,7 +1993,6 @@ Week 4: □□□□□□□
 
       if (data.some(isUntaggedSummary)) {
         // 后续页出现未打标：交给自愈控制器（不丢弃本页数据，也不静默截断）
-        console.log('HomeScreen: 后续页存在未打标 summary，触发后台自愈回填');
         previewSelfHealController.handleUntagged('home-list-more').catch((selfHealError) => {
           console.warn('HomeScreen: 未打标自愈调度异常，已忽略:', selfHealError);
         });
@@ -2123,7 +2012,6 @@ Week 4: □□□□□□□
       });
 
       setHasMore(computeHasMore(data.length, LIST_PAGE_SIZE));
-      console.log('HomeScreen: 已加载更多笔记:', data.length, '条（新增', appended, '），游标:', listCursorRef.current);
     } catch (moreError) {
       // 失败不丢已有数据、不静默截断：保留 hasMore 并给出可重试入口
       console.warn('HomeScreen: 加载更多失败，可点击重试:', moreError);
@@ -2161,12 +2049,10 @@ Week 4: □□□□□□□
   // 非阻塞方式加载笔记
   const loadNotesNonBlocking = async () => {
     try {
-      console.log('开始非阻塞加载笔记...');
 
       // 分步骤加载，避免阻塞UI
       const timeoutPromise = new Promise((resolve) => {
         setTimeout(() => {
-          console.log('加载笔记超时，使用缓存数据');
           resolve({ success: false, timeout: true });
         }, 8000); // 8秒超时
       });
@@ -2177,9 +2063,7 @@ Week 4: □□□□□□□
           // 让出控制权
           await new Promise(r => setTimeout(r, 50));
 
-          console.log('尝试从Redux状态获取笔记数据');
           if (allNotes && allNotes.length > 0) {
-            console.log('使用Redux状态中的笔记数据:', allNotes.length);
             resolve({ success: true, data: allNotes, source: 'redux' });
             return;
           }
@@ -2187,7 +2071,6 @@ Week 4: □□□□□□□
           // 让出控制权
           await new Promise(r => setTimeout(r, 50));
 
-          console.log('从离线存储获取笔记...');
           const offlineResponse = await notesApi.getAllNotes();
 
           if (offlineResponse.success && offlineResponse.data && offlineResponse.data.length > 0) {
@@ -2204,7 +2087,6 @@ Week 4: □□□□□□□
       const result = await Promise.race([fetchPromise, timeoutPromise]);
 
       if (result.success && result.data) {
-        console.log(`使用${result.source}数据，笔记数量:`, result.data.length);
 
         // 分批更新Redux状态，避免阻塞UI
         const batchSize = 10;
@@ -2229,9 +2111,7 @@ Week 4: □□□□□□□
           }
         }
 
-        console.log('非阻塞笔记加载完成');
       } else {
-        console.log('没有笔记数据，设置空数组');
         dispatch(setNotesAction([]));
       }
 
@@ -2254,7 +2134,6 @@ Week 4: □□□□□□□
 
       if (results && results.length > 0) {
         const file = results[0];
-        console.log('选择的PDF文件:', file);
         setIsLoading(true);
 
         // 检查文件是否有效
@@ -2264,7 +2143,6 @@ Week 4: □□□□□□□
 
         try {
           // 使用文件持久化服务将文件复制到应用私有目录
-          console.log('HomeScreen: 开始持久化PDF文件');
           // 使用 fileService 复制文件到应用私有目录
           const fileService = require('../../services/files/fileService').fileService;
           const destinationPath = `${RNFS.DocumentDirectoryPath}/${file.name || `document_${Date.now()}.pdf`}`;
@@ -2276,7 +2154,6 @@ Week 4: □□□□□□□
             type: 'pdf',
           };
 
-          console.log('HomeScreen: PDF文件持久化完成:', persistedFile);
 
           // 创建FormData对象用于API调用
           const formData = new FormData();
@@ -2286,7 +2163,6 @@ Week 4: □□□□□□□
             name: persistedFile.fileName,
           };
 
-          console.log('准备添加到FormData的文件对象:', fileObj);
           formData.append('file', fileObj);
           formData.append('type', 'pdf');
 
@@ -2295,13 +2171,11 @@ Week 4: □□□□□□□
           try {
             // 调用实际的导入API
             const response = await notesApi.importNote(formData);
-            console.log('PDF导入结果:', response);
 
             // 即使API返回失败，只要有数据就继续处理
             if (response.success || (response.data && response.data.id)) {
               // 立即将新笔记添加到Redux状态
               if (response.data) {
-                console.log('立即添加PDF笔记到Redux状态:', response.data);
                 dispatch(addNote(response.data));
 
                 // 强制刷新UI显示新笔记
@@ -2326,11 +2200,9 @@ Week 4: □□□□□□□
               return;
             }
             offlineFallback = true;
-            console.log('HomeScreen: 离线模式，使用本地导入');
           }
 
           // API调用失败或没有返回数据，使用本地导入
-          console.log('HomeScreen: 使用本地导入方式');
 
           // 创建本地笔记对象
           const noteId = realmService.createObjectId();
@@ -2397,19 +2269,12 @@ Week 4: □□□□□□□
               // 使用'modified'模式：如果Note已存在则更新，不存在则创建
               realm.create('Note', taggedLocalNote, 'modified');
             });
-            console.log('HomeScreen: PDF文件保存成功:', {
-              action: 'saveNote',
-              id: localNote._id || localNote.id,
-              type: localNote.file_type || localNote.type,
-              localPath: persistedFile.localPath,
-            });
           } catch (e) {
             console.warn('HomeScreen: PDF文件保存失败:', e);
           }
 
           // 使用addNote添加单个笔记，避免覆盖现有数据（用打标后的对象，保证 Redux 与本地库一致）
           dispatch(addNote(taggedLocalNote));
-          console.log('HomeScreen: PDF文件导入完成，笔记ID:', localNote._id);
 
           setIsLoading(false);
           Alert.alert(
@@ -2443,7 +2308,6 @@ Week 4: □□□□□□□
       const documentInfo = await documentPickerService.pickWordDocument();
 
       if (documentInfo) {
-        console.log('选择的Word文件:', documentInfo);
 
         // 显示进度模态框
         setShowProcessingProgress(true);
@@ -2475,14 +2339,12 @@ Week 4: □□□□□□□
           // 使用importNote API保存文档（内部会自动上传到后端转换为PDF）
           const savedNote = await notesApi.importNote(formData);
 
-          console.log('Word文件已转换并保存到本地:', savedNote);
 
           // 更新进度到100%
           updateProgress(100, 'Word文档转换完成！', 'completed');
 
           // 立即将新笔记添加到Redux状态，不等待加载完成
           if (savedNote && savedNote.data) {
-            console.log('立即添加Word笔记到Redux状态:', savedNote.data);
             dispatch(addNote(savedNote.data));
           }
 
@@ -2528,7 +2390,6 @@ Week 4: □□□□□□□
       const documentInfo = await documentPickerService.pickPPTDocument();
 
       if (documentInfo) {
-        console.log('选择的PPT文件:', documentInfo);
 
         // 显示进度模态框
         setShowProcessingProgress(true);
@@ -2544,16 +2405,13 @@ Week 4: □□□□□□□
           setProcessingProgress(progressInfo.progress);
           setProcessingMessage(progressInfo.message);
           setProcessingStage(progressInfo.stage);
-          console.log(`PPT处理进度: ${progressInfo.progress}% - ${progressInfo.message}`);
         };
 
         // 完成回调
         const onComplete = (result) => {
-          console.log('PPT文件已保存到本地:', result);
 
           // 立即将新笔记添加到Redux状态
           if (result && result.data) {
-            console.log('立即添加PPT笔记到Redux状态:', result.data);
             dispatch(addNote(result.data));
 
             // 强制刷新UI显示新笔记
@@ -2766,7 +2624,6 @@ Week 4: □□□□□□□
   // 本地导入处理函数
   const handleLocalImport = async (file) => {
     try {
-      console.log('使用本地导入方式处理文件:', file.name);
 
       // 检查文件是否存在
       try {
@@ -2787,12 +2644,10 @@ Week 4: □□□□□□□
           const destPath = `${RNFS.DocumentDirectoryPath}/${fileName}`;
 
           // 复制文件
-          console.log(`复制文件从 ${fileUri} 到 ${destPath}`);
           await RNFS.copyFile(fileUri, destPath);
 
           // 更新文件URI
           fileUri = `file://${destPath}`;
-          console.log('文件已复制到应用目录:', fileUri);
         } catch (copyError) {
           console.error('复制文件失败:', copyError);
           // 继续使用原始URI
@@ -2853,13 +2708,11 @@ Week 4: □□□□□□□
       try {
         // 1. 使用notesApi保存到离线存储
         const saveResult = await notesApi.saveOfflineNote(localNote);
-        console.log('笔记已保存到离线存储:', saveResult);
 
         // 2. 使用数据服务直接保存到MongoDB数据库
         try {
           // 使用MongoDB数据服务保存笔记
           const savedNote = await notesApi.saveOfflineNote(localNote);
-          console.log('笔记已直接保存到MongoDB数据库:', savedNote.id);
         } catch (dbError) {
           console.error('直接保存到MongoDB数据库失败:', dbError);
         }
@@ -2883,7 +2736,6 @@ Week 4: □□□□□□□
               });
             }
           });
-          console.log('笔记已备份到MongoDB');
         } catch (storageError) {
           console.error('备份到MongoDB失败:', storageError);
         }
@@ -2926,15 +2778,6 @@ Week 4: □□□□□□□
     // 根据笔记类型渲染不同的封面
     const renderCover = () => {
       // 只打印关键信息，避免日志过长
-      console.log('渲染封面，笔记信息:', {
-        id: item._id || item.id,
-        type: item.type,
-        noteType: item.noteType,
-        title: item.title,
-        hasContent: itemHasContent(item),
-        hasStrokeData: itemHasStrokeData(item),
-        hasPages: itemHasPages(item),
-      });
 
       // 安全地获取内容（兼容 summary 形态与循环引用），仅在需要做类型判断时使用
       let content = '';
@@ -2954,15 +2797,6 @@ Week 4: □□□□□□□
       const fileUri = (item.file_uri || '').toString().toLowerCase().trim();
       const noteType = (item.noteType || '').toString().toLowerCase().trim();
 
-      console.log('封面类型检测:', {
-        type,
-        fileType,
-        originalType,
-        noteType,
-        fileName,
-        originalFileName,
-        isConverted: item.is_converted,
-      });
 
       // 优先检查原始类型（针对转换后的文档）
       // 检查是否是Word文件（包括转换后的）
@@ -3049,12 +2883,6 @@ Week 4: □□□□□□□
       }
       // 检查是否是卡片笔记
       else if (item.type === 'card' || item.noteType === 'card') {
-        console.log('HomeScreen: 渲染卡片笔记封面，数据:', {
-          type: item.type,
-          noteType: item.noteType,
-          title: item.title,
-          id: item._id || item.id,
-        });
         // 卡片笔记封面 - 使用纯色背景
         return (
           <View style={[styles.coverContainer, styles.cardBackground]}>
@@ -3066,12 +2894,6 @@ Week 4: □□□□□□□
       }
       // 检查是否是画布
       else if (item.type === 'canvas') {
-        console.log('HomeScreen: 渲染画布封面，数据:', {
-          type: item.type,
-          title: item.title,
-          canvasStyle: item.canvasStyle,
-          id: item._id || item.id,
-        });
         // 画布封面 - 使用纯色背景
         return (
           <View style={[styles.coverContainer, styles.canvasBackground]}>
@@ -3084,7 +2906,7 @@ Week 4: □□□□□□□
 
       // 默认文本笔记封面
       else {
-        console.log('handleFilePress - 进入默认文本笔记分支:', item); // 添加默认分支日志
+ // 添加默认分支日志
         return (
           <View style={[styles.coverContainer, styles.textBackground]}>
             <Icon name="document-text-outline" size={30} color="#2196F3" />
@@ -3374,7 +3196,6 @@ Week 4: □□□□□□□
       return;
     }
 
-    console.log('重命名笔记:', note);
 
     // 确保笔记有ID
     if (!note._id && !note.id) {
@@ -3421,7 +3242,6 @@ Week 4: □□□□□□□
   // 异步：列表项可能是轻量 summary，重命名前需要按 id 取回完整笔记
   const updateNoteTitle = async (note, newTitle) => {
     try {
-      console.log('更新笔记标题:', newTitle);
 
       // 安全地获取ID
       const noteId = note._id || note.id;
@@ -3484,7 +3304,6 @@ Week 4: □□□□□□□
         setTimeout(() => {
           notesApi.updateNote(noteId, updatedNote)
             .then((result) => {
-              console.log('笔记已在后台通过API更新:', result);
               // 静默处理，不打扰用户
             })
             .catch(error => {
