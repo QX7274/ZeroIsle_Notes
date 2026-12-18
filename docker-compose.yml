@@ -1,7 +1,6 @@
 # ==================================================
 # ZeroIsle Notes - Docker Compose for Local Development
 # ==================================================
-version: '3.8'
 
 services:
   # --- Backend API ---
