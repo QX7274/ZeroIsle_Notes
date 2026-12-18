@@ -52,8 +52,9 @@ def get_dev_user(request):
         except User.DoesNotExist:
             # 创建新的开发用户
             logger.info('创建新的开发用户')
+            # 不显式传 id：让 MongoEngine UUIDField 走默认值，与注册流程一致存为标准
+            # UUID（subtype 4）；显式传 uuid.UUID 会被旧驱动存成 legacy Binary(subtype 3)。
             dev_user = User(
-                id=uuid.UUID(dev_user_id) if isinstance(dev_user_id, str) and len(dev_user_id) == 36 else uuid.uuid4(),
                 username='developer',
                 email='dev@zeroislenotes.com',
                 nickname='开发者',

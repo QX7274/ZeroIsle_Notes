@@ -146,6 +146,9 @@ class MongoDBService:
                 'serverSelectionTimeoutMS': server_selection_timeout_ms,
                 'connectTimeoutMS': connect_timeout_ms,
                 'socketTimeoutMS': socket_timeout_ms,
+                # 与 mongoengine UUIDField(binary=True) / 测试环境一致：原生 UUID 编码为
+                # BSON Binary subtype 4，否则 PyMongo 4 会抛 UuidRepresentation.UNSPECIFIED。
+                'uuidRepresentation': 'standard',
             }
 
             if tls_enabled:

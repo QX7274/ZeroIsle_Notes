@@ -8,12 +8,38 @@
 """
 
 import logging
+import uuid
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from common.authentication import DevOrJWTAuthentication
+
+
+
+
+def _request_user_id(request):
+    """把 request.user.id 统一成标准 UUID 字符串。
+
+    开发令牌认证返回的是 MongoUser，其 UUIDField 在真实 Mongo 下可能是
+    Binary(bytes, subtype=3/4)，直接用 str() 会得到 "b'...'" 字节串表示，
+    导致 sync 无法匹配用户文档与笔记归属。
+    """
+    uid = getattr(getattr(request, 'user', None), 'id', None)
+    if isinstance(uid, uuid.UUID):
+        return str(uid)
+    if isinstance(uid, (bytes, bytearray, memoryview)):
+        try:
+            return str(uuid.UUID(bytes=bytes(uid)))
+        except ValueError:
+            return str(uid)
+    if hasattr(uid, 'as_uuid'):
+        try:
+            return str(uid.as_uuid())
+        except Exception:
+            pass
+    return str(uid)
 
 
 def _parse_limit_param(query_params, default=100, min_value=1, max_value=500):
@@ -97,7 +123,7 @@ class SyncDataView(APIView):
         """
         try:
             # 获取用户ID
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
 
             # 获取请求数据
             data = request.data
@@ -118,7 +144,7 @@ class SyncDataView(APIView):
         获取云端最新数据（游标模式）
         """
         try:
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
             notes_cursor = request.query_params.get('notes_cursor')
             reminders_cursor = request.query_params.get('reminders_cursor')
             limit, limit_error = _parse_limit_param(request.query_params)
@@ -182,7 +208,7 @@ class SyncKeyDataView(APIView):
         """
         try:
             # 获取用户ID
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
 
             # 获取请求数据
             data = request.data
@@ -202,7 +228,7 @@ class SyncKeyDataView(APIView):
         获取云端最新关键数据
         """
         try:
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
             # 'since' 参数仅用于兼容旧客户端入参，当前服务逻辑不依赖该值。
             request.query_params.get('since')
 
@@ -249,7 +275,7 @@ class SyncNotesView(APIView):
         """
         try:
             # 获取用户ID
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
 
             # 获取请求数据
             data = request.data
@@ -271,7 +297,7 @@ class SyncNotesView(APIView):
         获取云端最新笔记（游标模式）
         """
         try:
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
             cursor = request.query_params.get('cursor')
             limit, limit_error = _parse_limit_param(request.query_params)
             if limit_error:
@@ -308,7 +334,7 @@ class SyncRemindersView(APIView):
         """
         try:
             # 获取用户ID
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
 
             # 获取请求数据
             data = request.data
@@ -330,7 +356,7 @@ class SyncRemindersView(APIView):
         获取云端最新提醒（游标模式）
         """
         try:
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
             cursor = request.query_params.get('cursor')
             limit, limit_error = _parse_limit_param(request.query_params)
             if limit_error:
@@ -367,7 +393,7 @@ class SyncSettingsView(APIView):
         """
         try:
             # 获取用户ID
-            user_id = str(request.user.id)
+            user_id = _request_user_id(request)
 
             # 获取请求数据
             data = request.data
@@ -387,7 +413,7 @@ class SyncSettingsView(APIView):
         """
         获取云端设置
         """
-        user_id = str(request.user.id)
+        user_id = _request_user_id(request)
         result = SyncService.get_user_settings(user_id)
         # The service now returns the standardized response, so we pass it directly.
         return Response(result, status=status.HTTP_200_OK)

@@ -9,6 +9,16 @@ from pymongo import MongoClient
 DEBUG = True
 DEV_AUTH_ENABLED = True
 
+# 开发环境同时接受 dev-token 与真实 JWT（生产环境保持仅 JWT）。
+# 此前 notes 等视图只挂 CustomJWTAuthentication，导致开发令牌 401，
+# 与 sync/views.py 的 DevOrJWTAuthentication 口径不一致。
+REST_FRAMEWORK = {
+    **(REST_FRAMEWORK or {}),
+    'DEFAULT_AUTHENTICATION_CLASSES': (
+        'common.authentication.DevOrJWTAuthentication',
+    ),
+}
+
 # 允许的主机
 ALLOWED_HOSTS = ['localhost', '127.0.0.1', '0.0.0.0', '10.138.116.105', '10.0.2.2', '*', '192.168.154.232']
 
@@ -43,7 +53,8 @@ if mongo_uri:
         mongo_uri,
         serverSelectionTimeoutMS=30000,
         connectTimeoutMS=30000,
-        socketTimeoutMS=30000
+        socketTimeoutMS=30000,
+        uuidRepresentation='standard',
     )
 else:
     # 无 URI 且无旧连接参数：保持本地开发默认分支
@@ -52,7 +63,8 @@ else:
         port=DEFAULT_MONGO_PORT,
         username='',
         password='',
-        authSource='admin'
+        authSource='admin',
+        uuidRepresentation='standard',
     )
 
 MONGO_DB = MONGO_CLIENT[mongo_db_name]
@@ -63,7 +75,8 @@ if mongo_uri:
     mongoengine.connect(
         db=mongo_db_name,
         host=mongo_uri,
-        alias='default'
+        alias='default',
+        uuidRepresentation='standard',
     )
 else:
     mongoengine.connect(
@@ -73,7 +86,8 @@ else:
         username='',
         password='',
         authentication_source='admin',
-        alias='default'
+        alias='default',
+        uuidRepresentation='standard',
     )
 
 # 日志配置

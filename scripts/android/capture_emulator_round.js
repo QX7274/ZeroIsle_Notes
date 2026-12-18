@@ -89,10 +89,24 @@ async function captureUiXml(serial) {
   throw lastError || new Error('uiautomator dump 失败');
 }
 
-function captureScreenshot(serial, targetPath) {
-  const buffer = execFileSync(ADB, ['-s', serial, 'exec-out', 'screencap', '-p'], { maxBuffer: 64 * 1024 * 1024 });
-  fs.writeFileSync(targetPath, buffer);
-  return buffer.length;
+async function captureScreenshot(serial, targetPath) {
+  // RISK-DEVICE-003：USB/ADB 在截图瞬间偶发 device not found / 空输出，重试后再落盘，
+  // 避免产出空 PNG 或只有等待输出的半成品证据。
+  let lastError = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const buffer = execFileSync(ADB, ['-s', serial, 'exec-out', 'screencap', '-p'], { maxBuffer: 64 * 1024 * 1024 });
+      if (buffer && buffer.length > 0) {
+        fs.writeFileSync(targetPath, buffer);
+        return buffer.length;
+      }
+      lastError = new Error('screencap 返回空数据');
+    } catch (error) {
+      lastError = error;
+    }
+    await sleep(600);
+  }
+  throw lastError || new Error('截图失败');
 }
 
 function parseNodes(xml) {
@@ -177,7 +191,7 @@ async function main() {
 
   if (args.screenshot !== false) {
     const pngPath = path.join(outdir, `${args.round}.png`);
-    const bytes = captureScreenshot(serial, pngPath);
+    const bytes = await captureScreenshot(serial, pngPath);
     console.log(`截图 -> ${pngPath} (${bytes} bytes)`);
   }
 

@@ -23,7 +23,12 @@ class MongoDBService:
 
     def _load_config(self):
         mongo_uri = os.environ.get('MONGO_URI')
-        mongo_db = os.environ.get('MONGO_DB', 'ZeroIsle_Notes')
+        # 与 settings/base.py 口径一致：MONGO_DB_NAME 优先，旧名 MONGO_DB 兜底。
+        mongo_db = (
+            os.environ.get('MONGO_DB_NAME')
+            or os.environ.get('MONGO_DB')
+            or 'ZeroIsle_Notes'
+        )
 
         if not mongo_uri:
             mongo_host = os.environ.get('MONGO_HOST', 'localhost')
@@ -55,12 +60,14 @@ class MongoDBService:
                 serverSelectionTimeoutMS=30000,
                 retryWrites=True,
                 w='majority',
+                uuidRepresentation='standard',
             )
         return MongoClient(
             self.mongo_uri,
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
             serverSelectionTimeoutMS=30000,
+            uuidRepresentation='standard',
         )
 
     def _ensure_initialized(self):
@@ -99,6 +106,7 @@ class MongoDBService:
                 serverSelectionTimeoutMS=30000,
                 retryWrites=True,
                 w='majority',
+                uuidRepresentation='standard',
             )
         else:
             self.async_client = AsyncIOMotorClient(
@@ -106,6 +114,7 @@ class MongoDBService:
                 connectTimeoutMS=30000,
                 socketTimeoutMS=30000,
                 serverSelectionTimeoutMS=30000,
+                uuidRepresentation='standard',
             )
 
         try:

@@ -99,6 +99,7 @@ class MongoDBServiceTests(TestCase):
             serverSelectionTimeoutMS=5000,
             connectTimeoutMS=5000,
             socketTimeoutMS=10000,
+            uuidRepresentation='standard',
         )
 
         mock_client = mock_mongo_client.return_value
@@ -128,6 +129,7 @@ class MongoDBServiceTests(TestCase):
             connectTimeoutMS=2345,
             socketTimeoutMS=3456,
             tls=True,
+            uuidRepresentation='standard',
         )
         self.assertTrue(service.initialized)
 

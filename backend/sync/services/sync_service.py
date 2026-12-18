@@ -126,10 +126,53 @@ class SyncService:
             return None
         if isinstance(id_value, uuid.UUID):
             return str(id_value)
+        if isinstance(id_value, (bytes, bytearray, memoryview)) and len(id_value) == 16:
+            return str(uuid.UUID(bytes=bytes(id_value)))
         try:
             return str(uuid.UUID(str(id_value)))
         except (ValueError, TypeError, AttributeError):
             return None
+
+    @staticmethod
+    def _coerce_uuid(value):
+        """把 uuid.UUID / 16 字节 / Binary / 字符串（含 b'...' 误转字符串）统一成 uuid.UUID。"""
+        if isinstance(value, uuid.UUID):
+            return value
+        if isinstance(value, (bytes, bytearray, memoryview)) and len(value) == 16:
+            try:
+                return uuid.UUID(bytes=bytes(value))
+            except ValueError:
+                return None
+        text = str(value)
+        if (text.startswith("b'") or text.startswith('b"')) and text.endswith(("'", '"')):
+            try:
+                import ast
+                parsed = ast.literal_eval(text)
+                if isinstance(parsed, (bytes, bytearray)) and len(parsed) == 16:
+                    return uuid.UUID(bytes=bytes(parsed))
+            except (ValueError, SyntaxError):
+                pass
+        try:
+            return uuid.UUID(text)
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    @staticmethod
+    def _uuid_to_string(value):
+        """把 UUID/Binary 转为标准 UUID 字符串，保留普通字符串。"""
+        if isinstance(value, uuid.UUID):
+            return str(value)
+        if isinstance(value, (bytes, bytearray, memoryview)) and len(value) == 16:
+            try:
+                return str(uuid.UUID(bytes=bytes(value)))
+            except ValueError:
+                return str(value)
+        if hasattr(value, 'as_uuid'):
+            try:
+                return str(value.as_uuid())
+            except Exception:
+                pass
+        return value
 
     @staticmethod
     def _resolve_note_owner(user_id):
@@ -159,10 +202,29 @@ class SyncService:
         except Exception as e:  # pragma: no cover - 解析失败时降级
             logger.warning(f"解析用户 {raw} 对应的 MongoUser 失败: {e}")
 
-        try:
-            return uuid.UUID(raw)
-        except (ValueError, TypeError, AttributeError):
+        uuid_value = SyncService._coerce_uuid(user_id)
+        if uuid_value is None:
             return user_id
+
+        # mongoengine UUIDField 在真实 Mongo 上可能以 Binary subtype 3（legacy）或
+        # subtype 4（standard）保存用户 _id；notes.user 必须与用户文档 _id 的 BSON
+        # 表示一致，否则 DRF/Note.objects(user=...) 与 sync 查询互不可见。
+        try:
+            from bson.binary import Binary
+
+            candidates = [
+                uuid_value,
+                Binary(uuid_value.bytes, 3),
+                Binary(uuid_value.bytes, 4),
+                uuid_value.bytes,
+            ]
+            user_doc = mongodb_service.db.users.find_one({'_id': {'$in': candidates}})
+            if user_doc is not None:
+                return user_doc['_id']
+        except Exception as e:  # pragma: no cover - 防御性降级
+            logger.warning(f"按 _id 解析用户 {raw} 的存储表示失败: {e}")
+
+        return uuid_value
 
 
     @staticmethod
@@ -437,10 +499,30 @@ class SyncService:
                         continue
 
                     # 准备写入
+                    # pymongo 不经过 mongoengine 默认值：新文档必须补齐 DRF 查询
+                    # 依赖的默认字段（尤其 is_deleted=False），否则 DRF 列表/详情
+                    # 会把同步创建的笔记过滤掉。已出现在 $set 的字段不能重复放到
+                    # $setOnInsert（MongoDB 会报更新路径冲突）。
+                    insert_defaults = {
+                        'created_at': server_timestamp,
+                        'is_deleted': False,
+                        'is_archived': False,
+                        'is_favorite': False,
+                        'is_pinned': False,
+                        'is_public': False,
+                        'is_encrypted': False,
+                        'encrypted_payload': {},
+                        'encryption_version': 0,
+                        'tags': [],
+                        'attachments': [],
+                        'view_count': 0,
+                    }
+                    for key in note:
+                        insert_defaults.pop(key, None)
                     update_data = {
                         '$set': note,
                         '$currentDate': {'updated_at': True},
-                        '$setOnInsert': {'created_at': server_timestamp}
+                        '$setOnInsert': insert_defaults,
                     }
                     bulk_operations.append(UpdateOne({'_id': note_id, 'user': owner}, update_data, upsert=True))
                     detail = {
@@ -538,7 +620,9 @@ class SyncService:
                     last_updated_at_iso, last_id_str = cursor.split('_', 1)
                     last_updated_at = datetime.fromisoformat(last_updated_at_iso.replace('Z', '+00:00'))
                     # 笔记 id 是 UUID（不是 ObjectId），游标里的 id 用 UUID 解析
-                    last_id = uuid.UUID(last_id_str)
+                    last_id = SyncService._coerce_uuid(last_id_str)
+                    if last_id is None:
+                        raise ValueError(last_id_str)
                     query['$or'] = [
                         {'updated_at': {'$gt': last_updated_at}},
                         {
@@ -554,16 +638,16 @@ class SyncService:
             next_cursor = None
             if notes and len(notes) == limit:
                 last_note = notes[-1]
-                next_cursor = f"{last_note['updated_at'].isoformat()}_{str(last_note['_id'])}"
+                next_cursor = f"{last_note['updated_at'].isoformat()}_{SyncService._uuid_to_string(last_note['_id'])}"
 
             # 转换 UUID / ObjectId / datetime 为字符串以进行序列化
             for note in notes:
                 # 历史文档可能残留明文密钥；下行永不下发，客户端也不应收到。
                 note.pop('encryption_key', None)
-                if isinstance(note.get('_id'), (uuid.UUID, ObjectId)):
-                    note['_id'] = str(note['_id'])
-                if isinstance(note.get('user'), uuid.UUID):
-                    note['user'] = str(note['user'])
+                if note.get('_id') is not None:
+                    note['_id'] = SyncService._uuid_to_string(note['_id'])
+                if note.get('user') is not None:
+                    note['user'] = SyncService._uuid_to_string(note['user'])
                 for field in ['created_at', 'updated_at']:
                     if field in note and isinstance(note[field], datetime):
                         note[field] = note[field].isoformat()

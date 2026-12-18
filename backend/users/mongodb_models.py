@@ -91,6 +91,16 @@ class User(Document):
         """获取用户简称"""
         return self.first_name or self.username
 
+    def set_password(self, raw_password):
+        """把原始口令哈希后写入 password 字段（与 Django User 接口对齐，供 dev auth 等调用）。"""
+        from django.contrib.auth.hashers import make_password
+        self.password = make_password(raw_password)
+
+    def set_unusable_password(self):
+        """写入不可登录的密码标记（未配置开发密码时使用，避免留空或默认口令）。"""
+        from django.contrib.auth.hashers import make_password
+        self.password = make_password(None)
+
     def check_password(self, raw_password):
         """验证密码"""
         from django.contrib.auth.hashers import check_password

@@ -79,7 +79,8 @@ try:
             serverSelectionTimeoutMS=30000,
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
-            connect=False  # 延迟连接，直到第一次使用
+            connect=False,  # 延迟连接，直到第一次使用
+            uuidRepresentation='standard',
         )
 
         # 创建 PyMongo 客户端用于原生操作
@@ -88,7 +89,8 @@ try:
             serverSelectionTimeoutMS=30000,
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
-            connect=False  # 延迟连接，直到第一次使用
+            connect=False,  # 延迟连接，直到第一次使用
+            uuidRepresentation='standard',
         )
     elif use_real_mongo:
         # 显式要求真实 Mongo 但未提供 URI 时，退回到本地/容器配置
@@ -106,7 +108,8 @@ try:
             serverSelectionTimeoutMS=30000,
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
-            connect=False  # 延迟连接，直到第一次使用
+            connect=False,  # 延迟连接，直到第一次使用
+            uuidRepresentation='standard',
         )
 
         # 创建 PyMongo 客户端用于原生操作

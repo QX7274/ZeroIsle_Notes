@@ -309,7 +309,8 @@ try:
             serverSelectionTimeoutMS=30000,
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
-            connect=False  # 延迟连接，直到第一次使用
+            connect=False,  # 延迟连接，直到第一次使用
+            uuidRepresentation='standard',
         )
 
         # 创建PyMongo客户端用于原生操作
@@ -318,7 +319,8 @@ try:
             serverSelectionTimeoutMS=30000,
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
-            connect=False  # 延迟连接，直到第一次使用
+            connect=False,  # 延迟连接，直到第一次使用
+            uuidRepresentation='standard',
         )
     else:
         # 使用传统连接参数
@@ -338,7 +340,8 @@ try:
             serverSelectionTimeoutMS=30000,
             connectTimeoutMS=30000,
             socketTimeoutMS=30000,
-            connect=False  # 延迟连接，直到第一次使用
+            connect=False,  # 延迟连接，直到第一次使用
+            uuidRepresentation='standard',
         )
 
         # 创建PyMongo客户端用于原生操作

@@ -360,3 +360,57 @@ class SyncNotesUuidIntegrationTests(TestCase):
         self.assertTrue(result['success'], result)
         doc = self.db.notes.find_one({'_id': note_id})
         self.assertIsNone(doc.get('category'))
+
+class SyncNotesLegacyUuidCompatibilityTests(TestCase):
+    """真实 Mongo 验收发现的兼容回归：Binary(subtype 3) 用户/默认字段/异常字节串。"""
+
+    def test_coerce_uuid_and_to_string_handle_binary_and_repr(self):
+        from bson.binary import Binary
+
+        raw = uuid.uuid4()
+        legacy = Binary(raw.bytes, 3)
+        assert SyncService._coerce_uuid(raw) == raw
+        assert SyncService._coerce_uuid(str(raw)) == raw
+        assert SyncService._coerce_uuid(legacy) == raw
+        assert SyncService._coerce_uuid(str(legacy)) == raw
+        assert SyncService._uuid_to_string(legacy) == str(raw)
+        assert SyncService._uuid_to_string(raw) == str(raw)
+
+    def test_request_user_id_normalizes_binary_and_uuid(self):
+        from types import SimpleNamespace
+        from bson.binary import Binary
+        from sync.views import _request_user_id
+
+        raw = uuid.uuid4()
+        assert _request_user_id(SimpleNamespace(user=SimpleNamespace(id=raw))) == str(raw)
+        assert _request_user_id(SimpleNamespace(user=SimpleNamespace(id=Binary(raw.bytes, 3)))) == str(raw)
+        assert _request_user_id(SimpleNamespace(user=SimpleNamespace(id=str(raw)))) == str(raw)
+
+class SyncNotesInsertDefaultsTests(TestCase):
+    """sync_notes 新文档必须带 is_deleted 等默认字段，否则 DRF queryset 查不到。"""
+
+    def setUp(self):
+        reset_mongo_test_data()
+        self.addCleanup(reset_mongo_test_data)
+        self.db = get_db()
+        self.patcher = patch.object(sync_service_module, 'mongodb_service')
+        self.mock_service = self.patcher.start()
+        self.addCleanup(self.patcher.stop)
+        self.mock_service.db = self.db
+        self.mock_service.initialized = True
+
+    def test_new_sync_note_is_visible_to_drf_queryset_with_is_deleted_false(self):
+        user = MongoUser(username='sync_defaults_user', password='!unusable-password-hash').save()
+        note_id = uuid.uuid4()
+        result = SyncService.sync_notes(str(user.id), [{
+            '_id': str(note_id),
+            'title': 'sync defaults',
+            'content': 'x',
+            'type': 'text',
+        }])
+        self.assertTrue(result['success'], result)
+        doc = self.db.notes.find_one({'_id': note_id})
+        self.assertIs(doc.get('is_deleted'), False)
+        self.assertIs(doc.get('is_archived'), False)
+        self.assertIs(doc.get('is_encrypted'), False)
+        self.assertIsNotNone(Note.objects(id=note_id, user=user, is_deleted=False).first())
