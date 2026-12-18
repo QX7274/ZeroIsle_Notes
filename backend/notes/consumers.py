@@ -6,9 +6,8 @@ import json
 import logging
 from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
-from .mongodb_models import Note, NoteCollaboration
-from users.mongodb_models import User
 from .services.redis_service import RedisService
+from .services.collaboration_access import can_access_note
 
 logger = logging.getLogger(__name__)
 
@@ -161,24 +160,11 @@ class NoteConsumer(AsyncWebsocketConsumer):
 
     @database_sync_to_async
     def has_permission(self):
-        """检查用户是否有权限访问此笔记"""
-        try:
-            note = Note.objects.get(id=self.note_id, is_deleted=False)
-            # 笔记所有者有权限
-            if str(note.user.django_user_id) == str(self.user.id):
-                return True
-            
-            # 检查是否为协作者
-            collaboration = NoteCollaboration.objects.filter(
-                note=note,
-                user=self.user,
-                is_active=True
-            ).first()
-            
-            return collaboration is not None
-        except Note.DoesNotExist:
-            return False
-        except Exception as e:
-            logger.error(f"检查协作权限时出错: {e}")
-            return False
+        """检查用户是否有权限访问此笔记。
+
+        NA-EXT-03/04：Django auth User 不能直接用于 mongoengine 查询，
+        统一交给 collaboration_access 先映射 MongoUser 再判定。
+        """
+        _mongo_user, has_access = can_access_note(self.note_id, self.user)
+        return has_access
 

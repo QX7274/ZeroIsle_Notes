@@ -18,12 +18,20 @@ import {
   Alert,
   StatusBar,
   TouchableOpacity,
+  TextInput,
+  ScrollView,
   requireNativeComponent,
   UIManager,
   findNodeHandle,
   AppState,
 } from 'react-native';
 import { NativeModules } from 'react-native';
+import { shareFile } from '../../utils/shareFile';
+import {
+  printPdf as printPdfFile,
+  savePdfAs as savePdfFileAs,
+} from '../../services/pdf/pdfFileActionsService';
+import { MAX_NOTE_SEARCH_TEXT_LENGTH } from '../../services/search/noteSearchText';
 
 // 导入原生组件
 const RNNativePDFView = requireNativeComponent('NativePDFView');
@@ -32,13 +40,21 @@ import realmService from '../../services/database/realmService';
 import { withPreviewMetadata } from '../../models/utils/notePreview';
 // 「最近访问」记录（WS-U）：打开既有 PDF 笔记时单字段写 last_opened_at
 import { markNoteOpenedAt } from '../../services/offline/getNotes';
+import { toRealmDate } from '../../utils/dateUtils';
 import permanentStorageBridge from '../../native/permanentStorageBridge';
 import ViewerLayout from '../../components/viewer/ViewerLayout';
 import BackButton from '../../components/viewer/BackButton';
 import SaveButton from '../../components/common/SaveButton';
 import LoadingIndicator from '../../components/common/LoadingIndicator';
 import { addSnippet } from '../../services/kbSnippetStore';
-import noteService from '../../services/notes/noteService';
+import { showToast } from '../../components/common/ToastHelper';
+import notesApi from '../../services/api/notesApi';
+import { upsertNoteIndexSafe } from '../../services/search/noteIndexService';
+import { createNoteFromRecognition } from '../../services/notes/ocrNoteService';
+import AttachmentPanel from '../note/components/AttachmentPanel';
+import BookmarkPanel from '../../components/viewer/BookmarkPanel';
+import PdfNavigationPanel from '../../components/viewer/PdfNavigationPanel';
+import Icon from 'react-native-vector-icons/MaterialIcons';
 
 // 导入原生工具栏桥接Hook
 import { useNativeToolbarBridge, SELECTED_STROKE_MOVE_STEP } from '../../hooks/useNativeToolbarBridge';
@@ -59,6 +75,13 @@ const PDF_VIEW_COMMANDS = {
   EXPORT_PDF: Platform.OS === 'ios' ? 'exportAnnotations' : 'exportPDF',
 };
 
+const buildSearchSnippet = (text, at, length) => {
+  const start = Math.max(0, at - 24);
+  const end = Math.min(text.length, at + length + 36);
+  const body = text.slice(start, end).replace(/\s+/g, ' ').trim();
+  return `${start > 0 ? '…' : ''}${body}${end < text.length ? '…' : ''}`;
+};
+
 const PDFViewerNative = ({ route, navigation }) => {
   const { uri, title, noteId, fromFileHistory, fileType, targetPage } = route.params || {};
   const { colors } = useTheme();
@@ -72,6 +95,22 @@ const PDFViewerNative = ({ route, navigation }) => {
   const [showZoomIndicator, setShowZoomIndicator] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [convertedPdfUri, setConvertedPdfUri] = useState(null);
+  const [showAttachments, setShowAttachments] = useState(false);
+  // NA-FILE-04：PDF 书签侧栏与「目录/缩略图」导航面板。
+  const [showBookmarks, setShowBookmarks] = useState(false);
+  const [showPdfNavigation, setShowPdfNavigation] = useState(false);
+  // NA-FILE-05：原生导出完成后的文件路径，供用户分享/打开，不再只写日志。
+  const [exportedPdfPath, setExportedPdfPath] = useState(null);
+  // NA-FILE-11：打印与另存为是文件级操作，各自防重入。
+  const [printPdfBusy, setPrintPdfBusy] = useState(false);
+  const [saveAsBusy, setSaveAsBusy] = useState(false);
+  // NA-FILE-03：JS 侧文本搜索（提取服务已存在），结果可跳页。
+  const [searchVisible, setSearchVisible] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchStatus, setSearchStatus] = useState('');
+  const [searchBusy, setSearchBusy] = useState(false);
+  const searchPagesRef = useRef(null);
   // 原生侧 source 是「内联对象」，不 memo 的话父组件每渲染一次都会下发一次同名属性，
   // 而原生每次都会重新加载 PDF —— 注释是内存里的未保存状态，重载即丢笔迹。
   // 原生侧另有同路径短路守卫（NativePDFView.m 的 loadedPDFPath），这里再省掉无谓的桥调用。
@@ -97,6 +136,11 @@ const PDFViewerNative = ({ route, navigation }) => {
   const zoomIndicatorTimeoutRef = useRef(null);
   const autoSaveTimerRef = useRef(null);
   const hasLoggedRealmUnavailableRef = useRef(false);
+  // AUD-A-007：保存必须以原生导出回调 + 批注落库为成功点。
+  const pdfExportWaitersRef = useRef([]);
+  const pdfExportInFlightRef = useRef(false);
+  // NA-SEARCH-12：同一个 PDF 只提取一次正文；失败后允许下次重试。
+  const pdfTextExtractKeyRef = useRef('');
 
   const getWritableRealmOrThrow = useCallback(async () => {
     if (realmService?.realmOpenFailed || !realmService?.canUseRealmForWrites?.()) {
@@ -114,6 +158,65 @@ const PDFViewerNative = ({ route, navigation }) => {
     }
     return await realmService.getRealm();
   }, [noteId, uri]);
+
+  // NA-SEARCH-12：打开带笔记的 PDF 时提取正文并写入本地索引。iOS 读文本层，
+  // Android 走 ML Kit OCR；提取失败只记日志，不阻断查看/批注。已有 pdfText
+  // 的历史笔记不重复 OCR（大文档代价高），只有空值时才补。
+  useEffect(() => {
+    if (!noteId || !pdfEffectiveUri) {
+      return undefined;
+    }
+    const key = `${noteId}|${pdfEffectiveUri}`;
+    if (pdfTextExtractKeyRef.current === key) {
+      return undefined;
+    }
+    pdfTextExtractKeyRef.current = key;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const realm = await getWritableRealmOrThrow();
+        const existing = realm.objectForPrimaryKey('Note', noteId);
+        if (existing && existing.pdfText && existing.pdfText.trim()) {
+          return;
+        }
+        const pages = await pdfTextExtractionService.extractText(
+          pdfEffectiveUri,
+        );
+        const clipped = pdfTextExtractionService.buildPdfIndexText(
+          pages,
+          MAX_NOTE_SEARCH_TEXT_LENGTH,
+        );
+        if (!clipped || cancelled) {
+          return;
+        }
+        realm.write(() => {
+          const note = realm.objectForPrimaryKey('Note', noteId);
+          if (!note || note.pdfText === clipped) {
+            return;
+          }
+          note.pdfText = clipped;
+          note.is_synced = false;
+          note.syncStatus = 'pending';
+        });
+        const indexedNote = realm.objectForPrimaryKey('Note', noteId);
+        if (indexedNote) {
+          upsertNoteIndexSafe(realm, indexedNote);
+        }
+        await notesApi.markNotePendingSync(noteId);
+      } catch (extractError) {
+        pdfTextExtractKeyRef.current = '';
+        console.warn(
+          '[PDFViewerNative] PDF 正文提取/索引失败:',
+          extractError?.message || extractError,
+        );
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [getWritableRealmOrThrow, noteId, pdfEffectiveUri]);
 
   // 区域选择相关状态
   const [isSelectingRegion, setIsSelectingRegion] = useState(false);
@@ -272,11 +375,33 @@ const PDFViewerNative = ({ route, navigation }) => {
     }
   }, [fileType, getWritableRealmOrThrow, loadPDF, noteId]);
 
+  const settlePdfExportCompletion = useCallback((result) => {
+    const waiters = pdfExportWaitersRef.current;
+    pdfExportWaitersRef.current = [];
+    waiters.forEach(({ resolve, timer }) => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+  }, []);
+
+  const waitForPdfExportCompletion = useCallback((timeoutMs = 20000) => new Promise(resolve => {
+    const timer = setTimeout(() => {
+      pdfExportWaitersRef.current = pdfExportWaitersRef.current.filter(
+        waiter => waiter.timer !== timer,
+      );
+      resolve({ success: false, error: 'PDF 导出超时，批注可能尚未落盘' });
+    }, timeoutMs);
+    pdfExportWaitersRef.current.push({ resolve, timer });
+  }), []);
+
   const handleSave = useCallback(async () => {
     console.log('🔥🔥🔥 [PDFViewerNative] 开始保存 PDF 数据...');
     try {
       if (!pdfViewRef.current || !uri) {
         throw new Error('PDF组件或URI无效');
+      }
+      if (pdfExportInFlightRef.current) {
+        throw new Error('PDF 正在导出，请稍候');
       }
 
       // ✅ 立即保存所有 PDF 数据到数据库（不等待原生回调）
@@ -320,6 +445,9 @@ const PDFViewerNative = ({ route, navigation }) => {
             pdfCurrentPage: currentPage,
             pdfTotalPages: totalPages,
             pdfScale: zoomLevel,
+            // 本地页码/缩放/批注变化后必须待同步，避免下行覆盖。
+            is_synced: false,
+            syncStatus: 'pending',
             // 注意：pdfAnnotations 需要从原生端获取，这里先不保存
             // 原生端应该通过 onExportComplete 回调提供
             updated_at: new Date(),
@@ -336,23 +464,32 @@ const PDFViewerNative = ({ route, navigation }) => {
       }
 
       // 调用原生方法导出PDF（命令ID: 7）
-      // 注意：这会触发 onExportComplete 回调来保存注释数据
+      // AUD-A-007：仅发送命令不代表保存成功，必须等待 onExportComplete 且批注写入 Realm。
+      pdfExportInFlightRef.current = true;
+      const completion = waitForPdfExportCompletion();
       UIManager.dispatchViewManagerCommand(
         findNodeHandle(pdfViewRef.current),
         PDF_VIEW_COMMANDS.EXPORT_PDF,
-        [`${uri}_annotated.pdf`]
+        [`${uri}_annotated.pdf`],
       );
 
+      const exportResult = await completion;
+      if (!exportResult?.success) {
+        throw new Error(exportResult?.error || 'PDF 导出未完成');
+      }
+
       setHasUnsavedChanges(false);
-      console.log('✅ [PDFViewerNative] PDF保存命令已发送');
+      console.log('✅ [PDFViewerNative] PDF保存完成（批注已落库）');
 
       return { success: true };
     } catch (error) {
       console.error('❌ [PDFViewerNative] 保存失败:', error);
       console.error('错误堆栈:', error.stack);
-      return { success: false, error: error.message };
+      throw error instanceof Error ? error : new Error(String(error));
+    } finally {
+      pdfExportInFlightRef.current = false;
     }
-  }, [currentPage, getWritableRealmOrThrow, noteId, title, totalPages, uri, zoomLevel]);
+  }, [currentPage, getWritableRealmOrThrow, noteId, title, totalPages, uri, zoomLevel, waitForPdfExportCompletion]);
 
   useEffect(() => {
     console.log('[PDFViewerNative] 初始化原生 PDF 视图', { uri, noteId, fileType });
@@ -467,7 +604,7 @@ const PDFViewerNative = ({ route, navigation }) => {
                   pdfCurrentPage: currentPage,
                   pdfTotalPages: totalPages,
                   pdfScale: zoomLevel,
-                  updated_at: new Date().toISOString(),
+                  updated_at: toRealmDate(),
                 });
               }
             });
@@ -556,7 +693,7 @@ const PDFViewerNative = ({ route, navigation }) => {
               result.task?.page_count ?? result.task?.total_pages ?? metadata.pageCount ?? null;
 
             note.metadata = JSON.stringify(metadata);
-            note.updated_at = new Date().toISOString();
+            note.updated_at = toRealmDate();
 
             console.log('[PDFViewerNative] 数据库已更新PDF路径');
           }
@@ -717,6 +854,11 @@ const PDFViewerNative = ({ route, navigation }) => {
     const { code, message } = event.nativeEvent;
     console.error('[PDFViewerNative] 错误:', code, message);
 
+    // Android 导出失败走 onError(EXPORT_FAILED)，结束等待中的保存。
+    if (code === 'EXPORT_FAILED' && pdfExportInFlightRef.current) {
+      settlePdfExportCompletion({ success: false, error: message || '导出PDF失败' });
+    }
+
     let userMessage = 'PDF加载失败';
     let action = 'retry';
     let showRetryButton = true;
@@ -743,7 +885,7 @@ const PDFViewerNative = ({ route, navigation }) => {
       originalError: message,
     });
     setIsLoading(false);
-  }, []);
+  }, [settlePdfExportCompletion]);
 
   const handlePageChange = useCallback((event) => {
     const { page } = event.nativeEvent;
@@ -877,6 +1019,9 @@ const PDFViewerNative = ({ route, navigation }) => {
             // 保存更新后的注释数据
             note.pdfAnnotations = JSON.stringify(annotationsObj);
             note.updated_at = new Date();
+            // 批注是本机改动：必须标脏，避免下行拉取直接覆盖（NA-FILE-08）。
+            note.is_synced = false;
+            note.syncStatus = 'pending';
 
             console.log('✅ [实时保存] 笔迹已立即保存，页面', currentPage, '总笔迹:', pageData.strokes.length);
           } else {
@@ -911,6 +1056,16 @@ const PDFViewerNative = ({ route, navigation }) => {
             console.log('✅ [实时保存] 新Note记录已创建并保存笔迹');
           }
         });
+
+        // NA-SEARCH-12：PDF 批注文本变化后刷新搜索索引（失败不阻断保存）。
+        try {
+          const indexedNote = realm.objectForPrimaryKey('Note', noteId);
+          if (indexedNote) {
+            upsertNoteIndexSafe(realm, indexedNote);
+          }
+        } catch (indexError) {
+          console.warn('[PDFViewerNative] 刷新搜索索引失败:', indexError?.message || indexError);
+        }
 
         // 验证写入是否成功
         const verifyNote = realm.objectForPrimaryKey('Note', noteId);
@@ -1000,10 +1155,11 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
 
   // 处理导出完成事件 - 保存PDF注释数据
   const handleExportComplete = useCallback(async (event) => {
-    const { outputPath, annotationsData, success } = event.nativeEvent;
+    const { outputPath, annotationsData, success, error: exportError } = event.nativeEvent;
 
     if (!success) {
-      console.error('[PDFViewerNative] 导出失败');
+      console.error('[PDFViewerNative] 导出失败', exportError);
+      settlePdfExportCompletion({ success: false, error: exportError || '原生导出失败' });
       return;
     }
 
@@ -1021,7 +1177,7 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
       // 如果没有noteId，需要创建一个Note记录
       if (!noteId) {
         console.warn('[PDFViewerNative] 没有noteId，无法保存PDF注释数据');
-        // 可以考虑创建一个新的Note记录，但这里先警告
+        settlePdfExportCompletion({ success: false, error: '缺少笔记ID，批注未保存' });
         return;
       }
 
@@ -1086,6 +1242,13 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
       setHasUnsavedChanges(false);
       console.log('[PDFViewerNative] PDF注释数据保存完成');
 
+      // 批注此前只写本地 Realm，换机即丢；标脏 + 入队，联网时上行（NA-FILE-08）。
+      try {
+        await notesApi.markNotePendingSync(noteId);
+      } catch (syncError) {
+        console.warn('[PDFViewerNative] 批注标记待同步失败:', syncError);
+      }
+
       // 同步写入原生永久存储（PDF注释与状态）
       try {
         await permanentStorageBridge.updateNote(noteId, {
@@ -1100,11 +1263,168 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
       } catch (e) {
         console.warn('[PDFViewerNative] 原生永久存储更新失败，将继续使用本地数据库', e?.message || e);
       }
+
+      settlePdfExportCompletion({ success: true, outputPath });
+      setExportedPdfPath(outputPath || null);
     } catch (error) {
       console.error('[PDFViewerNative] 保存PDF注释数据失败:', error);
       console.error('[PDFViewerNative] 错误堆栈:', error.stack);
+      settlePdfExportCompletion({ success: false, error: error?.message || '保存PDF注释失败' });
     }
-  }, [currentPage, getWritableRealmOrThrow, noteId, title, totalPages, uri, zoomLevel]);
+  }, [currentPage, getWritableRealmOrThrow, noteId, title, totalPages, uri, zoomLevel, settlePdfExportCompletion]);
+
+  // NA-FILE-05：导出完成后把文件交给系统分享面板；失败给出可见提示。
+  const handleShareExportedPdf = useCallback(async () => {
+    if (!exportedPdfPath) {return;}
+    const fileUri = exportedPdfPath.startsWith('file://')
+      ? exportedPdfPath
+      : `file://${exportedPdfPath}`;
+    try {
+      await shareFile({
+        title: title || '导出的PDF',
+        message: fileUri,
+        url: fileUri,
+      });
+    } catch (shareError) {
+      console.warn('[PDFViewerNative] 分享导出文件失败:', shareError);
+      Alert.alert(
+        '分享失败',
+        shareError?.message || '无法打开系统分享，请确认导出文件仍然存在。',
+      );
+    }
+  }, [exportedPdfPath, title]);
+
+  // NA-FILE-11（部分）：没有导出/批注时也能把当前 PDF 交给系统分享面板另存或发送。
+  const handleShareSourcePdf = useCallback(async () => {
+    const source = convertedPdfUri || uri;
+    if (!source) {
+      Alert.alert('无法分享', '当前没有可分享的PDF文件。');
+      return;
+    }
+    const fileUri = source.startsWith('file://') ? source : `file://${source}`;
+    try {
+      await shareFile({title: title || 'PDF', message: fileUri, url: fileUri});
+    } catch (shareError) {
+      console.warn('[PDFViewerNative] 分享原始PDF失败:', shareError);
+      Alert.alert('分享失败', shareError?.message || '无法打开系统分享。');
+    }
+  }, [convertedPdfUri, title, uri]);
+
+  // NA-FILE-11：打印当前 PDF（系统打印面板，可选打印机或另存为 PDF）。
+  const handlePrintSourcePdf = useCallback(async () => {
+    if (printPdfBusy) {
+      return;
+    }
+    const source = convertedPdfUri || uri;
+    if (!source) {
+      Alert.alert('无法打印', '当前没有可打印的PDF文件。');
+      return;
+    }
+    setPrintPdfBusy(true);
+    try {
+      await printPdfFile(source, title || 'PDF');
+    } catch (printError) {
+      if (printError?.code === 'CANCELED') {
+        return;
+      }
+      console.warn('[PDFViewerNative] 打印 PDF 失败:', printError);
+      Alert.alert(
+        '打印失败',
+        printError?.message || '无法打开系统打印，请稍后重试。',
+      );
+    } finally {
+      setPrintPdfBusy(false);
+    }
+  }, [convertedPdfUri, printPdfBusy, title, uri]);
+
+  // NA-FILE-11：系统「创建文档」选择器，把当前 PDF 复制到用户选择的位置。
+  const handleSaveAsSourcePdf = useCallback(async () => {
+    if (saveAsBusy) {
+      return;
+    }
+    const source = convertedPdfUri || uri;
+    if (!source) {
+      Alert.alert('无法另存为', '当前没有可另存的PDF文件。');
+      return;
+    }
+    setSaveAsBusy(true);
+    try {
+      await savePdfFileAs(source, title || 'PDF');
+      showToast('已另存为 PDF');
+    } catch (saveAsError) {
+      if (saveAsError?.code === 'CANCELED') {
+        return;
+      }
+      console.warn('[PDFViewerNative] 另存 PDF 失败:', saveAsError);
+      Alert.alert(
+        '另存为失败',
+        saveAsError?.message || '无法保存PDF文件，请稍后重试。',
+      );
+    } finally {
+      setSaveAsBusy(false);
+    }
+  }, [convertedPdfUri, saveAsBusy, title, uri]);
+
+  // NA-FILE-03：提取一次文本后缓存，按不区分大小写搜索并生成页码/摘要。
+  const runPdfSearch = useCallback(async () => {
+    const query = searchQuery.trim();
+    if (!query) {
+      setSearchResults([]);
+      setSearchStatus('请输入要查找的文字');
+      return;
+    }
+    const source = convertedPdfUri || uri;
+    if (!source) {
+      setSearchResults([]);
+      setSearchStatus('当前没有可搜索的PDF文件');
+      return;
+    }
+    setSearchBusy(true);
+    setSearchStatus('正在提取PDF文本…');
+    try {
+      let pages = searchPagesRef.current;
+      if (!pages) {
+        pages = await pdfTextExtractionService.extractText(source);
+        searchPagesRef.current = pages || [];
+      }
+      const needle = query.toLowerCase();
+      const results = [];
+      for (const page of searchPagesRef.current || []) {
+        const text = String(page?.text || '');
+        const haystack = text.toLowerCase();
+        let at = haystack.indexOf(needle);
+        while (at !== -1 && results.length < 100) {
+          results.push({
+            page: Number(page?.page) || 1,
+            snippet: buildSearchSnippet(text, at, query.length),
+          });
+          at = haystack.indexOf(needle, at + needle.length);
+        }
+        if (results.length >= 100) {break;}
+      }
+      setSearchResults(results);
+      setSearchStatus(results.length ? `${results.length} 处匹配` : '未找到匹配文字');
+    } catch (searchError) {
+      console.warn('[PDFViewerNative] 搜索PDF文本失败:', searchError);
+      setSearchResults([]);
+      setSearchStatus('提取PDF文本失败，请重试');
+    } finally {
+      setSearchBusy(false);
+    }
+  }, [convertedPdfUri, searchQuery, uri]);
+
+  const jumpToSearchResult = useCallback(result => {
+    const page = Math.max(1, Number(result?.page) || 1);
+    setCurrentPage(page);
+    if (pdfViewRef.current) {
+      UIManager.dispatchViewManagerCommand(
+        findNodeHandle(pdfViewRef.current),
+        PDF_VIEW_COMMANDS.GO_TO_PAGE,
+        [page - 1],
+      );
+    }
+    setSearchVisible(false);
+  }, []);
 
   const addTextAnnotation = useCallback((text) => {
     // 将识别文本添加为PDF注释（命令ID: 6）
@@ -1132,16 +1452,16 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
         { text: '取消', style: 'cancel' },
         { text: '创建笔记', onPress: async () => {
             try {
-              const noteTitle = `来自 ${title || 'PDF'} 的笔记`;
-              const noteContent = `> 来源: ${title || 'PDF'} (第 ${currentPage} 页)\n\n${recognizedText}`;
-              const newNote = await noteService.createNote({
-                title: noteTitle,
-                content: noteContent,
-                type: 'markdown',
+              // NA-FILE-07：统一走 notesApi.createNote（本地落库 + 待同步 + OfflineQueue +
+              // 搜索索引），否则 NoteEditor 可能按本地 id 查不到刚创建的笔记。
+              const created = await createNoteFromRecognition({
+                pdfTitle: title,
+                page: currentPage,
+                text: recognizedText,
               });
               Alert.alert('创建成功', '已为您创建新的Markdown笔记。', [
                 { text: '好的' },
-                { text: '查看笔记', onPress: () => navigation.navigate('NoteEditor', { noteId: newNote._id }) },
+                { text: '查看笔记', onPress: () => navigation.navigate('NoteEditor', { noteId: created.id }) },
               ]);
             } catch (e) {
               Alert.alert('失败', '创建笔记失败');
@@ -1153,7 +1473,7 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
               const kbId = (route.params && route.params.kbId) ? route.params.kbId : 'personal';
               const anchor = `#p${currentPage}`;
               await addSnippet(kbId, { text: recognizedText, source: { type: 'pdf', title: title || 'PDF', anchor, uri: (convertedPdfUri || uri) } });
-              Alert.alert('已保存', '片段已保存到本地知识库');
+              showToast.success('片段已保存到本地知识库');
             } catch (e) {
               Alert.alert('失败', '保存片段失败');
             }
@@ -1204,38 +1524,83 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
     [noteId, uri]
   );
 
+  const leaveScreen = useCallback(() => {
+    if (fromFileHistory) {
+      navigation.navigate('Home');
+    } else {
+      navigation.goBack();
+    }
+  }, [fromFileHistory, navigation]);
+
   const handleGoBack = useCallback(async () => {
-    try {
-      // ✅ 退出前先保存PDF注释数据
-      console.log('🔄 [PDF] 退出前保存数据...');
-
-      if (pdfViewRef.current && noteId && uri) {
-        // 导出PDF注释数据
-        UIManager.dispatchViewManagerCommand(
-          findNodeHandle(pdfViewRef.current),
-          PDF_VIEW_COMMANDS.EXPORT_PDF,
-          [String(noteId)]
-        );
-
-        // 等待一小段时间让导出命令完成
-        await new Promise(resolve => setTimeout(resolve, 300));
-
-        // 强制刷新Realm数据到磁盘
+    // 返回必须复用 handleSave：它与手动保存使用同一导出路径，
+    // 并等待 onExportComplete。此前返回只派发 EXPORT_PDF 且参数是 noteId，
+    // 与 Android exportPDF 期望的输出路径不一致，批注可能静默丢失。
+    if (pdfViewRef.current && noteId && uri) {
+      try {
+        console.log('🔄 [PDF] 退出前保存数据...');
+        await handleSave();
         await realmService.forceFlush();
         console.log('✅ [PDF] 退出前保存完成');
-      }
-    } catch (error) {
-      console.error('[PDF] 退出前保存失败:', error);
-      // 即使保存失败也继续退出
-    } finally {
-      // 导航回上一页
-      if (fromFileHistory) {
-        navigation.navigate('Home');
-      } else {
-        navigation.goBack();
+      } catch (error) {
+        console.error('[PDF] 退出前保存失败:', error);
+        Alert.alert(
+          '批注尚未保存',
+          'PDF 批注没有确认写入，是否仍要退出？',
+          [
+            { text: '继续编辑', style: 'cancel' },
+            { text: '退出', style: 'destructive', onPress: leaveScreen },
+          ]
+        );
+        return;
       }
     }
-  }, [fromFileHistory, navigation, noteId, uri]);
+
+    leaveScreen();
+  }, [handleSave, leaveScreen, noteId, uri]);
+
+  // NA-FILE-04：书签与目录/缩略图共用同一跳页命令。书签按 1 基页码保存，
+  // 下推 0 基索引；返回是否派发成功，由调用方决定是否提示。
+  const jumpToPdfPage = useCallback(page => {
+    const target = Math.max(1, Math.round(Number(page) || 1));
+    if (!pdfViewRef.current) {
+      return false;
+    }
+    try {
+      const nodeHandle = findNodeHandle(pdfViewRef.current);
+      UIManager.dispatchViewManagerCommand(
+        nodeHandle,
+        PDF_VIEW_COMMANDS.GO_TO_PAGE,
+        [target - 1],
+      );
+      setCurrentPage(target);
+      return true;
+    } catch (jumpError) {
+      console.error('[PDFViewerNative] 跳转页面失败:', jumpError);
+      return false;
+    }
+  }, []);
+
+  const handleJumpToBookmark = useCallback(
+    bookmark => {
+      const page = Math.max(1, Number(bookmark?.page) || 1);
+      if (!jumpToPdfPage(page)) {
+        Alert.alert('跳转失败', '无法跳转到书签页，请稍后重试');
+      }
+    },
+    [jumpToPdfPage],
+  );
+
+  const handleJumpFromPdfNavigation = useCallback(
+    page => {
+      if (!jumpToPdfPage(page)) {
+        Alert.alert('跳转失败', '无法跳转到该页，请稍后重试');
+        return;
+      }
+      setShowPdfNavigation(false);
+    },
+    [jumpToPdfPage],
+  );
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -1249,13 +1614,92 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
           />
         }
         headerRight={
-          <SaveButton
-            onSave={handleSave}
-            text="保存"
-            showSuccessToast={true}
-            showErrorAlert={true}
-            style={styles.saveButton}
-          />
+          <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+            {uri ? (
+              <TouchableOpacity
+                onPress={() => setShowPdfNavigation(value => !value)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  showPdfNavigation
+                    ? '关闭PDF目录与缩略图'
+                    : '打开PDF目录与缩略图'
+                }
+                accessibilityState={{expanded: showPdfNavigation}}
+                testID="action.pdfViewer.tool.navigation"
+                style={styles.attachmentButton}
+              >
+                <Icon name="view-list" size={22} color={colors.primary} />
+              </TouchableOpacity>
+            ) : null}
+            <TouchableOpacity
+              onPress={() => setShowBookmarks(value => !value)}
+              accessibilityRole="button"
+              accessibilityLabel={showBookmarks ? '关闭PDF书签' : '打开PDF书签'}
+              accessibilityState={{ expanded: showBookmarks }}
+              testID="action.pdfViewer.tool.bookmarks"
+              style={styles.attachmentButton}
+            >
+              <Icon name="bookmark-border" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setSearchVisible(value => !value)}
+              accessibilityRole="button"
+              accessibilityLabel={searchVisible ? '关闭PDF搜索' : '搜索PDF文本'}
+              testID="action.pdfViewer.tool.search"
+              style={styles.attachmentButton}
+            >
+              <Icon name="search" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handlePrintSourcePdf}
+              disabled={printPdfBusy}
+              accessibilityRole="button"
+              accessibilityLabel="打印当前PDF"
+              accessibilityState={{disabled: printPdfBusy}}
+              testID="action.pdfViewer.tool.print"
+              style={[styles.attachmentButton, printPdfBusy && {opacity: 0.4}]}
+            >
+              <Icon name="print" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleSaveAsSourcePdf}
+              disabled={saveAsBusy}
+              accessibilityRole="button"
+              accessibilityLabel="另存当前PDF"
+              accessibilityState={{disabled: saveAsBusy}}
+              testID="action.pdfViewer.tool.saveAs"
+              style={[styles.attachmentButton, saveAsBusy && {opacity: 0.4}]}
+            >
+              <Icon name="save-alt" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleShareSourcePdf}
+              accessibilityRole="button"
+              accessibilityLabel="分享当前PDF"
+              testID="action.pdfViewer.tool.share"
+              style={styles.attachmentButton}
+            >
+              <Icon name="share" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            {noteId ? (
+              <TouchableOpacity
+                onPress={() => setShowAttachments(true)}
+                accessibilityRole="button"
+                accessibilityLabel="查看附件"
+                testID="action.pdfViewer.tool.attachments"
+                style={styles.attachmentButton}
+              >
+                <Icon name="attach-file" size={22} color={colors.primary} />
+              </TouchableOpacity>
+            ) : null}
+            <SaveButton
+              onSave={handleSave}
+              text="保存"
+              showSuccessToast={true}
+              showErrorAlert={true}
+              style={styles.saveButton}
+            />
+          </View>
         }
         title={title || 'PDF 查看器（原生）'}
         showExternalToolbar={true}
@@ -1312,7 +1756,7 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
                           snippetsAdded++;
                         }
                       }
-                      Alert.alert('索引完成', `已成功为 ${snippetsAdded} 页内容创建索引。`);
+                      showToast.success(`已成功为 ${snippetsAdded} 页内容创建索引。`);
                     } catch (e) {
                       Alert.alert('索引失败', e.message || '无法提取PDF文本。');
                     }
@@ -1338,6 +1782,7 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
         {(convertedPdfUri || (!error && uri)) && (
           <RNNativePDFView
             ref={pdfViewRef}
+            testID="native.pdfView"
             style={styles.pdfView}
             source={pdfSource}
             initialPage={0}
@@ -1358,6 +1803,90 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
               console.log('[PDFViewerNative] 原生组件 onLayout:', width, 'x', height);
             }}
           />
+        )}
+
+        {/* NA-FILE-03：文本搜索面板；结果点击后跳转到对应页。 */}
+        {searchVisible && (
+          <View
+            testID="state.pdfViewer.searchPanel"
+            style={[
+              styles.searchPanel,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <View style={styles.searchRow}>
+              <TextInput
+                testID="input.pdfViewer.search"
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+                onSubmitEditing={runPdfSearch}
+                placeholder="搜索 PDF 文本"
+                placeholderTextColor={colors.textLight}
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={[
+                  styles.searchInput,
+                  { color: colors.text, borderColor: colors.border },
+                ]}
+              />
+              <TouchableOpacity
+                testID="action.pdfViewer.searchSubmit"
+                accessibilityRole="button"
+                accessibilityLabel="搜索PDF文本"
+                onPress={runPdfSearch}
+                disabled={searchBusy}
+                style={styles.searchAction}
+              >
+                <Text style={[styles.searchActionText, { color: colors.primary }]}>
+                  {searchBusy ? '搜索中…' : '搜索'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                testID="action.pdfViewer.searchClose"
+                accessibilityRole="button"
+                accessibilityLabel="关闭PDF搜索"
+                onPress={() => setSearchVisible(false)}
+                style={styles.searchAction}
+              >
+                <Text style={[styles.searchActionText, { color: colors.textLight }]}>关闭</Text>
+              </TouchableOpacity>
+            </View>
+            {!!searchStatus && (
+              <Text
+                testID="state.pdfViewer.searchStatus"
+                style={[styles.searchStatus, { color: colors.textLight }]}
+              >
+                {searchStatus}
+              </Text>
+            )}
+            {searchResults.length > 0 && (
+              <ScrollView
+                style={styles.searchResults}
+                keyboardShouldPersistTaps="handled"
+              >
+                {searchResults.map((result, index) => (
+                  <TouchableOpacity
+                    key={`${result.page}-${index}`}
+                    testID={`action.pdfViewer.searchResult.${index}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`跳转到第${result.page}页的搜索结果`}
+                    onPress={() => jumpToSearchResult(result)}
+                    style={styles.searchResultRow}
+                  >
+                    <Text style={[styles.searchResultPage, { color: colors.primary }]}>
+                      第 {result.page} 页
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.searchResultSnippet, { color: colors.text }]}
+                    >
+                      {result.snippet}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+          </View>
         )}
 
         {/* 区域选择 Overlay（本地OCR） */}
@@ -1403,11 +1932,11 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
                     const { x, y, width, height } = selectionRect;
                     const reactTag = findNodeHandle(pdfViewRef.current);
                     if (!reactTag) {throw new Error('视图无效');}
+                    let recognized = '';
                     // iOS
                     if (Platform.OS === 'ios') {
                       if (NativeModules.NativePDFView?.recognizeTextInRegion) {
-                        const text = await NativeModules.NativePDFView.recognizeTextInRegion(reactTag, x, y, width, height);
-                        pendingOCRResolverRef.current && pendingOCRResolverRef.current(text || '');
+                        recognized = await NativeModules.NativePDFView.recognizeTextInRegion(reactTag, x, y, width, height);
                       } else {
                         throw new Error('NativePDFView.recognizeTextInRegion is not available on iOS');
                       }
@@ -1415,18 +1944,22 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
                     // Android（方案A：通过 NativePDFModule 暴露 Promise API）
                     else if (Platform.OS === 'android') {
                       if (NativeModules.NativePDFModule?.recognizeTextInRegion) {
-                        const text = await NativeModules.NativePDFModule.recognizeTextInRegion(reactTag, x, y, width, height);
-                        pendingOCRResolverRef.current && pendingOCRResolverRef.current(text || '');
+                        recognized = await NativeModules.NativePDFModule.recognizeTextInRegion(reactTag, x, y, width, height);
                       } else {
                         throw new Error('NativePDFModule.recognizeTextInRegion is not available on Android');
                       }
                     }
                     else {
                       Alert.alert('提示', '当前平台暂未集成本地OCR');
-                      pendingOCRResolverRef.current && pendingOCRResolverRef.current('');
                     }
+                    if (!recognized || !String(recognized).trim()) {
+                      Alert.alert('提示', '未识别到文字');
+                    }
+                    pendingOCRResolverRef.current && pendingOCRResolverRef.current(recognized || '');
                   } catch (err) {
+                    // NA-FILE-06：失败必须让用户看到，不能静默 resolve 空字符串。
                     console.error('[PDF RegionOCR] 识别失败:', err);
+                    Alert.alert('识别失败', err?.message || '请重试或检查该区域是否包含文字');
                     pendingOCRResolverRef.current && pendingOCRResolverRef.current('');
                   } finally {
                     pendingOCRResolverRef.current = null;
@@ -1498,6 +2031,8 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
                   // 导航回主页重新导入
                   navigation.navigate('Home');
                 }}
+                accessibilityRole="button"
+                accessibilityLabel="重新导入文档"
               >
                 <Text style={[styles.actionButtonText, { color: colors.onPrimary }]}>
                   重新导入文档
@@ -1511,6 +2046,8 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
                   // 开始转换
                   convertFileToPDF();
                 }}
+                accessibilityRole="button"
+                accessibilityLabel="开始转换文档"
               >
                 <Text style={[styles.actionButtonText, { color: colors.onPrimary }]}>
                   开始转换
@@ -1528,6 +2065,8 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
                     checkAndLoadFile(uri);
                   }
                 }}
+                accessibilityRole="button"
+                accessibilityLabel="重试加载文档"
               >
                 <Text style={[styles.actionButtonText, { color: colors.onSecondary }]}>
                   重试
@@ -1537,6 +2076,69 @@ const convertOldFormatToNew = (oldFormatArray, totalPages) => {
           </View>
         )}
       </ViewerLayout>
+
+      {/* NA-FILE-05：导出成功后的可见落点，用户可直接分享文件或关闭提示。 */}
+      {!!exportedPdfPath && (
+        <View
+          testID="state.pdfViewer.exportBanner"
+          style={[styles.exportBanner, { backgroundColor: colors.card, borderColor: colors.border }]}
+        >
+          <Text numberOfLines={1} style={[styles.exportBannerText, { color: colors.text }]}>
+            PDF 已导出
+          </Text>
+          <TouchableOpacity
+            testID="action.pdfViewer.shareExport"
+            accessibilityRole="button"
+            accessibilityLabel="分享导出的PDF"
+            onPress={handleShareExportedPdf}
+            style={styles.exportBannerAction}
+          >
+            <Text style={[styles.exportBannerActionText, { color: colors.primary }]}>分享</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            testID="action.pdfViewer.dismissExport"
+            accessibilityRole="button"
+            accessibilityLabel="关闭导出提示"
+            onPress={() => setExportedPdfPath(null)}
+            style={styles.exportBannerAction}
+          >
+            <Text style={[styles.exportBannerActionText, { color: colors.textLight }]}>关闭</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {uri ? (
+        <PdfNavigationPanel
+          visible={showPdfNavigation}
+          onClose={() => setShowPdfNavigation(false)}
+          uri={uri}
+          currentPage={Math.max(1, currentPage || 1)}
+          totalPages={totalPages}
+          onJump={handleJumpFromPdfNavigation}
+          colors={colors}
+        />
+      ) : null}
+
+      {noteId || uri ? (
+        <BookmarkPanel
+          visible={showBookmarks}
+          onClose={() => setShowBookmarks(false)}
+          docId={noteId || uri}
+          noteId={noteId || null}
+          getPosition={() => ({page: Math.max(1, currentPage || 1)})}
+          onJump={handleJumpToBookmark}
+        />
+      ) : null}
+
+      {noteId ? (
+        <AttachmentPanel
+          noteId={noteId}
+          visible={showAttachments}
+          onClose={() => setShowAttachments(false)}
+          theme={{ colors }}
+          navigation={navigation}
+        />
+      ) : null}
 
       {/* 页码控制器 - 在ViewerLayout外部 */}
       {!isLoading && !error && totalPages > 1 && (
@@ -1645,6 +2247,96 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     marginRight: 4,
     minHeight: 24,
+  },
+  attachmentButton: {
+    minWidth: 36,
+    minHeight: 36,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 4,
+  },
+  searchPanel: {
+    position: 'absolute',
+    top: 8,
+    left: 12,
+    right: 12,
+    zIndex: 998,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 8,
+    maxHeight: '55%',
+  },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  searchInput: {
+    flex: 1,
+    minHeight: 40,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 14,
+  },
+  searchAction: {
+    minHeight: 44,
+    minWidth: 52,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  searchActionText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  searchStatus: {
+    fontSize: 12,
+    paddingHorizontal: 4,
+    paddingTop: 6,
+  },
+  searchResults: {
+    marginTop: 4,
+  },
+  searchResultRow: {
+    paddingVertical: 8,
+    paddingHorizontal: 4,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: 'rgba(128,128,128,0.25)',
+  },
+  searchResultPage: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  searchResultSnippet: {
+    fontSize: 13,
+    marginTop: 2,
+  },
+  exportBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 12,
+    marginBottom: 8,
+    paddingLeft: 12,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  exportBannerText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  exportBannerAction: {
+    minHeight: 44,
+    minWidth: 56,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exportBannerActionText: {
+    fontSize: 14,
+    fontWeight: '600',
   },
 });
 

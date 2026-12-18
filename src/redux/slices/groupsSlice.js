@@ -184,27 +184,6 @@ const normalizeGroupError = (value) => {
   return getGroupErrorMessage(value);
 };
 
-const normalizeInvitationFetchError = (value) => {
-  if (isNetworkLikeMessage(value)) {
-    return null;
-  }
-
-  const message = String(value || '');
-  if (!message) {
-    return null;
-  }
-
-  if (
-    message.includes('获取群组邀请失败')
-    || message.includes('群组邀请失败')
-    || message.includes('邀请失败')
-  ) {
-    return null;
-  }
-
-  return value;
-};
-
 const isLocalOnlyGroup = (group) => Boolean(group?.local_only);
 
 const upsertGroupRecord = (groups, group) => {
@@ -258,6 +237,18 @@ const initialState = {
   screenShareError: null,
   isLoading: false,
   error: null,
+  groupsStatus: 'idle',
+  groupsError: null,
+  detailStatus: 'idle',
+  detailError: null,
+  membersStatus: 'idle',
+  membersError: null,
+  invitationsStatus: 'idle',
+  invitationsError: null,
+  createStatus: 'idle',
+  createError: null,
+  joinStatus: 'idle',
+  joinError: null,
   joinCode: null,
   joinCodeExpiresAt: null,
 };
@@ -273,9 +264,8 @@ export const fetchGroups = createAsyncThunk(
       }
       return response.data;
     } catch (error) {
-      if (isLikelyNetworkError(error)) {
-        return [];
-      }
+      // AUD-E-005：网络失败也必须 reject，页面才能显示错误态，
+      // 不能返回空数组把故障伪装成「暂无群组」。
       return rejectWithValue(error.message || '获取群组列表失败');
     }
   }
@@ -456,9 +446,8 @@ export const fetchGroupInvitations = createAsyncThunk(
       }
       return response.data;
     } catch (error) {
-      if (isLikelyNetworkError(error)) {
-        return [];
-      }
+      // 邀请没有本地缓存，离线时不能再返回空数组伪装成「暂无邀请」；
+      // 交给邀请屏渲染可重试的错误态。
       return rejectWithValue(error.message || '获取群组邀请失败');
     }
   }
@@ -598,6 +587,14 @@ const groupsSlice = createSlice({
     clearGroupError: (state) => {
       state.error = null;
     },
+    clearCreateError: (state) => {
+      state.createStatus = 'idle';
+      state.createError = null;
+    },
+    clearJoinError: (state) => {
+      state.joinStatus = 'idle';
+      state.joinError = null;
+    },
     clearJoinCode: (state) => {
       state.joinCode = null;
       state.joinCodeExpiresAt = null;
@@ -652,27 +649,29 @@ const groupsSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      // 获取群组列表
+      // 获取群组列表（列表状态独立，避免与详情/邀请等请求互相覆盖）
       .addCase(fetchGroups.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.groupsStatus = 'loading';
+        state.groupsError = null;
       })
       .addCase(fetchGroups.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.groupsStatus = 'succeeded';
+        state.groupsError = null;
         state.groups = mergeRemoteAndLocalGroups(action.payload, state.groups);
       })
       .addCase(fetchGroups.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.groupsStatus = 'failed';
+        state.groupsError = action.payload;
       })
 
-      // 获取群组详情
+      // 获取群组详情（详情状态独立，避免与列表/成员/邀请互相覆盖）
       .addCase(fetchGroupDetail.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.detailStatus = 'loading';
+        state.detailError = null;
       })
       .addCase(fetchGroupDetail.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.detailStatus = 'succeeded';
+        state.detailError = null;
         state.currentGroup = action.payload;
         upsertGroupRecord(state.groups, action.payload);
 
@@ -683,23 +682,24 @@ const groupsSlice = createSlice({
         }
       })
       .addCase(fetchGroupDetail.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.detailStatus = 'failed';
+        state.detailError = action.payload;
       })
 
-      // 创建群组
+      // 创建群组（提交状态独立，避免与加入/更新等动作互相覆盖）
       .addCase(createGroup.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.createStatus = 'loading';
+        state.createError = null;
       })
       .addCase(createGroup.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.createStatus = 'succeeded';
+        state.createError = null;
         upsertGroupRecord(state.groups, action.payload);
         state.currentGroup = action.payload;
       })
       .addCase(createGroup.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.createStatus = 'failed';
+        state.createError = action.payload;
       })
 
       // 更新群组
@@ -762,13 +762,14 @@ const groupsSlice = createSlice({
         state.error = action.payload;
       })
 
-      // 通过加入码加入群组
+      // 通过加入码加入群组（提交状态独立，避免与创建动作互相覆盖）
       .addCase(joinGroupByCode.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.joinStatus = 'loading';
+        state.joinError = null;
       })
       .addCase(joinGroupByCode.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.joinStatus = 'succeeded';
+        state.joinError = null;
 
         // 如果群组不在列表中，添加到列表
         const group = action.payload.group;
@@ -777,8 +778,8 @@ const groupsSlice = createSlice({
         }
       })
       .addCase(joinGroupByCode.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.joinStatus = 'failed';
+        state.joinError = action.payload;
       })
 
       // 获取群组成员
@@ -820,16 +821,17 @@ const groupsSlice = createSlice({
         state.error = action.payload;
       })
       .addCase(fetchGroupMembers.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.membersStatus = 'loading';
+        state.membersError = null;
       })
       .addCase(fetchGroupMembers.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.membersStatus = 'succeeded';
+        state.membersError = null;
         state.members = action.payload.members;
       })
       .addCase(fetchGroupMembers.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.membersStatus = 'failed';
+        state.membersError = action.payload;
       })
 
       // 离开群组
@@ -853,18 +855,19 @@ const groupsSlice = createSlice({
         state.error = action.payload;
       })
 
-      // 获取群组邀请
+      // 获取群组邀请（邀请状态独立，列表屏与邀请屏互不污染）
       .addCase(fetchGroupInvitations.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.invitationsStatus = 'loading';
+        state.invitationsError = null;
       })
       .addCase(fetchGroupInvitations.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.invitationsStatus = 'succeeded';
+        state.invitationsError = null;
         state.invitations = action.payload;
       })
       .addCase(fetchGroupInvitations.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = normalizeInvitationFetchError(action.payload);
+        state.invitationsStatus = 'failed';
+        state.invitationsError = action.payload;
       })
 
       // 接受群组邀请
@@ -1086,6 +1089,8 @@ const groupsSlice = createSlice({
 // 导出Actions
 export const {
   clearGroupError,
+  clearCreateError,
+  clearJoinError,
   clearJoinCode,
   clearInviteCandidates,
   clearLastInvitation,
@@ -1113,6 +1118,18 @@ export const selectScreenShareLoading = (state) => state.groups.screenShareLoadi
 export const selectScreenShareError = (state) => state.groups.screenShareError;
 export const selectGroupsLoading = (state) => state.groups.isLoading;
 export const selectGroupsError = (state) => normalizeGroupError(state.groups.error);
+export const selectGroupListStatus = (state) => state.groups.groupsStatus;
+export const selectGroupListError = (state) => getGroupErrorMessage(state.groups.groupsError);
+export const selectGroupDetailStatus = (state) => state.groups.detailStatus;
+export const selectGroupDetailError = (state) => getGroupErrorMessage(state.groups.detailError);
+export const selectGroupMembersStatus = (state) => state.groups.membersStatus;
+export const selectGroupMembersError = (state) => getGroupErrorMessage(state.groups.membersError);
+export const selectGroupInvitationsStatus = (state) => state.groups.invitationsStatus;
+export const selectGroupInvitationsError = (state) => getGroupErrorMessage(state.groups.invitationsError);
+export const selectGroupCreateStatus = (state) => state.groups.createStatus;
+export const selectGroupCreateError = (state) => getGroupErrorMessage(state.groups.createError);
+export const selectGroupJoinStatus = (state) => state.groups.joinStatus;
+export const selectGroupJoinError = (state) => getGroupErrorMessage(state.groups.joinError);
 export const selectJoinCode = (state) => state.groups.joinCode;
 export const selectJoinCodeExpiresAt = (state) => state.groups.joinCodeExpiresAt;
 

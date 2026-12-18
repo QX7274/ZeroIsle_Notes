@@ -14,9 +14,13 @@ jest.mock('react-native', () => {
             Text: 'Text',
             Image: 'Image',
             ScrollView: 'ScrollView',
-            timing: () => ({ start: () => { } }),
-            spring: () => ({ start: () => { } }),
-            sequence: (...args) => ({ start: () => { } }),
+            timing: () => ({ start: () => { }, stop: () => { } }),
+            spring: () => ({ start: () => { }, stop: () => { } }),
+            sequence: (...args) => ({ start: () => { }, stop: () => { } }),
+            loop: (animation) => ({
+                start: () => (animation && animation.start ? animation.start() : undefined),
+                stop: () => (animation && animation.stop ? animation.stop() : undefined),
+            }),
             Value: class {
                 constructor(v) { this.value = v; }
                 interpolate() { return this; }
@@ -25,6 +29,14 @@ jest.mock('react-native', () => {
         },
         View: 'View',
         Text: 'Text',
+        // Alert 在多个屏幕的保存/返回拦截里使用；旧 mock 没有该导出，
+        // 一旦用例触发 Alert.alert 就会因 undefined 崩溃。
+        Alert: { alert: jest.fn() },
+        // 预览链接打开需要 Linking；全局 mock 此前缺失，测试里无法断言 openURL。
+        Linking: {
+            openURL: jest.fn(async () => true),
+            canOpenURL: jest.fn(async () => true),
+        },
         // @react-native-community/slider 在渲染期调用 Image.resolveAssetSource，
         // 老 mock 把 Image 写成了字符串，导致任何包含 Slider 的组件无法被渲染测试
         // （工具栏的全部渲染级测试都因此从未真正跑起来过）。
@@ -47,6 +59,13 @@ jest.mock('react-native', () => {
         SectionList: 'SectionList',
         VirtualizedList: 'VirtualizedList',
         SafeAreaView: 'SafeAreaView',
+        KeyboardAvoidingView: 'KeyboardAvoidingView',
+        // PageControl 等组件在 useEffect 里监听键盘显示/隐藏并调用 dismiss；
+        // 旧 mock 缺失 Keyboard，任何渲染这些组件的用例都会直接崩在 addListener。
+        Keyboard: {
+            addListener: jest.fn(() => ({ remove: jest.fn() })),
+            dismiss: jest.fn(),
+        },
         ActivityIndicator: 'ActivityIndicator',
         RefreshControl: 'RefreshControl',
         StatusBar: 'StatusBar',
@@ -58,6 +77,12 @@ jest.mock('react-native', () => {
         Platform: {
             OS: 'ios',
             select: (objs) => objs.ios,
+        },
+        // 许多屏幕监听前后台切换；旧 mock 没导出 AppState，渲染这些屏幕会直接抛
+        // "Cannot read properties of undefined (reading 'addEventListener')"。
+        AppState: {
+            currentState: 'active',
+            addEventListener: jest.fn(() => ({ remove: jest.fn() })),
         },
         TouchableOpacity: 'TouchableOpacity',
         TouchableHighlight: 'TouchableHighlight',
@@ -80,6 +105,12 @@ jest.mock('react-native', () => {
         Dimensions: {
             get: () => ({ width: 375, height: 812 }),
             addEventListener: () => ({ remove: () => { } }),
+        },
+        // 笔记保存/删除/翻页现接入 nativeHaptics；缺 Vibration 时这些路径会在
+        // try/catch 里静默失败并打印错误。这里给一个可断言的空实现。
+        Vibration: {
+            vibrate: jest.fn(),
+            cancel: jest.fn(),
         },
         Easing: {
             linear: (t) => t,
@@ -122,6 +153,12 @@ jest.mock('react-native', () => {
     };
 });
 
+// AsyncStorage 原生模块在 Jest 中不存在；使用官方内存 mock，
+// 避免任何间接 import 直接抛 “NativeModule: AsyncStorage is null”。
+jest.mock('@react-native-async-storage/async-storage', () =>
+    require('@react-native-async-storage/async-storage/jest/async-storage-mock')
+);
+
 // Mock react-native-linear-gradient
 jest.mock('react-native-linear-gradient', () => 'LinearGradient');
 
@@ -135,6 +172,16 @@ jest.mock('@react-native-community/netinfo', () => ({
 jest.mock('react-native-image-picker', () => ({
     launchImageLibrary: jest.fn(async () => ({ didCancel: false, assets: [] })),
     launchCamera: jest.fn(async () => ({ didCancel: false, assets: [] })),
+}));
+
+// Mock react-native-document-picker（底层 NativeDocumentPicker 需要 TurboModule）
+jest.mock('react-native-document-picker', () => ({
+    __esModule: true,
+    default: {
+        pick: jest.fn(async () => ({ uri: '', name: '', type: '' })),
+        types: { allFiles: '*/*' },
+        isCancel: jest.fn(() => false),
+    },
 }));
 
 // Mock react-native-markdown-display
@@ -153,6 +200,9 @@ jest.mock('@react-native-clipboard/clipboard', () => ({
 jest.mock('react-native-safe-area-context', () => ({
     SafeAreaProvider: ({ children }) => children,
     SafeAreaConsumer: ({ children }) => children({ top: 0, right: 0, bottom: 0, left: 0 }),
+    // 真实库导出 SafeAreaView；回收站/笔记列表等页面直接使用它，
+    // 旧 mock 缺失会让渲染测试报 "Element type is invalid"。
+    SafeAreaView: 'SafeAreaView',
     useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
     useSafeAreaFrame: () => ({ x: 0, y: 0, width: 375, height: 812 }),
 }));

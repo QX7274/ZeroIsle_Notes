@@ -9,12 +9,10 @@ import {Form,
   Row,
   Col,
   Avatar,
-  Upload,
   Switch} from 'antd';
 import {useParams,
   useNavigate} from 'react-router-dom';
 import {UserOutlined,
-  UploadOutlined,
   LockOutlined} from '@ant-design/icons';
 import {getUserDetail,
   updateUser,
@@ -86,16 +84,6 @@ const UserEdit = () => {
   };
 
   // 处理头像上传
-  const handleAvatarChange = (info) => {
-    if (info.file.status === 'done') {
-      // 上传成功，获取URL
-      setAvatarUrl(info.file.response.url);
-      message.success('头像上传成功');
-    } else if (info.file.status === 'error') {
-      message.error('头像上传失败');
-    }
-  };
-
   // 处理密码重置
   const handleResetPassword = async () => {
     try {
@@ -158,14 +146,9 @@ const UserEdit = () => {
                   src={avatarUrl}
                   style={{ marginBottom: 16 }}
                 />
-                <Upload
-                  name="avatar"
-                  action="/api/upload/avatar"
-                  showUploadList={false}
-                  onChange={handleAvatarChange}
-                >
-                  <Button icon={<UploadOutlined />}>更换头像</Button>
-                </Upload>
+                {/* AUD-H-014：后端没有头像上传接口，antd Upload 也不会携带
+                    Bearer token；保留按钮只会 404。先如实标注暂未接入。 */}
+                <div style={{ color: '#8c8c8c' }}>头像上传暂未接入</div>
               </div>
 
               <Card title="账户安全" size="small" className="security-card">

@@ -26,11 +26,14 @@ import * as voiceApi from '../../services/api/voiceApi';
 import { Loading, Toast } from '../../components/common';
 
 // 导入常量和工具函数
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const VoiceReminderScreen = ({ navigation, route }) => {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
   const { colors } = theme;
   const dispatch = useDispatch();
 
@@ -359,7 +362,7 @@ const VoiceReminderScreen = ({ navigation, route }) => {
       testID="screen.voiceReminder"
     >
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <View style={styles.header}>
+        <View style={[styles.header, { paddingTop: Math.max(insets.top, 12) }]}>
           <ScreenHeaderBackButton onPress={() => navigation.goBack()} testID="action.voiceReminder.back" style={styles.backButton} />
           <Text style={[styles.headerTitle, { color: colors.text }]}>语音提醒</Text>
           <TouchableOpacity
@@ -679,4 +682,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default VoiceReminderScreen;
+export default withHorizontalSafeArea(VoiceReminderScreen);

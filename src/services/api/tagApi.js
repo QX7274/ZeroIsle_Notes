@@ -74,6 +74,7 @@ const tagApi = {
         await tagAdapter.findOrCreateTag(created.name, userId, {
           color: created.color,
           _id: created.id,
+          parent_id: created.parent || null,
         });
       } catch (syncError) {
         logService.warn('同步标签到本地失败', syncError);
@@ -123,6 +124,7 @@ const tagApi = {
         await tagAdapter.updateTag(id, {
           name: updated.name,
           color: updated.color,
+          ...(updated.parent !== undefined ? { parent_id: updated.parent } : {}),
         });
       } catch (syncError) {
         logService.warn('同步标签更新到本地失败', syncError);
@@ -319,14 +321,12 @@ const tagApi = {
         return { data: tags, success: true, isOffline: true };
       }
 
-      // 后端无批量端点：逐个创建，避免调用不存在的 /tags/batch/
-      const created = [];
-      for (const name of names) {
-        const res = await api.post('/notes/tags/', { name });
-        created.push(unwrapResponse(res));
-      }
+      // NA-ORG-15：后端提供逐条汇总的批量端点，部分失败不会吞掉已创建结果。
+      const res = await api.post('/notes/tags/batch/', { names });
+      const payload = unwrapResponse(res);
+      const created = Array.isArray(payload?.created) ? payload.created : [];
 
-      // 同步到本地
+      // 同步到本地（含服务端判定为已存在的标签，createBatchTags 本身幂等）
       try {
         const userId = 'current_user';
         await tagAdapter.createBatchTags(names, userId);
@@ -334,7 +334,12 @@ const tagApi = {
         logService.warn('同步批量标签到本地失败', syncError);
       }
 
-      return created;
+      return {
+        success: Array.isArray(payload?.failed) ? payload.failed.length === 0 : true,
+        data: created,
+        skipped: Array.isArray(payload?.skipped) ? payload.skipped : [],
+        failed: Array.isArray(payload?.failed) ? payload.failed : [],
+      };
     } catch (error) {
       logService.error('批量创建标签失败', error);
 

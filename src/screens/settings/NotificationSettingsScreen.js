@@ -1,6 +1,7 @@
 /**
  * 通知设置屏幕
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -20,6 +21,8 @@ import { Text } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import SafeDateTimePicker from '../../components/common/SafeDateTimePicker';
 import { updateSettings } from '../../redux/slices/settingsSlice';
+import { updateNotificationPreferences } from '../../services/api/userSettingsApi';
+import { toRemoteNotificationPreferences } from '../../services/reminder/notificationPreferences';
 import {
   checkNotificationPermission as checkNotificationPermissionUtil,
   requestNotificationPermission,
@@ -66,6 +69,7 @@ const NotificationSettingsScreen = ({ navigation }) => {
     fallback.setHours(7, 0, 0, 0);
     return fallback;
   });
+  const [syncHint, setSyncHint] = useState('');
   const pageState = isLoading ? 'busy' : 'ready';
   const dialogTone = permissionDialogMode === 'error' ? 'error' : 'warning';
   const dialogToneStyles = useMemo(() => ({
@@ -126,8 +130,22 @@ const NotificationSettingsScreen = ({ navigation }) => {
     }
   };
 
+  // AUD-D-006：本地设置立即生效，同时把同一份 schema 推到服务端；
+  // 同步失败不阻断本地开关，但必须明确告知服务端可能仍按旧偏好发送。
+  const syncNotificationPreferences = async (nextSettings) => {
+    try {
+      await updateNotificationPreferences(toRemoteNotificationPreferences(nextSettings));
+      setSyncHint('');
+    } catch (error) {
+      console.error('同步通知偏好到服务端失败:', error);
+      setSyncHint('通知偏好已在本地生效，但同步到服务端失败，服务端提醒可能仍按旧设置发送。');
+    }
+  };
+
   const setSettingsPatch = (patch) => {
+    const nextSettings = { ...settings, ...patch };
     dispatch(updateSettings(patch));
+    syncNotificationPreferences(nextSettings);
   };
 
   const openPermissionDialog = (mode) => {
@@ -146,11 +164,20 @@ const NotificationSettingsScreen = ({ navigation }) => {
   };
 
   const saveQuietHours = () => {
+    // AUD-G-007：免打扰时段同样要推送到服务端，否则只改本地、
+    // 服务端仍会在夜间发送提醒。
+    const nextSettings = {
+      ...settings,
+      notificationQuietHoursEnabled: quietHoursEnabled,
+      notificationQuietHoursStart: quietHoursStart.toISOString(),
+      notificationQuietHoursEnd: quietHoursEnd.toISOString(),
+    };
     dispatch(updateSettings({
       notificationQuietHoursEnabled: quietHoursEnabled,
       notificationQuietHoursStart: quietHoursStart.toISOString(),
       notificationQuietHoursEnd: quietHoursEnd.toISOString(),
     }));
+    syncNotificationPreferences(nextSettings);
     setQuietHoursDialogVisible(false);
   };
 
@@ -202,7 +229,10 @@ const NotificationSettingsScreen = ({ navigation }) => {
       setHasPermission(permission);
 
       if (permission) {
-        updateNotificationSetting('notificationEnabled', true);
+        // AUD-D-007：授权成功后直接按最新结果写入设置，
+        // 不能再走 updateNotificationSetting —— 它读到的 hasPermission
+        // 仍是本次渲染前的 false，会再次触发 requestPermission 形成重复申请。
+        setSettingsPatch({ notificationEnabled: true, notifications: true });
       } else {
         openPermissionDialog('denied');
       }
@@ -221,6 +251,24 @@ const NotificationSettingsScreen = ({ navigation }) => {
       Linking.openSettings();
     }
     setPermissionDialogVisible(false);
+  };
+
+  // AUD-D-008：提醒导入/导出页位于 Reminder 栈。
+  // 从设置栈逐层向上找到注册了 `Reminder` 的父导航后跨栈跳转。
+  const openReminderExport = () => {
+    let nav = navigation;
+    for (let depth = 0; depth < 4 && nav; depth += 1) {
+      const routeNames = nav.getState?.()?.routeNames || [];
+      if (routeNames.includes('Reminder')) {
+        nav.navigate('Reminder', { screen: 'ReminderExport' });
+        return;
+      }
+      if (depth === 0 && routeNames.includes('ReminderExport')) {
+        nav.navigate('ReminderExport');
+        return;
+      }
+      nav = nav.getParent?.();
+    }
   };
 
   const baseDisabled = !hasPermission || !masterEnabled;
@@ -244,6 +292,9 @@ const NotificationSettingsScreen = ({ navigation }) => {
         trackColor={{ false: '#C9DDFB', true: '#7CB2FF' }}
         thumbColor={(settings[key] ?? false) ? '#1D4ED8' : '#F7FAFF'}
         disabled={disabled}
+        testID={`action.settings.notification.switch.${key}`}
+        accessibilityLabel={title}
+        accessibilityHint={description}
       />
     </View>
   );
@@ -287,6 +338,11 @@ const NotificationSettingsScreen = ({ navigation }) => {
       </View>
 
       <ScrollView style={styles.content} testID="list.settings.notification.sections">
+        {syncHint ? (
+          <View style={styles.syncHintBanner} testID="state.settings.notification.syncError">
+            <Text style={styles.syncHintText}>{syncHint}</Text>
+          </View>
+        ) : null}
         <View style={[styles.card, styles.permissionCard]}>
           <View style={styles.permissionHeader}>
             <Icon
@@ -338,21 +394,10 @@ const NotificationSettingsScreen = ({ navigation }) => {
             key: 'syncNotification',
             disabled: baseDisabled,
           })}
-          {renderSwitchItem({
-            icon: 'forum',
-            title: '社区通知',
-            description: '接收评论、回复与互动提醒。',
-            key: 'communityNotification',
-            disabled: baseDisabled,
-          })}
-          {renderSwitchItem({
-            icon: 'update',
-            title: '更新通知',
-            description: '接收版本更新与新功能信息。',
-            key: 'updateNotification',
-            disabled: baseDisabled,
-          })}
         </View>
+        <Text style={[styles.sectionDescription, { color: colors.textSecondary }]}>
+          社区互动与版本更新通知暂未接入，待服务上线后开放。
+        </Text>
 
         <Text style={[styles.sectionTitle, { color: colors.text }]}>通知时间</Text>
         <View style={styles.card}>
@@ -384,22 +429,15 @@ const NotificationSettingsScreen = ({ navigation }) => {
           {renderSwitchItem({
             icon: 'smartphone',
             title: '推送通知',
-            description: '通过系统推送接收通知。',
+            description: '通过系统推送接收提醒通知。',
             key: 'pushNotificationEnabled',
             disabled: baseDisabled,
           })}
           {renderSwitchItem({
             icon: 'email',
             title: '邮件通知',
-            description: '通过邮件接收重要通知摘要。',
+            description: '通过邮件接收提醒通知摘要。',
             key: 'emailNotificationEnabled',
-            disabled: baseDisabled,
-          })}
-          {renderSwitchItem({
-            icon: 'inbox',
-            title: '应用内通知',
-            description: '在应用内显示提醒与消息。',
-            key: 'inAppNotificationEnabled',
             disabled: baseDisabled,
           })}
         </View>
@@ -411,29 +449,26 @@ const NotificationSettingsScreen = ({ navigation }) => {
           {renderPriorityItem('low', 'notifications-none', '低优先级', '#94A3B8')}
         </View>
 
-        <Text style={[styles.sectionTitle, { color: colors.text }]}>声音与振动</Text>
+        <Text style={[styles.sectionTitle, { color: colors.text }]}>提醒数据</Text>
         <View style={styles.card}>
-          {renderSwitchItem({
-            icon: 'volume-up',
-            title: '通知声音',
-            description: '收到通知时播放提示音。',
-            key: 'notificationSound',
-            disabled: baseDisabled,
-          })}
-          {renderSwitchItem({
-            icon: 'vibration',
-            title: '振动提醒',
-            description: '收到通知时进行振动。',
-            key: 'notificationVibration',
-            disabled: baseDisabled,
-          })}
-          {renderSwitchItem({
-            icon: 'flash-on',
-            title: 'LED 指示灯',
-            description: '未读通知时闪烁提示灯（设备支持时）。',
-            key: 'notificationLED',
-            disabled: baseDisabled,
-          })}
+          <TouchableOpacity
+            style={styles.timeSettingItem}
+            onPress={openReminderExport}
+            testID="entry.settings.notification.reminderExport"
+          >
+            <View style={styles.settingInfo}>
+              <View style={styles.settingHeader}>
+                <Icon name="swap-vert" size={SIZE.icon.sm} color={colors.text} />
+                <Text style={[styles.settingTitle, { color: colors.text }]}>
+                  导入/导出提醒
+                </Text>
+              </View>
+              <Text style={[styles.settingDescription, { color: colors.textSecondary }]}>
+                备份提醒为 JSON/CSV，或从文件恢复提醒。
+              </Text>
+            </View>
+            <Icon name="chevron-right" size={SIZE.icon.md} color={colors.text} />
+          </TouchableOpacity>
         </View>
 
         <Text style={[styles.note, { color: colors.textSecondary }]}>
@@ -444,7 +479,7 @@ const NotificationSettingsScreen = ({ navigation }) => {
       <Modal
         visible={permissionDialogVisible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closePermissionDialog}
       >
         <View style={styles.modalOverlay}>
@@ -491,7 +526,7 @@ const NotificationSettingsScreen = ({ navigation }) => {
       <Modal
         visible={quietHoursDialogVisible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeQuietHoursDialog}
       >
         <View style={styles.modalOverlay}>
@@ -592,11 +627,30 @@ const styles = StyleSheet.create({
     flex: 1,
     padding: SPACING.md,
   },
+  syncHintBanner: {
+    backgroundColor: '#FEF3C7',
+    borderRadius: RADIUS.sm,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.sm,
+    marginBottom: SPACING.sm,
+  },
+  syncHintText: {
+    color: '#92400E',
+    fontSize: 13,
+    lineHeight: 18,
+  },
   sectionTitle: {
     fontSize: 15,
     fontWeight: '700',
     marginBottom: SPACING.sm,
     marginTop: SPACING.sm,
+    marginLeft: 2,
+  },
+  sectionDescription: {
+    fontSize: 12,
+    lineHeight: 18,
+    marginTop: -SPACING.xs,
+    marginBottom: SPACING.sm,
     marginLeft: 2,
   },
   card: {

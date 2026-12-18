@@ -3,9 +3,9 @@
  * 提供绘图路径相关的API调用
  */
 
-import { instance } from './config';
+import instance from './apiClient';
 import { unwrapResponse } from './unwrapResponse';
-import { API_ENDPOINTS } from '../../utils/constants';
+import { API_ENDPOINTS } from '../../constants/api';
 import realmService from '../database/realmService';
 import networkService from '../network/networkService';
 

@@ -7,18 +7,16 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
-import { useDispatch, useSelector } from 'react-redux';
 import { Text } from '../../components/common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { updateSettings } from '../../redux/slices/settingsSlice';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 
 const ThemeSettingsScreen = ({ navigation }) => {
-  const { theme, setThemeType } = useTheme();
+  // AUD-G-004：主题的唯一数据源是 ThemeContext（实际渲染也来自它）。
+  // 以前选中态读 Redux settings.theme、渲染读 ThemeContext，两边会漂移。
+  const { theme, themeType, setThemeType } = useTheme();
   const { colors } = theme;
   const insets = useSafeAreaInsets();
-  const dispatch = useDispatch();
-  const settings = useSelector((state) => state.settings);
 
   const themeOptions = [
     { value: 'light', label: '浅色', icon: 'wb-sunny' },
@@ -27,14 +25,12 @@ const ThemeSettingsScreen = ({ navigation }) => {
   ];
 
   const updateTheme = (value) => {
-    const newSettings = { ...settings, theme: value };
-    dispatch(updateSettings(newSettings));
     setThemeType(value);
     navigation.goBack();
   };
 
   const renderThemeOption = ({ value, label, icon }) => {
-    const isSelected = settings.theme === value;
+    const isSelected = themeType === value;
     return (
       <TouchableOpacity
         key={value}
@@ -103,7 +99,7 @@ const ThemeSettingsScreen = ({ navigation }) => {
   return (
     <SafeAreaView style={[styles.page, { backgroundColor: '#F3F8FF' }]} testID="state.settings.theme.state.ready">
       <View testID="state.settings.theme.visibility.visible" />
-      <View testID={`state.settings.theme.current.${settings.theme || 'unknown'}`} />
+      <View testID={`state.settings.theme.current.${themeType || 'unknown'}`} />
       <View style={[styles.pageHeader, { paddingTop: Math.max(insets.top, 12) }, styles.glassCard]}>
         <ScreenHeaderBackButton
           onPress={() => navigation.goBack()}

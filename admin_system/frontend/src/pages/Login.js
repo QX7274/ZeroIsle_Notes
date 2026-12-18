@@ -44,9 +44,12 @@ const Login = ({ setIsAuthenticated }) => {
       setError('');
       const response = await login(values.username, values.password);
 
-      if (response.success) {
+      if (response.success && response.token) {
         localStorage.setItem('adminToken', response.token);
-        localStorage.setItem('adminUser', JSON.stringify(response.user));
+        if (response.refreshToken) {
+          localStorage.setItem('adminRefreshToken', response.refreshToken);
+        }
+        localStorage.setItem('adminUser', JSON.stringify(response.user || {}));
 
         if (values.remember) {
           localStorage.setItem('adminRemember', values.username);
@@ -61,7 +64,10 @@ const Login = ({ setIsAuthenticated }) => {
       }
     } catch (error) {
       console.error('登录错误:', error);
-      setError('登录失败，请稍后重试');
+      const serverMessage = error.response && error.response.data
+        ? error.response.data.message
+        : '';
+      setError(serverMessage || '登录失败，请稍后重试');
     } finally {
       setLoading(false);
     }

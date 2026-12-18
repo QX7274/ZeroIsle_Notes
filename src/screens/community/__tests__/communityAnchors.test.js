@@ -149,7 +149,18 @@ jest.mock('../../../components/common', () => {
   const ReactMock = require('react');
   const RN = require('react-native');
   const stub = (props) => ReactMock.createElement(RN.View, props, props.children);
-  return { Card: stub, Button: stub, Skeleton: stub, EmptyState: stub };
+  const ScreenState = (props) =>
+    ReactMock.createElement(RN.View, {
+      testID: `state.${props.scope}.${props.status}`,
+      title: props.title,
+    });
+  return {
+    Card: stub,
+    Button: stub,
+    Skeleton: stub,
+    EmptyState: stub,
+    ScreenState,
+  };
 });
 
 jest.mock('../../../components/common/ToastHelper', () => ({
@@ -225,6 +236,10 @@ jest.mock('../../../redux/slices/communitySlice', () => ({
   postComment: jest.fn((payload) => ({ type: 'community/postComment', payload })),
   toggleUserFollow: jest.fn((payload) => ({ type: 'community/toggleUserFollow', payload })),
   toggleCommentLike: jest.fn((payload) => ({ type: 'community/toggleCommentLike', payload })),
+  fetchCommunityCategories: jest.fn(() => ({ type: 'community/fetchCommunityCategories' })),
+  fetchCommunityTags: jest.fn(() => ({ type: 'community/fetchCommunityTags' })),
+  selectCommunityCategories: (state) => state.community.categories,
+  selectCommunityTags: (state) => state.community.tags,
 }));
 
 jest.mock('../../../redux/slices/notesSlice', () => ({
@@ -299,6 +314,10 @@ const resetReduxState = () => {
       mode: 'text',
     },
     community: {
+      categories: [
+        { id: 'cat-learning', name: '学习资料', slug: 'learning' },
+      ],
+      tags: [{ id: 'tag-1', name: '学习', slug: 'learning' }],
       posts: [
         {
           id: 'post-1',
@@ -377,21 +396,22 @@ describe('CommunityScreen 锚点', () => {
   });
 
   it('提供点赞/收藏/发布/刷新等关键操作锚点', () => {
-    const { getByTestId } = mount();
+    const { getByTestId, queryByTestId } = mount();
 
     expect(getByTestId('action.community.like.post-1')).toBeTruthy();
     expect(getByTestId('action.community.bookmark.post-1')).toBeTruthy();
     expect(getByTestId('action.community.createPost')).toBeTruthy();
     expect(getByTestId('action.community.refresh')).toBeTruthy();
     expect(getByTestId('action.community.notifications')).toBeTruthy();
-    expect(getByTestId('action.community.activity')).toBeTruthy();
+    // AUD-E-001：后端没有活动流接口，入口已下线，不再暴露一个必然失败的按钮。
+    expect(queryByTestId('action.community.activity')).toBeNull();
   });
 
   it('提供分类筛选锚点与状态锚点', () => {
     const { getByTestId } = mount();
 
     expect(getByTestId('filter.community.all')).toBeTruthy();
-    expect(getByTestId('filter.community.learning')).toBeTruthy();
+    expect(getByTestId('filter.community.cat-learning')).toBeTruthy();
     expect(getByTestId('state.community.activeCategory.all')).toBeTruthy();
     expect(getByTestId('state.community.posts.count.1')).toBeTruthy();
     expect(getByTestId('state.community.actionSource.visibility.hidden')).toBeTruthy();

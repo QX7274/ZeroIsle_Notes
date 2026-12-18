@@ -34,7 +34,8 @@ import {
 } from './reminderLayout';
 
 const AddReminderScreen = ({ route, navigation }) => {
-  const { date, category } = route.params || {};
+  const { date, category, noteId, noteTitle, noteDescription } = route.params || {};
+  const linkedNoteId = noteId ? String(noteId) : null;
   const themeContext = useTheme();
   const theme = themeContext.theme;
   const insets = useSafeAreaInsets();
@@ -55,9 +56,11 @@ const AddReminderScreen = ({ route, navigation }) => {
   const [showRepeatEndPicker, setShowRepeatEndPicker] = useState(false);
   const createState = saving ? 'busy' : 'ready';
   const [reminder, setReminder] = useState({
-    title: '',
-    description: '',
-    due_date: date ? new Date(date) : new Date(),
+    title: noteTitle || '',
+    description: noteDescription || '',
+    // 默认给未来 1 小时：后端拒绝「不晚于当前时间」的提醒，默认取 now 会让
+    // 用户不改时间直接提交时必然 400（从笔记创建提醒也走同一表单）。
+    due_date: date ? new Date(date) : new Date(Date.now() + 60 * 60 * 1000),
     priority: 'medium',
     frequency: 'once',
     category: category || 'other',
@@ -230,6 +233,41 @@ const AddReminderScreen = ({ route, navigation }) => {
     }
   };
 
+  // NA-EDIT-08：从笔记创建提醒。后端按服务端 Note UUID 查笔记并建立
+  // Reminder.note 关联；离线时不伪装成本地提醒（本地提醒没有服务端关联）。
+  const createReminderForNote = async () => {
+    if (!linkedNoteId || saving) {
+      return;
+    }
+    setSaving(true);
+    setInlineHint('');
+
+    try {
+      const response = await reminderApi.createReminderFromNote({
+        note_id: linkedNoteId,
+        title: reminder.title.trim(),
+        description: reminder.description || '',
+        reminder_time: new Date(reminder.due_date).toISOString(),
+      });
+
+      try {
+        await reminderNotificationService.scheduleReminderNotification(response.data);
+      } catch (notificationError) {
+        console.warn('笔记提醒已创建，但本地通知调度失败:', notificationError);
+        notifyNonBlocking('提醒已创建，但本地通知未成功安排', 'warning');
+        navigateToReminderList();
+        return;
+      }
+
+      notifyNonBlocking('提醒已创建', 'success');
+      navigateToReminderList();
+    } catch (error) {
+      notifyNonBlocking(error?.message || '从笔记创建提醒失败，请稍后重试', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleCreateWithFallback = async () => {
     if (saving) {return;}
     Keyboard.dismiss();
@@ -240,6 +278,16 @@ const AddReminderScreen = ({ route, navigation }) => {
 
     if (!reminder.title.trim()) {
       notifyNonBlocking('请输入提醒标题');
+      return;
+    }
+
+    if (linkedNoteId) {
+      const isConnected = await isNetworkConnected();
+      if (!isConnected) {
+        notifyNonBlocking('为笔记创建提醒需要联网后重试', 'warning');
+        return;
+      }
+      await createReminderForNote();
       return;
     }
 
@@ -464,6 +512,23 @@ const AddReminderScreen = ({ route, navigation }) => {
           contentContainerStyle={[styles.scrollContent, { paddingBottom: Math.max(24, actionBarBottomPadding) }]}
           keyboardShouldPersistTaps="handled"
         >
+        {linkedNoteId ? (
+          <View
+            style={[
+              styles.noteLinkBanner,
+              {
+                backgroundColor: theme.colors.primary + '12',
+                borderColor: theme.colors.primary + '2E',
+              },
+            ]}
+            testID="state.reminder.create.noteLink"
+          >
+            <Icon name="description" size={18} color={theme.colors.primary} style={styles.hintIcon} />
+            <Text style={[styles.noteLinkText, { color: theme.colors.text }]} numberOfLines={2}>
+              关联笔记：{noteTitle || '未命名笔记'}
+            </Text>
+          </View>
+        ) : null}
         {inlineHint ? (
           <View
             style={[
@@ -902,6 +967,21 @@ const styles = StyleSheet.create({
     fontSize: 13,
     flex: 1,
     lineHeight: 20,
+  },
+  noteLinkBanner: {
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 12,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  noteLinkText: {
+    fontSize: 13,
+    flex: 1,
+    lineHeight: 20,
+    fontWeight: '500',
   },
   contextCard: {
     borderRadius: 20,

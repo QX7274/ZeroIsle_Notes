@@ -15,6 +15,7 @@ import { Text } from '../common/Typography';
 import { useTheme } from '../../context/ThemeContext';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { getReduceMotionEnabled } from '../../utils/motion';
 
 // 获取屏幕宽度
 const { width } = Dimensions.get('window');
@@ -57,8 +58,8 @@ const TabBar = ({
     if (index !== -1) {
       setActiveIndex(index);
 
-      // 如果使用动画，则执行指示器动画
-      if (animated && showIndicator) {
+      // 如果使用动画，则执行指示器动画（减弱动态时直接落位）
+      if (animated && showIndicator && !getReduceMotionEnabled()) {
         Animated.spring(indicatorPosition, {
           toValue: index * (width / tabs.length),
           useNativeDriver: false,
@@ -88,6 +89,9 @@ const TabBar = ({
         style={styles.tab}
         onPress={() => handleTabPress(tab, index)}
         activeOpacity={0.7}
+        accessibilityRole="tab"
+        accessibilityLabel={tab.label || tab.key}
+        accessibilityState={{ selected: isActive }}
       >
         <View style={styles.tabContent}>
           {/* 图标 */}

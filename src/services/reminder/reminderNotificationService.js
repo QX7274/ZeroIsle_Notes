@@ -23,6 +23,9 @@ const STORAGE_KEYS = {
   OFFLINE_REMINDERS: 'offline_reminders',
   ALL_REMINDERS: 'all_reminders',
   OFFLINE_OPERATIONS: 'offline_operations',
+  // 离线创建的本地提醒 id → 服务端 UUID。NA-SYNC-15：
+  // 没有这层映射时，create 成功后的 update/delete 会拿 `local-*` 去请求，永远 404。
+  OFFLINE_REMINDER_ID_MAP: 'offline_reminder_id_map',
   LAST_SYNC_TIME: 'last_sync_time',
 };
 
@@ -197,6 +200,41 @@ class ReminderNotificationService {
   }
 
   /**
+   * 写操作后重排本地通知（AUD-D-003）。
+   *
+   * 提醒的保存/删除/完成/改期/启停都必须走这里：
+   * 先撤销旧的 `reminder_<id>`，再按最新状态决定是否重新调度。
+   * 通知权限/调度失败只告警，不阻断业务写操作。
+   *
+   * @param {Object} reminder 最新提醒对象
+   * @returns {Promise<boolean>} 是否完成重排
+   */
+  async refreshReminderNotification(reminder) {
+    const reminderId = reminder && (reminder.id || reminder._id);
+    if (!reminderId) {
+      return false;
+    }
+
+    try {
+      await this.cancelReminderNotification(reminderId);
+    } catch (error) {
+      console.warn('取消旧提醒通知失败，继续按最新状态调度:', error);
+    }
+
+    if (reminder.is_completed || reminder.is_enabled === false) {
+      return true;
+    }
+
+    try {
+      await this.scheduleReminderNotification(reminder);
+      return true;
+    } catch (error) {
+      console.warn('重排提醒通知失败:', error);
+      return false;
+    }
+  }
+
+  /**
    * 安排提醒通知
    * @param {Object} reminder 提醒对象
    * @returns {Promise<string>} 通知ID
@@ -238,6 +276,16 @@ class ReminderNotificationService {
       // 生成通知ID
       const notificationId = `reminder_${reminder.id || realmService.createObjectId()}`;
 
+      // AUD-D-004：重复提醒交给系统按频率重复投递本地通知。
+      // 该库在 Android 支持 month/week/day，在 iOS 支持 month/week/day；
+      // yearly 两端都不支持原生重复，仍由服务端推送/邮件兜底。
+      const repeatTypeByFrequency = {
+        daily: 'day',
+        weekly: 'week',
+        monthly: 'month',
+      };
+      const repeatType = repeatTypeByFrequency[reminder.frequency];
+
       // 根据优先级设置通知颜色
       let color = '#3498db'; // 默认蓝色
 
@@ -264,6 +312,7 @@ class ReminderNotificationService {
         message: reminder.description || '您有一个待办事项需要处理',
         date: notificationTime,
         allowWhileIdle: true,
+        ...(repeatType ? { repeatType, repeatTime: 1 } : {}),
         playSound: !policy.silent,
         soundName: policy.silent ? undefined : 'default',
         vibrate: !policy.silent,
@@ -295,84 +344,6 @@ class ReminderNotificationService {
       analyticsService.trackError(error, { action: 'schedule_reminder_notification' });
       throw error;
     }
-  }
-
-  /**
-   * 安排重复提醒的下一次通知
-   * @param {Object} reminder 提醒对象
-   * @param {Date} lastNotificationTime 上一次通知时间
-   * @returns {Promise<string>} 通知ID
-   * @private
-   */
-  async _scheduleRepeatingReminder(reminder, lastNotificationTime) {
-    try {
-      // 计算下一次通知时间
-      const nextNotificationTime = this._calculateNextNotificationTime(
-        reminder.frequency,
-        new Date(lastNotificationTime)
-      );
-
-      // 如果有重复结束时间，检查是否已超过
-      if (reminder.repeat_end_date) {
-        const endDate = new Date(reminder.repeat_end_date);
-        if (nextNotificationTime > endDate) {
-          // 业务跳过：已达到重复结束时间（非错误场景，返回 null 表示无需继续安排）
-          console.log('已达到重复结束时间，不再安排下一次通知:', reminder.title);
-          return null;
-        }
-      }
-
-      // 创建下一次提醒对象
-      const nextReminder = {
-        ...reminder,
-        due_date: nextNotificationTime.toISOString(),
-      };
-
-      return nextReminder;
-    } catch (error) {
-      console.error('安排重复提醒失败:', error);
-      analyticsService.trackError(error, { action: 'schedule_repeating_reminder' });
-      throw error;
-    }
-  }
-
-  /**
-   * 计算下一次通知时间
-   * @param {string} frequency 频率（daily, weekly, monthly, yearly）
-   * @param {Date} lastTime 上一次时间
-   * @returns {Date} 下一次时间
-   * @private
-   */
-  _calculateNextNotificationTime(frequency, lastTime) {
-    const nextTime = new Date(lastTime);
-
-    switch (frequency) {
-      case 'daily':
-        nextTime.setDate(nextTime.getDate() + 1);
-        break;
-      case 'weekly':
-        nextTime.setDate(nextTime.getDate() + 7);
-        break;
-      case 'monthly':
-        // 处理月份边界情况
-        const currentMonth = nextTime.getMonth();
-        nextTime.setMonth(currentMonth + 1);
-
-        // 处理月份天数不同的情况（如31日到30日的月份）
-        if (nextTime.getMonth() !== (currentMonth + 1) % 12) {
-          // 设置为月末
-          nextTime.setDate(0);
-        }
-        break;
-      case 'yearly':
-        nextTime.setFullYear(nextTime.getFullYear() + 1);
-        break;
-      default:
-        // 业务语义：不支持/未配置重复频率时不计算下一次时间（非错误，返回 null）
-        return null;
-    }
-
-    return nextTime;
   }
 
   /**
@@ -462,20 +433,31 @@ class ReminderNotificationService {
       // 按时间戳排序，确保按正确顺序处理操作
       operations.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
 
-      // 同步每个操作
-      for (const operation of operations) {
+      // 同步每个操作（按时间升序，create 先于同一提醒的 update/delete）
+      for (let operationIndex = 0; operationIndex < operations.length; operationIndex++) {
+        const operation = operations[operationIndex];
         try {
           let result;
+          const resolvedId = await this.resolveOfflineReminderServerId(operation.data?.id);
 
           switch (operation.operation) {
             case 'create':
               result = await reminderApi.createReminder(this.sanitizeReminderForCreate(operation.data));
               break;
             case 'update':
-              result = await reminderApi.updateReminder(operation.data.id, operation.data);
+              if (!resolvedId || String(resolvedId).startsWith('local-')) {
+                throw new Error('离线提醒尚未同步，无法更新服务端');
+              }
+              result = await reminderApi.updateReminder(resolvedId, operation.data);
               break;
             case 'delete':
-              result = await reminderApi.deleteReminder(operation.data.id);
+              // 从未上行过的本地提醒：服务端没有对应对象，无需请求。
+              // 本地缓存已在 saveOfflineReminderDelete 删除，这里只清操作记录。
+              if (!resolvedId || String(resolvedId).startsWith('local-')) {
+                result = { success: true };
+                break;
+              }
+              result = await reminderApi.deleteReminder(resolvedId);
               break;
             default:
               console.warn(`未知的操作类型: ${operation.operation}`);
@@ -488,15 +470,51 @@ class ReminderNotificationService {
             console.log(`成功同步操作: ${operation.operation} ${operation.data.title || operation.data.id}`);
             synced++;
 
-            // 如果是创建操作，需要更新本地通知
-            if (operation.operation === 'create' && result.data) {
-              // 取消旧的本地通知
-              if (operation.data.notificationId) {
-                await this.cancelReminderNotification(operation.data.notificationId);
+            // NA-SYNC-15：create 返回服务端 UUID 后记住映射，
+            // 并把本批次后续引用本地 id 的 update/delete 改写成服务端 id，
+            // 否则这些操作会一直拿 `local-*` 请求服务端并永久 404。
+            if (operation.operation === 'create' && result.data?.id) {
+              const localId = operation.data?.id;
+              const serverId = String(result.data.id);
+              if (localId && String(localId) !== serverId) {
+                await this.rememberOfflineReminderServerId(localId, serverId);
+                for (let nextIndex = operationIndex + 1; nextIndex < operations.length; nextIndex++) {
+                  const nextOperation = operations[nextIndex];
+                  if (nextOperation?.data && nextOperation.data.id === localId) {
+                    nextOperation.data.id = serverId;
+                  }
+                }
               }
+            }
 
-              // 安排新的通知
-              await this.scheduleReminderNotification(result.data);
+            // 重放成功后按操作类型重排本地通知（AUD-D-003）：
+            // create 用服务端返回对象调度；update 先撤旧再按最新状态重排；
+            // delete 撤销该提醒的通知。通知失败不回滚业务同步结果。
+            try {
+              if (operation.operation === 'create') {
+                // AUD-D-005：离线创建时本地通知以 offline id（`reminder_<id>`）为键。
+                // 这里按完整通知 ID 取消，避免把 `reminder_x` 再次拼前缀成 `reminder_reminder_x`；
+                // 同时兜底取消 offline id 对应的通知，确保同步后不会出现两份。
+                if (operation.data.notificationId) {
+                  await this.cancelNotificationById(operation.data.notificationId);
+                }
+                const offlineId = operation.data.id || operation.data._id;
+                if (offlineId) {
+                  await this.cancelReminderNotification(offlineId);
+                }
+                if (result.data) {
+                  await this.scheduleReminderNotification(result.data);
+                }
+              } else if (operation.operation === 'update') {
+                await this.refreshReminderNotification(result.data || operation.data);
+              } else if (operation.operation === 'delete') {
+                await this.cancelReminderNotification(operation.data.id);
+                if (resolvedId && resolvedId !== operation.data.id) {
+                  await this.cancelReminderNotification(resolvedId);
+                }
+              }
+            } catch (notificationError) {
+              console.warn('同步成功后重排提醒通知失败:', notificationError);
             }
           } else {
             console.error(`同步操作失败: ${operation.operation} ${operation.data.title || operation.data.id}`, result?.message);
@@ -517,6 +535,8 @@ class ReminderNotificationService {
       } else {
         await reminderMongoDBService.removeItem(STORAGE_KEYS.OFFLINE_OPERATIONS);
         await reminderMongoDBService.removeItem(STORAGE_KEYS.OFFLINE_REMINDERS);
+        // 没有待重放操作后，本地 id 映射也没有继续存在的意义。
+        await reminderMongoDBService.removeItem(STORAGE_KEYS.OFFLINE_REMINDER_ID_MAP);
         console.log('所有离线操作同步成功');
       }
 
@@ -570,6 +590,8 @@ class ReminderNotificationService {
       const offlineReminder = this.buildOfflineReminderPayload(reminder);
       const nextOfflineReminder = {
         ...offlineReminder,
+        // 本地调度固定使用 `reminder_<id>`，先记录下来供同步重放时精确撤销。
+        notificationId: `reminder_${offlineReminder.id}`,
         createdAt: offlineReminder.createdAt || new Date().toISOString(),
       };
       const updatedOfflineReminders = offlineReminders.filter(item => item.id !== nextOfflineReminder.id);
@@ -581,7 +603,10 @@ class ReminderNotificationService {
       await reminderMongoDBService.setItem(STORAGE_KEYS.OFFLINE_REMINDERS, updatedOfflineReminders);
 
       // 保存离线操作记录
-      await this.saveOfflineOperation('create', offlineReminder);
+      await this.saveOfflineOperation('create', nextOfflineReminder);
+
+      // 本地通知与最新提醒保持一致（AUD-D-003）
+      await this.refreshReminderNotification(nextOfflineReminder);
 
       analyticsService.trackEvent('save_offline_reminder', {
         title: offlineReminder.title,
@@ -605,14 +630,18 @@ class ReminderNotificationService {
       const offlineReminders = await reminderMongoDBService.getItem(STORAGE_KEYS.OFFLINE_REMINDERS) || [];
       const updatedOfflineReminders = offlineReminders.filter(item => item.id !== reminder.id);
 
-      updatedOfflineReminders.push({
+      const nextOfflineReminder = {
         ...reminder,
         offlineId: reminder.offlineId || realmService.createObjectId(),
         updatedAt: new Date().toISOString(),
-      });
+      };
+      updatedOfflineReminders.push(nextOfflineReminder);
 
       await reminderMongoDBService.setItem(STORAGE_KEYS.OFFLINE_REMINDERS, updatedOfflineReminders);
       await this.saveOfflineOperation('update', reminder);
+
+      // 改期/启停/完成后重排本地通知（AUD-D-003）
+      await this.refreshReminderNotification(nextOfflineReminder);
 
       analyticsService.trackEvent('save_offline_reminder_update', {
         id: reminder.id,
@@ -734,6 +763,9 @@ class ReminderNotificationService {
       await this.removeOfflineReminder(reminderId);
       await this.saveOfflineOperation('delete', { id: reminderId });
 
+      // 删除后撤销本地通知，避免已删除提醒仍投递（AUD-D-003）
+      await this.cancelReminderNotification(reminderId);
+
       analyticsService.trackEvent('save_offline_reminder_delete', {
         id: reminderId,
       });
@@ -744,6 +776,56 @@ class ReminderNotificationService {
       analyticsService.trackError(error, { action: 'save_offline_reminder_delete' });
       throw error;
     }
+  }
+
+  /**
+   * 读取「本地提醒 id → 服务端 UUID」映射。
+   * 映射必须持久化：离线 create 成功后如果后续 update/delete 失败，
+   * 下次启动仍要能解析出服务端 id（NA-SYNC-15）。
+   * @returns {Promise<Object>}
+   */
+  async getOfflineReminderIdMap() {
+    try {
+      const stored = await reminderMongoDBService.getItem(STORAGE_KEYS.OFFLINE_REMINDER_ID_MAP);
+      return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+    } catch (error) {
+      console.warn('读取离线提醒 id 映射失败:', error);
+      return {};
+    }
+  }
+
+  /**
+   * 记住本地提醒 id 与服务端 UUID 的对应关系。
+   * @param {string} localId
+   * @param {string} serverId
+   * @returns {Promise<boolean>}
+   */
+  async rememberOfflineReminderServerId(localId, serverId) {
+    if (!localId || !serverId || String(localId) === String(serverId)) {
+      return false;
+    }
+
+    const idMap = await this.getOfflineReminderIdMap();
+    idMap[String(localId)] = String(serverId);
+    await reminderMongoDBService.setItem(
+      STORAGE_KEYS.OFFLINE_REMINDER_ID_MAP,
+      idMap
+    );
+    return true;
+  }
+
+  /**
+   * 把本地提醒 id 解析为服务端 UUID；未知 id 原样返回。
+   * @param {string} reminderId
+   * @returns {Promise<string>}
+   */
+  async resolveOfflineReminderServerId(reminderId) {
+    if (!reminderId) {
+      return reminderId;
+    }
+
+    const idMap = await this.getOfflineReminderIdMap();
+    return idMap[String(reminderId)] || reminderId;
   }
 
   /**

@@ -1,6 +1,7 @@
 /**
  * 图片查看器组件 - 支持多图浏览和缩放
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState } from 'react';
 import {
   View,
@@ -143,7 +144,7 @@ const ImageViewer = ({ visible, images = [], initialIndex = 0, onClose }) => {
     <Modal
       visible={visible}
       transparent
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       onRequestClose={handleClose}
     >
       <StatusBar hidden />
@@ -153,11 +154,17 @@ const ImageViewer = ({ visible, images = [], initialIndex = 0, onClose }) => {
           style={styles.backdrop}
           activeOpacity={1}
           onPress={handleClose}
+          accessible={false}
         />
 
         {/* 头部工具栏 */}
         <View style={[styles.header, { backgroundColor: 'rgba(0,0,0,0.7)' }]}>
-          <TouchableOpacity style={styles.closeButton} onPress={handleClose}>
+          <TouchableOpacity
+            style={styles.closeButton}
+            onPress={handleClose}
+            accessibilityRole="button"
+            accessibilityLabel="关闭图片查看器"
+          >
             <Icon name="close" size={24} color="#fff" />
           </TouchableOpacity>
 
@@ -192,6 +199,9 @@ const ImageViewer = ({ visible, images = [], initialIndex = 0, onClose }) => {
               style={[styles.navButton, currentIndex === 0 && styles.navButtonDisabled]}
               onPress={goToPrevious}
               disabled={currentIndex === 0}
+              accessibilityRole="button"
+              accessibilityLabel="上一张图片"
+              accessibilityState={{ disabled: currentIndex === 0 }}
             >
               <Icon
                 name="chevron-left"
@@ -219,6 +229,9 @@ const ImageViewer = ({ visible, images = [], initialIndex = 0, onClose }) => {
               ]}
               onPress={goToNext}
               disabled={currentIndex === images.length - 1}
+              accessibilityRole="button"
+              accessibilityLabel="下一张图片"
+              accessibilityState={{ disabled: currentIndex === images.length - 1 }}
             >
               <Icon
                 name="chevron-right"

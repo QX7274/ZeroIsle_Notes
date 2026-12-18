@@ -57,12 +57,70 @@ describe('tagApi 端点契约', () => {
     expect(tagAdapter.findOrCreateTag).toHaveBeenCalledWith('学习', 'current_user', {
       color: '#fff',
       _id: 'tag-1',
+      parent_id: null,
+    });
+  });
+
+  test('NA-ORG-11：createTag 把服务端 parent 同步为本地 parent_id', async () => {
+    api.post.mockResolvedValue({
+      id: 'tag-child',
+      name: '周报',
+      color: '#111',
+      parent: 'tag-root',
+    });
+    tagAdapter.findOrCreateTag.mockResolvedValue({});
+
+    await tagApi.createTag({ name: '周报', parent: 'tag-root' });
+
+    expect(tagAdapter.findOrCreateTag).toHaveBeenCalledWith('周报', 'current_user', {
+      color: '#111',
+      _id: 'tag-child',
+      parent_id: 'tag-root',
     });
   });
 
   test('getTags 对拦截器已解包的裸数组不再二次取 data', async () => {
     api.get.mockResolvedValue([{ id: 'a' }, { id: 'b' }]);
     await expect(tagApi.getTags()).resolves.toEqual([{ id: 'a' }, { id: 'b' }]);
+  });
+
+  test('createBatchTags 走批量端点并保留逐条汇总（NA-ORG-15）', async () => {
+    api.post.mockResolvedValue({
+      created: [{ id: 't1', name: 'a' }],
+      skipped: ['b'],
+      failed: [{ name: 'c', error: '创建失败' }],
+    });
+    tagAdapter.createBatchTags.mockResolvedValue([]);
+
+    const result = await tagApi.createBatchTags(['a', 'b', 'c']);
+
+    expect(api.post).toHaveBeenCalledWith('/notes/tags/batch/', {
+      names: ['a', 'b', 'c'],
+    });
+    expect(result).toEqual({
+      success: false,
+      data: [{ id: 't1', name: 'a' }],
+      skipped: ['b'],
+      failed: [{ name: 'c', error: '创建失败' }],
+    });
+    expect(tagAdapter.createBatchTags).toHaveBeenCalledWith(
+      ['a', 'b', 'c'],
+      'current_user',
+    );
+  });
+
+  test('createBatchTags 全部成功时 success 为 true', async () => {
+    api.post.mockResolvedValue({
+      created: [{ id: 't1', name: 'a' }],
+      skipped: [],
+      failed: [],
+    });
+    tagAdapter.createBatchTags.mockResolvedValue([]);
+
+    await expect(tagApi.createBatchTags(['a'])).resolves.toMatchObject({
+      success: true,
+      data: [{ id: 't1', name: 'a' }],
+    });
   });
 
 

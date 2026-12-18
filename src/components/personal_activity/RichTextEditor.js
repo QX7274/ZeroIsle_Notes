@@ -171,6 +171,9 @@ const RichTextEditor = ({
             style={[styles.imageContainer, { width: imageSize, height: imageSize }]}
             onPress={() => setSelectedImageIndex(index)}
             onLongPress={() => removeImage(index)}
+            accessibilityRole="button"
+            accessibilityLabel={`查看图片 ${index + 1}`}
+            accessibilityHint="长按可移除图片"
           >
             <Image
               source={{ uri: image.thumbnail_url || image.url || image.uri }}
@@ -180,6 +183,8 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={styles.removeButton}
               onPress={() => removeImage(index)}
+              accessibilityRole="button"
+              accessibilityLabel={`移除图片 ${index + 1}`}
             >
               <Icon name="close" size={16} color="#fff" />
             </TouchableOpacity>

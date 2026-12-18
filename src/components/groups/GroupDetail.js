@@ -1,9 +1,8 @@
 ﻿/**
- * 缇ょ粍璇︽儏缁勪欢
+ * 群组详情组件
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   ScrollView,
   Share,
   StyleSheet,
@@ -15,21 +14,24 @@ import { useDispatch, useSelector } from 'react-redux';
 import { Button, Dialog, Divider, Menu, Portal, Text } from 'react-native-paper';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { ErrorState } from '../../components/common';
+import { ScreenState, resolveStateMessage } from '../../components/common';
 import { COLORS } from '../../utils/constants/colors';
 import { SPACING } from '../../utils/constants/dimensions';
-import networkErrorService from '../../services/networkErrorService';
 import {
+  deleteGroup,
   fetchGroupDetail,
   fetchGroupMembers,
+  fetchGroups,
   generateJoinCode,
   leaveGroup,
   setCurrentGroup,
   selectCurrentGroup,
   selectGroups,
   selectGroupMembers,
-  selectGroupsError,
-  selectGroupsLoading,
+  selectGroupDetailError,
+  selectGroupDetailStatus,
+  selectGroupMembersError,
+  selectGroupMembersStatus,
   selectJoinCode,
   selectJoinCodeExpiresAt,
 } from '../../redux/slices/groupsSlice';
@@ -41,36 +43,31 @@ const GroupDetail = ({ groupId }) => {
   const group = useSelector(selectCurrentGroup);
   const groups = useSelector(selectGroups);
   const members = useSelector(selectGroupMembers);
-  const isLoading = useSelector(selectGroupsLoading);
-  const error = useSelector(selectGroupsError);
+  const detailStatus = useSelector(selectGroupDetailStatus);
+  const detailError = useSelector(selectGroupDetailError);
+  const membersStatus = useSelector(selectGroupMembersStatus);
+  const membersError = useSelector(selectGroupMembersError);
   const joinCode = useSelector(selectJoinCode);
   const joinCodeExpiresAt = useSelector(selectJoinCodeExpiresAt);
 
   const [menuVisible, setMenuVisible] = useState(false);
   const [joinCodeDialogVisible, setJoinCodeDialogVisible] = useState(false);
   const [leaveDialogVisible, setLeaveDialogVisible] = useState(false);
+  const [dissolveDialogVisible, setDissolveDialogVisible] = useState(false);
   const [inlineStatus, setInlineStatus] = useState('');
   const [inlineStatusTone, setInlineStatusTone] = useState('info');
   const [isGeneratingJoinCode, setIsGeneratingJoinCode] = useState(false);
   const [isLeavingGroup, setIsLeavingGroup] = useState(false);
+  const [isDissolvingGroup, setIsDissolvingGroup] = useState(false);
   const [isSharingJoinCode, setIsSharingJoinCode] = useState(false);
   const [isStartingShare, setIsStartingShare] = useState(false);
   const [isRefreshingGroup, setIsRefreshingGroup] = useState(false);
   const startShareResetTimerRef = useRef(null);
-  const interactionBusy = isLoading || isRefreshingGroup || isGeneratingJoinCode || isSharingJoinCode || isLeavingGroup;
-  const detailState = isLoading && !group ? 'loading' : error && !group ? 'error' : !group ? 'empty' : 'ready';
-  const isNetworkLikeError = (value) => {
-    const message = String(value || '');
-    return (
-      message.toLowerCase().includes('network error')
-      || message.includes('网络')
-      || message.includes('离线')
-      || message.includes('无缓存')
-      || message.includes('offline')
-    );
-  };
-  const showErrorState = Boolean(error) && !group && !isNetworkLikeError(error);
-  const showNetworkFallback = Boolean(error) && !group && isNetworkLikeError(error);
+  const isFetchingDetail = detailStatus === 'loading';
+  const detailLoading = detailStatus === 'idle' || isFetchingDetail;
+  const interactionBusy = isFetchingDetail || isRefreshingGroup || isGeneratingJoinCode || isSharingJoinCode || isLeavingGroup || isDissolvingGroup;
+  const showErrorState = detailStatus === 'failed' && !group;
+  const detailState = detailLoading && !group ? 'loading' : showErrorState ? 'error' : !group ? 'empty' : 'ready';
   const localGroupFromList = groups.find((item) => String(item?.id) === String(groupId) && item?.local_only);
   const localGroup = localGroupFromList || (
     String(group?.id || '') === String(groupId || '') && group?.local_only
@@ -94,17 +91,6 @@ const GroupDetail = ({ groupId }) => {
       startShareResetTimerRef.current = null;
     }
   }, []);
-
-  useEffect(() => {
-    if (!error || group || !isNetworkLikeError(error)) {
-      return;
-    }
-
-    networkErrorService.handleApiError(new Error(String(error)), {
-      context: '加载群组详情',
-      customMessage: '网络连接失败，无法加载群组详情',
-    });
-  }, [error, group]);
 
   const loadGroupData = async () => {
     if (isRefreshingGroup || isGeneratingJoinCode || isLeavingGroup || isSharingJoinCode) {
@@ -243,8 +229,44 @@ const GroupDetail = ({ groupId }) => {
     setLeaveDialogVisible(true);
   };
 
+  const handleOpenDissolveDialog = () => {
+    if (interactionBusy) {
+      return;
+    }
+    setMenuVisible(false);
+    setDissolveDialogVisible(true);
+  };
+
+  const closeDissolveDialog = () => {
+    if (!isDissolvingGroup) {
+      setDissolveDialogVisible(false);
+    }
+  };
+
+  const handleDissolveGroup = () => {
+    if (isDissolvingGroup) {
+      return;
+    }
+    setIsDissolvingGroup(true);
+    dispatch(deleteGroup(groupId))
+      .unwrap()
+      .then(() => {
+        setDissolveDialogVisible(false);
+        navigation.goBack();
+        dispatch(fetchGroups());
+      })
+      .catch((requestError) => {
+        setInlineStatus(requestError || '解散群组失败，请稍后重试');
+        setInlineStatusTone('error');
+      })
+      .finally(() => {
+        setIsDissolvingGroup(false);
+      });
+  };
+
   const canGenerateJoinCode = !isLocalGroup && Boolean(group?.can_generate_join_code);
   const canInviteMembers = !isLocalGroup && Boolean(group?.can_invite);
+  const isCreator = !isLocalGroup && Boolean(group?.is_creator);
   const shouldShowShareAction = !isLocalGroup;
   const refreshButtonLabel = isLocalGroup ? '查看草稿状态' : '刷新';
   const draftStatusText = isLocalGroup ? '本地离线草稿，当前仅保留详情浏览与删除草稿操作。' : '';
@@ -270,33 +292,43 @@ const GroupDetail = ({ groupId }) => {
     return new Date(dateString).toLocaleString();
   };
 
-  if (isLoading && !group) {
+  if (detailLoading && !group) {
     return (
-      <View style={styles.centerContainer} testID="state.group.detail.loading">
-        <ActivityIndicator size="large" color={COLORS.PRIMARY} />
-      </View>
+      <ScreenState
+        status="loading"
+        scope="groups.detail"
+        loadingText="正在加载群组详情..."
+        testID="state.group.detail.loading"
+      />
     );
   }
 
   if (showErrorState) {
-    return <ErrorState message={error} onRetry={loadGroupData} testID="state.group.detail.error" />;
-  }
-
-  if (showNetworkFallback) {
     return (
-      <View style={styles.centerContainer} testID="state.group.detail.networkFallback">
-        <ActivityIndicator size="large" color={COLORS.PRIMARY} />
-        <Text style={styles.networkFallbackTitle}>群组信息暂时不可用</Text>
-        <Text style={styles.networkFallbackText}>已使用统一网络提示，稍后可重试加载。</Text>
-        <Button mode="contained" onPress={loadGroupData} style={styles.networkFallbackButton} testID="action.group.detail.retryNetwork">
-          重试
-        </Button>
-      </View>
+      <ScreenState
+        status="error"
+        scope="groups.detail"
+        title="群组详情加载失败"
+        message={resolveStateMessage(detailError, '请稍后重试')}
+        onRetry={loadGroupData}
+        testID="state.group.detail.error"
+      />
     );
   }
 
   if (!group) {
-    return <ErrorState message="无法加载群组信息" onRetry={loadGroupData} testID="state.group.detail.empty" />;
+    return (
+      <ScreenState
+        status="empty"
+        scope="groups.detail"
+        icon="account-group"
+        title="群组不存在或已被删除"
+        message="群组可能已解散，或你已不在该群组中。"
+        actionLabel="重新加载"
+        onAction={loadGroupData}
+        testID="state.group.detail.empty"
+      />
+    );
   }
 
   return (
@@ -357,6 +389,9 @@ const GroupDetail = ({ groupId }) => {
                 style={styles.menuButton}
                 onPress={handleOpenMenu}
                 disabled={interactionBusy}
+                accessibilityRole="button"
+                accessibilityLabel="打开群组菜单"
+                accessibilityState={{ expanded: menuVisible, disabled: interactionBusy }}
                 testID="action.group.openMenu"
               >
                 <Icon name="dots-vertical" size={24} color={COLORS.TEXT_PRIMARY} />
@@ -382,14 +417,25 @@ const GroupDetail = ({ groupId }) => {
               />
             ) : null}
             {canGenerateJoinCode || canInviteMembers ? <Divider /> : null}
-            <Menu.Item
-              onPress={handleOpenLeaveDialog}
-              title={isLocalGroup ? '删除草稿' : '离开群组'}
-              leadingIcon="exit-to-app"
-              titleStyle={{ color: COLORS.ERROR }}
-              testID="action.group.menu.leaveGroup"
-              disabled={interactionBusy}
-            />
+            {isCreator ? (
+              <Menu.Item
+                onPress={handleOpenDissolveDialog}
+                title="解散群组"
+                leadingIcon="delete-forever"
+                titleStyle={{ color: COLORS.ERROR }}
+                testID="action.group.menu.dissolveGroup"
+                disabled={interactionBusy}
+              />
+            ) : (
+              <Menu.Item
+                onPress={handleOpenLeaveDialog}
+                title={isLocalGroup ? '删除草稿' : '离开群组'}
+                leadingIcon="exit-to-app"
+                titleStyle={{ color: COLORS.ERROR }}
+                testID="action.group.menu.leaveGroup"
+                disabled={interactionBusy}
+              />
+            )}
           </Menu>
         </View>
 
@@ -412,9 +458,9 @@ const GroupDetail = ({ groupId }) => {
             icon="refresh"
             style={[styles.actionButton, !shouldShowShareAction ? styles.singleActionButton : null]}
             onPress={loadGroupData}
-            loading={isLoading || isRefreshingGroup}
+            loading={isFetchingDetail || isRefreshingGroup}
             testID="action.group.refresh"
-            disabled={isLoading || isRefreshingGroup || isLeavingGroup || isGeneratingJoinCode || isSharingJoinCode}
+            disabled={isFetchingDetail || isRefreshingGroup || isLeavingGroup || isGeneratingJoinCode || isSharingJoinCode}
           >
             {refreshButtonLabel}
           </Button>
@@ -422,7 +468,17 @@ const GroupDetail = ({ groupId }) => {
 
         <View style={[styles.membersContainer, styles.glassBlock]}>
           <Text style={styles.sectionTitle}>成员列表</Text>
-          <MemberList members={members} groupId={groupId} />
+          <MemberList
+            members={members}
+            groupId={groupId}
+            status={membersStatus}
+            error={membersError}
+            onRetry={() => {
+              if (membersStatus !== 'loading') {
+                dispatch(fetchGroupMembers(groupId));
+              }
+            }}
+          />
         </View>
       </ScrollView>
 
@@ -464,6 +520,22 @@ const GroupDetail = ({ groupId }) => {
             </Button>
           </Dialog.Actions>
         </Dialog>
+        <Dialog
+          visible={dissolveDialogVisible}
+          onDismiss={closeDissolveDialog}
+          testID="dialog.group.dissolveConfirm"
+        >
+          <Dialog.Title>解散群组</Dialog.Title>
+          <Dialog.Content>
+            <Text>{`确定要解散“${group.name}”群组吗？解散后所有成员将无法继续访问该群组。`}</Text>
+          </Dialog.Content>
+          <Dialog.Actions>
+            <Button onPress={closeDissolveDialog} testID="action.group.cancelDissolve" disabled={isDissolvingGroup}>取消</Button>
+            <Button onPress={handleDissolveGroup} mode="contained" buttonColor={COLORS.ERROR} testID="action.group.confirmDissolve" loading={isDissolvingGroup} disabled={isDissolvingGroup}>
+              解散
+            </Button>
+          </Dialog.Actions>
+        </Dialog>
       </Portal>
     </View>
   );
@@ -476,26 +548,6 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: SPACING.MEDIUM,
-  },
-  centerContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  networkFallbackTitle: {
-    marginTop: SPACING.MEDIUM,
-    fontSize: 18,
-    fontWeight: '700',
-    color: COLORS.TEXT_PRIMARY,
-  },
-  networkFallbackText: {
-    marginTop: SPACING.SMALL,
-    fontSize: 14,
-    color: COLORS.TEXT_SECONDARY,
-    textAlign: 'center',
-  },
-  networkFallbackButton: {
-    marginTop: SPACING.MEDIUM,
   },
   inlineStatusBanner: {
     marginBottom: SPACING.MEDIUM,

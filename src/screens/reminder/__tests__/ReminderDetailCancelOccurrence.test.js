@@ -19,6 +19,8 @@ describe('ReminderDetail cancel occurrence', () => {
     expect(apiSource).toContain('export const cancelOccurrence');
     expect(apiSource).toContain('API_ENDPOINTS.REMINDER.CANCEL_OCCURRENCE(id)');
     expect(apiSource).toContain("scope: 'this_instance'");
+    // 后端读取 original_occurrence_date；cancellation_date 仅作兼容保留（AUD-D-001）
+    expect(apiSource).toContain('original_occurrence_date: occurrenceDate');
     expect(apiSource).toContain('cancellation_date: occurrenceDate');
   });
 

@@ -126,8 +126,8 @@ describe('resolveListSortPolicy 排序可下推判定', () => {
     expect(resolveListSortPolicy('updated_desc').reason).toContain('最近访问');
   });
 
-  test('title / type / size 排序不可下推，保持一次性全量 + JS 排序', () => {
-    ['title_asc', 'title_desc', 'type', 'size_desc', 'size_asc'].forEach((option) => {
+  test('title / type / size / manual 排序不可下推，保持一次性全量 + JS 排序', () => {
+    ['title_asc', 'title_desc', 'type', 'size_desc', 'size_asc', 'manual'].forEach((option) => {
       const policy = resolveListSortPolicy(option);
       expect(policy.paginated).toBe(false);
       expect(policy.sort).toBeNull();

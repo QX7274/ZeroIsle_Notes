@@ -486,13 +486,17 @@ SIMPLE_JWT = {
     'TOKEN_TYPE_CLAIM': 'token_type',
 }
 
+# Channels/协作状态共用的 Redis 端点：RedisService 读取这两个设置，
+# 不能只让 CHANNEL_LAYERS 吃环境变量，否则二者可能连到不同实例。
+REDIS_HOST = os.environ.get('REDIS_HOST', '127.0.0.1')
+REDIS_PORT = int(os.environ.get('REDIS_PORT', 6379))
+
 # Channels配置
 CHANNEL_LAYERS = {
     'default': {
         'BACKEND': 'channels_redis.core.RedisChannelLayer',
         'CONFIG': {
-            "hosts": [(os.environ.get('REDIS_HOST', '127.0.0.1'),
-                      int(os.environ.get('REDIS_PORT', 6379)))],
+            "hosts": [(REDIS_HOST, REDIS_PORT)],
         },
     },
 }

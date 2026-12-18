@@ -2,8 +2,10 @@
  * 同步设置屏幕
  * 用于配置同步策略与查看同步状态
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Switch, TouchableOpacity, Modal } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { formatDistanceToNow, format } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
@@ -12,8 +14,10 @@ import { configService } from '../../services/app/configService';
 import { networkService } from '../../services/network/networkService';
 import networkErrorService from '../../services/networkErrorService';
 import { logService } from '../../utils/logService';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const SyncSettingsScreen = ({ navigation }) => {
+  const insets = useSafeAreaInsets();
   const [syncConfig, setSyncConfig] = useState({
     autoSync: true,
     syncInterval: 30,
@@ -121,7 +125,8 @@ const SyncSettingsScreen = ({ navigation }) => {
         if (nextConfig.autoSync) {
           syncService.setAutoSyncInterval(nextConfig.syncInterval);
         } else {
-          syncService.stopAutoSync();
+          // AUD-F-005：syncService 没有 stopAutoSync()，用 0 间隔关闭定时器。
+          syncService.setAutoSyncInterval(0);
         }
       }
 
@@ -163,7 +168,7 @@ const SyncSettingsScreen = ({ navigation }) => {
   };
 
   const renderDialog = () => (
-    <Modal visible={dialogState.visible} transparent animationType="fade" onRequestClose={closeDialog}>
+    <Modal visible={dialogState.visible} transparent animationType={modalAnimationType('fade')} onRequestClose={closeDialog}>
       <View style={styles.dialogOverlay}>
         <View style={styles.dialogCard}>
           <View
@@ -218,7 +223,7 @@ const SyncSettingsScreen = ({ navigation }) => {
   };
 
   return (
-    <ScrollView style={styles.container} testID={`state.settings.sync.state.${pageState}`}>
+    <ScrollView style={styles.container} contentContainerStyle={{ paddingTop: Math.max(insets.top, 12) }} testID={`state.settings.sync.state.${pageState}`}>
       <View testID="state.settings.sync.visibility.visible" />
       <View testID={`state.settings.sync.online.${syncStatus.isOnline ? 'on' : 'off'}`} />
       <View testID={`state.settings.sync.autoSync.${syncConfig.autoSync ? 'on' : 'off'}`} />
@@ -275,6 +280,10 @@ const SyncSettingsScreen = ({ navigation }) => {
             <TouchableOpacity
               style={styles.intervalButton}
               onPress={() => updateConfig('syncInterval', Math.max(5, syncConfig.syncInterval - 5))}
+              disabled={syncConfig.syncInterval <= 5}
+              accessibilityRole="button"
+              accessibilityLabel="减少同步间隔"
+              accessibilityState={{ disabled: syncConfig.syncInterval <= 5 }}
               testID="action.settings.sync.decreaseInterval"
             >
               <Icon name="minus" size={18} color="#1D4ED8" />
@@ -283,6 +292,10 @@ const SyncSettingsScreen = ({ navigation }) => {
             <TouchableOpacity
               style={styles.intervalButton}
               onPress={() => updateConfig('syncInterval', Math.min(120, syncConfig.syncInterval + 5))}
+              disabled={syncConfig.syncInterval >= 120}
+              accessibilityRole="button"
+              accessibilityLabel="增加同步间隔"
+              accessibilityState={{ disabled: syncConfig.syncInterval >= 120 }}
               testID="action.settings.sync.increaseInterval"
             >
               <Icon name="plus" size={18} color="#1D4ED8" />
@@ -529,4 +542,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default SyncSettingsScreen;
+export default withHorizontalSafeArea(SyncSettingsScreen);

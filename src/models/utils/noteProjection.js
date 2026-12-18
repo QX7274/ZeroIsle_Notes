@@ -83,6 +83,10 @@ const NOTE_SUMMARY_FIELDS = Object.freeze([
   'canvasStyle',
   'is_pinned',
   'syncStatus',
+  // NA-EXT-06：列表卡片展示「加密/待解锁」徽标；小标量字段，不读密文正文。
+  'is_encrypted',
+  'encryptionVersion',
+  'is_public',
 ]);
 
 /** metadata 中可能声明正文体积的键（写入方约定，按优先级排列） */
@@ -228,6 +232,8 @@ function toNoteSummary(note) {
   summary.previewText = resolvePreviewText(metadata);
   summary.hasPages = resolveMetadataFlag(metadata, 'hasPages');
   summary.hasStrokeData = resolveMetadataFlag(metadata, 'hasStrokeData');
+  // 加密笔记在本设备解不开时的标记（metadata.encryption_locked），供列表显示「待解锁」。
+  summary.isEncryptionLocked = Boolean(metadata && metadata.encryption_locked === true);
 
   // 惰性兜底：只有调用方显式调用时才读取这一条的正文；
   // 定义为非枚举，保证 JSON.stringify / 展开运算符不会意外触发正文读取。

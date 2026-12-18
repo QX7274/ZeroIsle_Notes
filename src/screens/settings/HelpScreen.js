@@ -1,6 +1,7 @@
 /**
  * 帮助与反馈屏幕
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState } from 'react';
 import {
   View,
@@ -324,7 +325,7 @@ const HelpScreen = ({ navigation }) => {
       <Modal
         visible={dialogState.visible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeDialog}
       >
         <View style={styles.dialogOverlay}>

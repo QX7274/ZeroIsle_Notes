@@ -17,6 +17,7 @@ from knowledge_base.serializers import (
     KnowledgeBaseBuildSerializer,
     KnowledgeBaseImportMarkdownSerializer,
     KnowledgeBaseMemberSerializer,
+    KnowledgeBaseMemberAddSerializer,
 )
 from knowledge_base.services import (
     KnowledgeBaseManagementService,
@@ -26,7 +27,6 @@ from knowledge_base.services import (
 )
 from common.permissions import IsOwnerOrReadOnly
 from common.pagination import StandardResultsSetPagination
-from django.contrib.auth import get_user_model
 from collections import defaultdict
 from users.mongodb_models import User as MongoUser
 from knowledge_graph.mongodb_models import KnowledgeNode, KnowledgeEdge
@@ -34,8 +34,6 @@ from knowledge_graph.serializers.node import (
     KnowledgeNodeSerializer,
     KnowledgeNodeListSerializer,
 )
-
-User = get_user_model()
 
 
 def resolve_mongo_user(request):
@@ -110,6 +108,12 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
             return KnowledgeBaseCreateSerializer
         return self.serializer_class
 
+    def get_serializer_context(self):
+        """把当前请求的 Mongo 用户注入序列化器，用于输出 my_role。"""
+        context = super().get_serializer_context()
+        context['mongo_user'] = resolve_mongo_user(self.request)
+        return context
+
     def get_object(self):
         """mongoengine QuerySet 不支持 DRF 的 get_object_or_404（无 model 属性）。"""
         from django.http import Http404
@@ -140,44 +144,89 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
         service = KnowledgeBaseManagementService()
         service.delete_knowledge_base(instance.id, mongo_user)
 
-    @action(detail=True, methods=['get'], url_path='members', serializer_class=KnowledgeBaseMemberSerializer)
-    def list_members(self, request, pk=None):
-        """列出知识库的所有成员。"""
+    @action(detail=True, methods=['get', 'post'], url_path='members',
+            serializer_class=KnowledgeBaseMemberSerializer)
+    def members(self, request, pk=None):
+        """成员列表 / 添加成员。
+
+        DRF 的两个 @action 若共用同一 url_path（此前 GET 与 POST 分开定义），
+        路由会生成两条相同正则，先注册的那条吃掉路径，另一方法恒 405。
+        因此这里按 request.method 分派到内部实现。
+        """
+        if request.method == 'POST':
+            return self._add_member(request)
+        return self._list_members(request)
+
+    def _list_members(self, request):
         kb = self.get_object()
-        serializer = self.get_serializer(kb.members, many=True)
+        serializer = KnowledgeBaseMemberSerializer(kb.members, many=True)
         return Response(serializer.data)
 
-    @action(detail=True, methods=['post'], url_path='members', serializer_class=KnowledgeBaseMemberSerializer)
-    def add_member(self, request, pk=None):
-        """向知识库添加一个新成员。"""
+    def _add_member(self, request):
+        """向知识库添加一个新成员。
+
+        支持 user_id 或 username 定位用户；权限由服务层按所有者/管理员判定。
+        """
         kb = self.get_object()
-        serializer = self.get_serializer(data=request.data)
+        mongo_user = resolve_mongo_user(request)
+        if mongo_user is None:
+            return Response(
+                {'detail': '当前用户未完成 Mongo 用户镜像，无法管理成员'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = KnowledgeBaseMemberAddSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        user_id_to_add = serializer.validated_data['user']['id']
-        role_to_add = serializer.validated_data.get('role', 'viewer')
+        user_id_to_add = (serializer.validated_data.get('user_id') or '').strip()
+        username_to_add = (serializer.validated_data.get('username') or '').strip()
+
+        target_user = None
+        if user_id_to_add:
+            try:
+                target_user = MongoUser.objects(id=user_id_to_add).first()
+            except Exception:
+                # 非 UUID 的输入按「用户不存在」处理，不让格式错误变成 500。
+                target_user = None
+        if target_user is None and username_to_add:
+            target_user = MongoUser.objects(username=username_to_add).first()
+        if target_user is None:
+            return Response({'detail': '指定的用户不存在'}, status=status.HTTP_404_NOT_FOUND)
 
         service = KnowledgeBaseManagementService()
         try:
             updated_kb = service.add_member(
                 kb=kb,
-                adding_user=request.user,
-                user_to_add_id=user_id_to_add,
-                role=role_to_add,
+                adding_user=mongo_user,
+                user_to_add_id=str(target_user.id),
+                role=serializer.validated_data.get('role', 'viewer'),
                 request=request
             )
-            response_serializer = self.get_serializer(updated_kb.members, many=True)
+            response_serializer = KnowledgeBaseMemberSerializer(updated_kb.members, many=True)
             return Response(response_serializer.data, status=status.HTTP_201_CREATED)
-        except (PermissionError, ValueError) as e:
+        except PermissionError as e:
             return Response({'detail': str(e)}, status=status.HTTP_403_FORBIDDEN)
-        except User.DoesNotExist:
-            return Response({'detail': '指定的用户不存在'}, status=status.HTTP_404_NOT_FOUND)
+        except ValueError as e:
+            return Response({'detail': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-    @action(detail=True, methods=['put'], url_path='members/(?P<user_id>[^/.]+)', serializer_class=KnowledgeBaseMemberSerializer)
-    def update_member(self, request, pk=None, user_id=None):
-        """更新知识库成员的角色。"""
+    @action(detail=True, methods=['put', 'delete'], url_path='members/(?P<user_id>[^/.]+)',
+            serializer_class=KnowledgeBaseMemberSerializer)
+    def member_detail(self, request, pk=None, user_id=None):
+        """更新成员角色 / 移除成员（同一路径的 PUT 与 DELETE）。"""
+        if request.method == 'DELETE':
+            return self._delete_member(request, user_id)
+        return self._update_member(request, user_id)
+
+    def _update_member(self, request, user_id):
         kb = self.get_object()
-        serializer = self.get_serializer(data=request.data, partial=True)
+        mongo_user = resolve_mongo_user(request)
+        if mongo_user is None:
+            return Response(
+                {'detail': '当前用户未完成 Mongo 用户镜像，无法管理成员'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        serializer = KnowledgeBaseMemberSerializer(data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         new_role = serializer.validated_data.get('role')
 
@@ -188,31 +237,40 @@ class KnowledgeBaseViewSet(viewsets.ModelViewSet):
         try:
             updated_kb = service.update_member_role(
                 kb=kb,
-                updating_user=request.user,
+                updating_user=mongo_user,
                 user_to_update_id=user_id,
                 new_role=new_role,
                 request=request
             )
-            response_serializer = self.get_serializer(updated_kb.members, many=True)
+            response_serializer = KnowledgeBaseMemberSerializer(updated_kb.members, many=True)
             return Response(response_serializer.data)
-        except (PermissionError, ValueError) as e:
+        except PermissionError as e:
             return Response({'detail': str(e)}, status=status.HTTP_403_FORBIDDEN)
+        except ValueError as e:
+            return Response({'detail': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-    @action(detail=True, methods=['delete'], url_path='members/(?P<user_id>[^/.]+)')
-    def delete_member(self, request, pk=None, user_id=None):
-        """从知识库中移除一个成员。"""
+    def _delete_member(self, request, user_id):
         kb = self.get_object()
+        mongo_user = resolve_mongo_user(request)
+        if mongo_user is None:
+            return Response(
+                {'detail': '当前用户未完成 Mongo 用户镜像，无法管理成员'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         service = KnowledgeBaseManagementService()
         try:
             service.remove_member(
                 kb=kb,
-                removing_user=request.user,
+                removing_user=mongo_user,
                 user_to_remove_id=user_id,
                 request=request
             )
             return Response(status=status.HTTP_204_NO_CONTENT)
-        except (PermissionError, ValueError) as e:
+        except PermissionError as e:
             return Response({'detail': str(e)}, status=status.HTTP_403_FORBIDDEN)
+        except ValueError as e:
+            return Response({'detail': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=['post'], serializer_class=KnowledgeBaseBuildSerializer)
     def build(self, request, pk=None):

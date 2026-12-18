@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import { Platform, LogBox, View, Text, TouchableOpacity, Modal, StyleSheet } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -159,7 +160,7 @@ const SafeDateTimePicker = ({
         transparent={true}
         visible={fallbackVisible}
         onRequestClose={handleFallbackCancel}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         testID="modal.dateTimePickerFallback"
       >
         <View style={styles.modalOverlay}>
@@ -205,7 +206,7 @@ const SafeDateTimePicker = ({
       <Modal
         transparent
         visible={internalVisible}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={handleFallbackCancel}
         testID="modal.dateTimePickerFallback"
       >

@@ -1,91 +1,45 @@
 # 离线服务
 
-本目录包含零屿笔记应用的离线相关服务，用于提供离线模式下的功能支持和数据管理。项目已完全迁移到 MongoDB，不再使用 SQLite 或 AsyncStorage。
+客户端离线能力基于 **Realm 本地库 + 离线队列**，MongoDB 只存在于服务端，客户端通过
+后端 REST API（`src/services/api`）访问，不保存、也不应当出现任何数据库连接串或账号。
+
+## 数据边界
+
+- **本地**：Realm（笔记、画布、标签、分类、离线队列等），可离线读写。
+- **服务端**：MongoDB，仅由 Django 后端连接。
+- **客户端**：不直连 MongoDB，没有 Atlas URI、用户名或密码配置。
+
+> 旧版本 README 曾写入 Atlas 连接串并宣称「客户端使用 MongoDB 存储」，与当前实现不符，
+> 已删除；如看到历史文档中的 Atlas URI 片段，以本文件为准。
 
 ## 文件结构
 
-- **infiniteCanvasStorage.js**: 无限画布存储服务，提供基于 MongoDB 的无限画布数据存储和同步功能
-- **offlineStorage.js**: 离线存储服务，提供基于 MongoDB 的通用离线数据存储和同步功能
+- **getNotes.js**：离线笔记查询与 owner 解析（`resolveLocalOwnerId` 等）。
+- **infiniteCanvasStorage.js**：基于 Realm `canvases` 集合的画布存取（创建/获取/保存/删除）。
+- **offlineSyncService.js**：离线同步服务，负责网络恢复监听、定时同步、同步队列与失败重试。
+- **index.js**：统一导出 `infiniteCanvasStorage` 与 `offlineSyncService`。
 
-## MongoDB 配置
+## 能力现状（以代码为准）
 
-项目使用 MongoDB Atlas 作为云数据库服务：
+已实现：
 
-- **连接 URL**: `mongodb+srv://qianxin7274:<password>@cluster0.lo5ybvq.mongodb.net/`
-- **数据库名**: `ZeroIsle_Notes`
-- **集合名**:
-  - `infinite_canvas`: 存储无限画布数据
-  - `notes`: 存储笔记数据
-  - `categories`: 存储分类数据
-  - `tags`: 存储标签数据
-  - `reminders`: 存储提醒数据
-  - `settings`: 存储设置数据
-  - `files`: 存储文件数据
+- 离线画布/笔记的本地存取（Realm）。
+- 网络恢复与定时触发的同步（`offlineSyncService`，间隔与开关来自配置：`sync.interval` 默认 5 分钟，`sync.autoSync === false` 时不定时启动）。
+- 同步队列、同步中状态与失败重试：
+  - `OfflineQueue` 成功后标 `synced`，同 `clientOpId`（或无 `clientOpId` 时同实体+操作）的待处理重复项一并收敛；失败累加 `retry_count`，最多自动重试 3 次后退避结束并标 `failed`，之后需在同步失败面板手动重试。
+  - `SyncInfo` 成功后标 `synced` 并从内存队列移除；`cleanSyncQueue` 只清理 7 天前的已同步项。
+- 同步状态查询 `getSyncStatus()`（初始化、同步中、上次同步时间、队列长度、在线与自动同步开关）。UI 通过 `useSyncStatus` 定时轮询并读取失败明细；本服务**没有**推送式同步状态事件。
 
-## 主要功能
+实际重放范围（以 `processOfflineQueue` / `processSyncItem` 为准）：
 
-### 离线存储服务 (offlineStorage.js)
+- `OfflineQueue`：`note` 走 `/sync/notes/`；`attachment` 上传文件本体并补一条笔记快照；`annotation` 走注释 REST（含本地 id→服务端 UUID 映射）。其他实体类型显式抛错并保留在队列，不再写本地后伪装成功。
+- `SyncInfo`：仅 `tag` 有真实 REST 重放（按名称解析服务端 UUID）；其他类型显式失败。
 
-离线存储服务提供以下主要功能：
+未实现 / 不在本目录：
 
-- **离线数据存储**: 使用MongoDB Atlas存储应用数据，支持离线访问
-- **存储管理**: 管理离线存储空间和数据清理
-- **数据同步**: 在网络恢复时自动同步数据到MongoDB
-- **离线笔记**: 在离线状态下创建和编辑笔记
-- **离线分类**: 在离线状态下创建和编辑分类
-- **离线标签**: 在离线状态下创建和编辑标签
-- **离线提醒**: 在离线状态下创建和编辑提醒
-
-### 无限画布存储服务 (infiniteCanvasStorage.js)
-
-无限画布存储服务提供以下主要功能：
-
-- **画布数据存储**: 使用MongoDB Atlas存储无限画布数据
-- **离线访问**: 支持在离线状态下访问和编辑画布
-- **数据同步**: 在网络恢复时自动同步画布数据到MongoDB
-- **画布管理**: 创建、获取、更新和删除画布
-- **图层管理**: 管理画布中的图层
-- **元素管理**: 管理画布中的元素
-
-### 离线同步服务 (offlineSyncService.js)
-
-离线同步服务提供以下主要功能：
-
-- **数据同步**: 在网络恢复时同步离线数据
-- **冲突解决**: 处理离线编辑与服务器数据的冲突
-- **同步队列**: 管理待同步的操作队列
-- **重试机制**: 处理同步失败的情况
-- **增量同步**: 只同步变更的数据，减少数据传输
-- **批量同步**: 批量处理同步操作，提高效率
-- **同步状态**: 提供同步状态的监控和通知
-
-## 离线AI模型
-
-离线AI服务使用以下类型的模型：
-
-- **轻量级NLP模型**: 用于文本分析和处理
-- **小型分类模型**: 用于内容分类和标签生成
-- **压缩摘要模型**: 用于生成内容摘要
-- **语言检测模型**: 用于检测文本语言
-
-## 离线存储策略
-
-离线存储服务使用以下存储策略：
-
-- **必要数据优先**: 优先存储用户必需的数据
-- **最近访问优先**: 优先存储最近访问的数据
-- **用户指定优先**: 允许用户指定需要离线存储的数据
-- **增量同步**: 只同步变更的数据，减少数据传输
-- **智能预取**: 预测并预先下载用户可能需要的数据
-
-## 与其他服务的交互
-
-离线服务与以下服务有交互：
-
-- **网络服务**: 检测网络状态，决定是否启用离线模式
-- **同步服务**: 在网络恢复时同步离线数据
-- **AI服务**: 在在线状态下使用更强大的AI功能
-- **数据库服务**: 管理本地数据库和离线数据
+- 完整的冲突合并策略闭环（冲突字段与保留规则仍在逐步补齐）。
+- 增量同步协议、智能预取、离线 AI 模型——旧版 README 有宣称，但本目录没有对应实现。
+- 客户端直接连接 MongoDB / Atlas。
 
 ## 使用方法
 
@@ -155,10 +109,10 @@ async function deleteCanvas(canvasId) {
 }
 ```
 
-### 离线存储服务
+### 离线存储（Realm）
 
 ```javascript
-import { realmService } from '../../services/database/realmService';
+import realmService from '../../services/database/realmService';
 
 // 初始化离线存储服务
 async function initializeOfflineStorage() {
@@ -172,50 +126,24 @@ async function initializeOfflineStorage() {
   }
 }
 
-// 获取画布（兼容无限画布存储）
-async function getCanvas(canvasId) {
+// 读取本地笔记（realmService 只暴露 getRealm/objects 等，不提供 getCanvases）
+async function getAllNotes() {
   try {
-    const canvas = await realmService.getCanvas(canvasId);
-    console.log('获取画布成功:', canvas.title);
-    return canvas;
+    const realm = await realmService.getRealm();
+    const notes = realm.objects('Note');
+    console.log(`获取到 ${notes.length} 条笔记`);
+    return notes;
   } catch (error) {
-    console.error('获取画布失败:', error);
-    return null;
-  }
-}
-
-// 获取所有画布
-async function getAllCanvases() {
-  try {
-    const canvases = await realmService.getCanvases();
-    console.log(`获取到 ${canvases.length} 个画布`);
-    return canvases;
-  } catch (error) {
-    console.error('获取画布失败:', error);
+    console.error('获取笔记失败:', error);
     return [];
   }
 }
 ```
 
-
-
 ## 注意事项
 
-### MongoDB 迁移相关
-
-- 项目已完全迁移到 MongoDB Atlas，不再使用 SQLite 或 AsyncStorage
-- MongoDB Atlas 是云数据库服务，需要网络连接才能直接访问
-- 离线功能通过在本地缓存数据并在网络恢复时同步到 MongoDB 实现
-- 所有数据库操作都是异步的，使用 `async/await` 处理
-- 数据同步在后台进行，不阻塞用户界面
-
-### 离线功能相关
-
-- 处理离线编辑与服务器数据的冲突，提供冲突解决机制
-- 提供离线模式的视觉指示，让用户了解当前状态
-- 添加适当的错误处理，确保应用在数据库操作失败时能够正常运行
-- 使用事件机制通知其他组件状态变化
-- 支持离线操作，确保用户在离线状态下也能操作数据
-- 提供同步状态的反馈，让用户了解同步进度
-- 处理同步失败的情况，提供重试机制
-- 考虑网络连接不稳定的情况，确保数据不会丢失
+- 所有数据库操作都是异步的，使用 `async/await` 处理。
+- 同步在后台进行，不阻塞用户界面；失败时保留队列项并按指数退避重试，最多自动重试 3 次，之后进入失败状态，避免静默丢数据。
+- 离线状态下 UI 通过 `OfflineBanner` / `SyncIndicator` 提示；联网后自动重放队列。自动重试耗尽的项不会静默消失，可在同步失败面板手动重试（`syncFailureService`）。
+- 冲突处理、跨设备往返与真实断网恢复仍需设备级验证，详见
+  `docs/测试证据索引.md` 与 `docs/风险与阻塞清单.md`。

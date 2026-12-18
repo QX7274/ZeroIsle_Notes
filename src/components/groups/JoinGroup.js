@@ -12,34 +12,33 @@ import { useNavigation } from '@react-navigation/native';
 import { Button, Text } from 'react-native-paper';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import {
-  clearGroupError,
+  clearJoinError,
   joinGroupByCode,
-  selectGroupsError,
-  selectGroupsLoading,
+  selectGroupJoinError,
+  selectGroupJoinStatus,
 } from '../../redux/slices/groupsSlice';
 import { SPACING } from '../../utils/constants/dimensions';
 import { COLORS } from '../../utils/constants/colors';
-import networkErrorService from '../../services/networkErrorService';
 
 const JoinGroup = () => {
   const dispatch = useDispatch();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const isLoading = useSelector(selectGroupsLoading);
-  const error = useSelector(selectGroupsError);
+  const joinStatus = useSelector(selectGroupJoinStatus);
+  const error = useSelector(selectGroupJoinError);
 
   const [code, setCode] = useState(['', '', '', '']);
-  const [isSubmitting, setIsSubmitting] = useState(false);
   const inputRefs = [useRef(), useRef(), useRef(), useRef()];
 
-  const joinBusy = isLoading || isSubmitting;
+  const joinBusy = joinStatus === 'loading';
   const canSubmit = code.every((digit) => !!digit) && !joinBusy;
   const filledDigits = code.filter((digit) => !!digit).length;
   const pageState = joinBusy ? 'busy' : error ? 'error' : 'ready';
   const joinStateText = joinBusy ? '正在加入群组，请稍候...' : '请输入 4 位数字加入码';
 
   useEffect(() => {
-    dispatch(clearGroupError());
+    dispatch(clearJoinError());
+    return () => dispatch(clearJoinError());
   }, [dispatch]);
 
   const handleCodeChange = (text, index) => {
@@ -61,7 +60,7 @@ const JoinGroup = () => {
   };
 
   const handleJoinGroup = () => {
-    if (isSubmitting || isLoading) {
+    if (joinBusy) {
       return;
     }
     const joinCode = code.join('');
@@ -69,23 +68,14 @@ const JoinGroup = () => {
       return;
     }
 
-    setIsSubmitting(true);
     dispatch(joinGroupByCode(joinCode))
       .unwrap()
       .then((result) => {
         navigation.replace('GroupDetail', { groupId: result.group.id });
       })
       .catch((err) => {
-        if (networkErrorService.isNetworkError(err)) {
-          networkErrorService.handleApiError(err, {
-            context: '加入群组',
-            customMessage: '网络连接失败，无法加入群组',
-          });
-          dispatch(clearGroupError());
-        }
-      })
-      .finally(() => {
-        setIsSubmitting(false);
+        // 失败留在表单并展示错误；网络错误也不再被全局提示吞掉。
+        console.error('Join group failed:', err);
       });
   };
 

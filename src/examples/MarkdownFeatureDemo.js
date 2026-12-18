@@ -273,7 +273,6 @@ const MarkdownFeatureDemo = () => {
         placeholder="开始输入你的 Markdown 内容..."
         showPreview={true}
         viewMode="split"
-        enablePerformanceMode={true}
         enableFullscreen={true}
       />
 

@@ -8,6 +8,7 @@
 
 import apiClient from './apiClient';
 import { toServerNoteId } from '../notes/noteUplink';
+import { networkService } from '../network/networkService';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -26,7 +27,8 @@ const normalizePage = (resp) => {
     return {
       items: resp.results,
       total: resp.count,
-      page: resp.current || 1,
+      // AUD-A-005：后端 StandardResultsSetPagination 返回 current_page，不是 current。
+      page: resp.current_page || resp.current || 1,
       pageSize: resp.page_size || resp.results.length,
     };
   }
@@ -104,6 +106,50 @@ export async function createAutoSave({ note, title, content }, { signal } = {}) 
     );
     return res;
   } catch (e) {
+    throw wrapError(e);
+  }
+}
+
+/**
+ * 保存前在服务端创建版本快照（NA-VER-05）。
+ *
+ * - `autoSave=true` 走 create_auto_save（is_auto_save=true，不抢占「当前版本」）；
+ * - 否则走 POST /notes/versions/（is_current=true）；
+ * - title/content 是**保存前**内容：后端只在内存里覆盖用于生成快照，不保存笔记；
+ * - 离线返回 `{created:false, reason:'offline'}`，笔记尚未上行（404）返回
+ *   `{created:false, reason:'note_not_uploaded'}`；两种情况都不阻断本地保存。
+ */
+export async function createVersion(
+  noteId,
+  { title, content, description, autoSave = false } = {},
+  { signal } = {},
+) {
+  if (!networkService.isOnline()) {
+    return { created: false, reason: 'offline' };
+  }
+
+  const payload = { note: resolveNoteId(noteId) };
+  if (title !== undefined) {
+    payload.title = title;
+  }
+  if (content !== undefined) {
+    payload.content = content;
+  }
+  if (!autoSave && description) {
+    payload.description = description;
+  }
+
+  try {
+    const res = await apiClient.post(
+      autoSave ? '/notes/versions/create_auto_save/' : '/notes/versions/',
+      payload,
+      { signal },
+    );
+    return { created: true, version: res };
+  } catch (e) {
+    if (e?.response?.status === 404) {
+      return { created: false, reason: 'note_not_uploaded' };
+    }
     throw wrapError(e);
   }
 }

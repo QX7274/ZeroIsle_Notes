@@ -8,12 +8,15 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { useDispatch } from 'react-redux';
 import { Text } from '../../components/common/Typography';
 import { createActivity, updateActivity, saveDraft } from '../../redux/slices/personalActivitySlice';
 import RichTextEditor from '../../components/personal_activity/RichTextEditor';
 import { Card } from '../../components/common';
+import { showToast } from '../../components/common/ToastHelper';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 // Style factory that depends on theme colors
 const makeStyles = (colors) => StyleSheet.create({
   container: { flex: 1 },
@@ -48,6 +51,7 @@ const FormSection = ({ title, children, styles }) => (
 );
 
 const ActivityFormScreen = ({ navigation, route }) => {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const dispatch = useDispatch();
@@ -85,7 +89,7 @@ const ActivityFormScreen = ({ navigation, route }) => {
     }
     try {
       await dispatch(saveDraft(formData)).unwrap();
-      Alert.alert('已保存', '草稿已保存成功');
+      showToast.success('草稿已保存成功');
       navigation.goBack();
     } catch (error) {
       Alert.alert('保存失败', error.message || '请稍后重试');
@@ -129,7 +133,7 @@ const ActivityFormScreen = ({ navigation, route }) => {
       keyboardVerticalOffset={Platform.OS === 'ios' ? 64 : 0}
     >
       <View style={[styles.container, { backgroundColor: colors.background }]}>
-        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingTop: Math.max(insets.top, 12) }} showsVerticalScrollIndicator={false}>
           <FormSection title={null} styles={styles}>
             <RichTextEditor
               content={formData.content}
@@ -152,4 +156,4 @@ const ActivityFormScreen = ({ navigation, route }) => {
 
 
 
-export default ActivityFormScreen;
+export default withHorizontalSafeArea(ActivityFormScreen);

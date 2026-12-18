@@ -1,16 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, StyleSheet, Alert, TextInput, Dimensions, AppState } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Alert, TextInput, AppState } from 'react-native';
 import RNFS from 'react-native-fs';
 import { useTheme } from '../../context/ThemeContext';
 import ViewerLayout from '../../components/viewer/ViewerLayout';
-import PageControl from '../../components/viewer/PageControl';
 import BookmarkPanel from '../../components/viewer/BookmarkPanel';
 import DraggableImage from '../../components/viewer/DraggableImage';
 import BackButton from '../../components/viewer/BackButton';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
 import realmService from '../../services/database/realmService';
+import notesApi from '../../services/api/notesApi';
 import LoadingIndicator, { LoadingMessages, ErrorIndicator } from '../../components/common/LoadingIndicator';
 import SaveButton, { SaveUtils } from '../../components/common/SaveButton';
+import AdvancedMarkdownPreview from '../../components/common/AdvancedMarkdownPreview';
 import fileHistoryService from '../../services/fileHistoryService';
 import { assignNoteWithPreviewMetadata } from '../../models/utils/notePreview';
 // 「最近访问」记录（WS-U）：打开既有 Markdown 笔记时单字段写 last_opened_at
@@ -20,62 +21,119 @@ function MarkdownViewer({ route, navigation }) {
   const { uri, title = 'Markdown', noteId, fromFileHistory } = route.params || {};
   const { colors } = useTheme();
 
-  // 处理返回逻辑
-  const handleGoBack = () => {
+  const exitMarkdownViewer = () => {
     if (fromFileHistory) {
-      // 从文件历史进入，返回主页
       navigation.navigate('Home');
-    } else {
-      // 正常返回上一页
-      navigation.goBack();
+      return;
     }
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate('Home');
+    }
+  };
+
+  // 处理返回逻辑（NA-MDVIEW-08）：先等待保存；失败时留在页面或明确退出。
+  const handleGoBack = async () => {
+    try {
+      if (contentRef.current !== lastSavedContentRef.current) {
+        await saveLatestRef.current?.();
+      }
+    } catch (error) {
+      console.warn('[MarkdownViewer] 返回保存失败:', error);
+      Alert.alert(
+        '保存失败',
+        'Markdown 内容尚未保存。可以留在页面重试，或仍然退出。',
+        [
+          { text: '留在页面', style: 'cancel' },
+          { text: '仍然退出', style: 'destructive', onPress: exitMarkdownViewer },
+        ],
+      );
+      return;
+    }
+    exitMarkdownViewer();
   };
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [content, setContent] = useState('');
   const [preview, setPreview] = useState(false); // 默认编辑模式
   const [lastSavedContent, setLastSavedContent] = useState(''); // 记录上次保存的内容
-  const [totalPages, setTotalPages] = useState(1);
-  const [currentPage, setCurrentPage] = useState(1);
+  // AUD-A-008：重试必须真正重新执行加载 effect，而不是只清 error。
+  const [reloadToken, setReloadToken] = useState(0);
   const [strokeColor, setStrokeColor] = useState('#000');
   const [strokeWidth, setStrokeWidth] = useState(3);
   const [bookmarkVisible, setBookmarkVisible] = useState(false);
   const [images, setImages] = useState([]); // {id, uri, x, y, z, scale}
   const [deselectTick, setDeselectTick] = useState(0);
+  // NA-MDVIEW-07：查找/替换条。TextInput 不能内联高亮，命中时用受控 selection 选中文本。
+  const [findVisible, setFindVisible] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [replaceQuery, setReplaceQuery] = useState('');
+  const [findStatus, setFindStatus] = useState('');
+  const findIndexRef = useRef(0);
 
-  const scrollRef = useRef(null);
   const scrollYRef = useRef(0);
+  // NA-MDVIEW-05：书签位置 = 正文光标偏移。TextInput 没有 scrollTo，
+  // 跳转时用受控 selection + focus 让输入框把光标滚入可视区。
+  const inputRef = useRef(null);
+  const selectionRef = useRef({ start: 0, end: 0 });
+  const jumpOffsetRef = useRef(null);
+  const [jumpSelection, setJumpSelection] = useState(null);
 
   const docId = noteId || uri || title;
-  const autoSaveTimerRef = useRef(null);
   const debouncedAutoSave = useRef(null);
+  // NA-MDVIEW-01：卸载/失焦回调只读 ref，不再把 content 放进 effect 依赖，
+  // 避免每输入一个字就执行一次 cleanup 保存。
+  const contentRef = useRef(content);
+  const lastSavedContentRef = useRef(lastSavedContent);
+  const saveLatestRef = useRef(null);
+  const autoSaveLatestRef = useRef(null);
+
+  useEffect(() => { contentRef.current = content; }, [content]);
+  useEffect(() => { lastSavedContentRef.current = lastSavedContent; }, [lastSavedContent]);
+
+  /** 没有 Note 的裸 Markdown：正文仍落在 StorageItem 回退副本。 */
+  const writeMarkdownStorageItem = useCallback(async (value) => {
+    if (!docId) {return;}
+    const savedKey = `markdown_content_${docId}`;
+    const realm = await realmService.getRealm();
+    realm.write(() => {
+      const existingItem = realm.objects('StorageItem').filtered(`key = "${savedKey}"`);
+      if (existingItem.length > 0) {
+        existingItem[0].value = value;
+        existingItem[0].updated_at = new Date();
+      } else {
+        realm.create('StorageItem', {
+          key: savedKey,
+          value,
+          createdAt: new Date(),
+          updated_at: new Date(),
+        });
+      }
+    });
+  }, [docId]);
 
   // 保存到本地
   const saveToLocal = useCallback(async () => {
+    const currentContent = contentRef.current;
     try {
-      if (!content || !docId) {
+      if (currentContent == null || !docId) {
         throw new Error('内容或文档ID无效');
       }
 
-      // 先保存到本地存储
-      await SaveUtils.saveMarkdownContent(docId, content, realmService);
-
-      // 如果有noteId，也更新笔记元数据
-      if (noteId) {
-        const realm = await realmService.getRealm();
-        realm.write(() => {
-          const note = realm.objectForPrimaryKey('Note', noteId);
-          if (note) {
-            // 守卫：保存正文后同步刷新预览元数据（不覆盖既有 metadata 键）
-            assignNoteWithPreviewMetadata(note, {
-              content,
-              updated_at: new Date().toISOString(),
-            });
-          }
-        });
+      // NA-MDVIEW-02/09：已有笔记统一写 Note.content；notesApi 负责预览元数据、
+      // is_synced=false 与离线队列，避免同一正文在 Note / StorageItem 两份分叉。
+      const realm = await realmService.getRealm();
+      const existingNote = noteId ? realm.objectForPrimaryKey('Note', noteId) : null;
+      if (existingNote) {
+        await notesApi.updateNote(noteId, { content: currentContent });
+      } else {
+        await SaveUtils.saveMarkdownContent(docId, currentContent, realmService);
+        await writeMarkdownStorageItem(currentContent);
       }
 
-      setLastSavedContent(content);
+      lastSavedContentRef.current = currentContent;
+      setLastSavedContent(currentContent);
       console.log('MarkdownViewer: 内容已手动保存');
 
       return { success: true };
@@ -83,77 +141,73 @@ function MarkdownViewer({ route, navigation }) {
       console.error('MarkdownViewer: 手动保存失败:', error);
       throw error;
     }
-  }, [content, docId, noteId]);
+  }, [docId, noteId, writeMarkdownStorageItem]);
 
   // 自动保存功能
   const autoSave = useCallback(async (newContent) => {
     try {
       // 如果内容没有变化，不保存
-      if (newContent === lastSavedContent) {
+      if (newContent === lastSavedContentRef.current) {
         return;
       }
 
-      const savedKey = `markdown_content_${docId}`;
       const realm = await realmService.getRealm();
-      realm.write(() => {
-        const existingItem = realm.objects('StorageItem').filtered(`key = "${savedKey}"`);
-        if (existingItem.length > 0) {
-          existingItem[0].value = newContent;
-          existingItem[0].updated_at = new Date();
-        } else {
-          realm.create('StorageItem', {
-            key: savedKey,
-            value: newContent,
-            createdAt: new Date(),
-            updated_at: new Date(),
-          });
-        }
-      });
+      const existingNote = noteId ? realm.objectForPrimaryKey('Note', noteId) : null;
+      if (existingNote) {
+        await notesApi.autoSaveNote(noteId, { content: newContent });
+        // autoSaveNote 只标脏不入队；用固定 queueKey 覆盖同一条快照，
+        // 让防抖自动保存的最终正文能被 /sync/notes/ 重放。
+        await notesApi.markNotePendingSync(noteId, { queueKey: 'markdown_autosave' });
+      } else {
+        await writeMarkdownStorageItem(newContent);
+      }
+      lastSavedContentRef.current = newContent;
       setLastSavedContent(newContent);
       console.log('MarkdownViewer: 内容已自动保存');
     } catch (error) {
       console.warn('MarkdownViewer: 自动保存失败:', error);
     }
-  }, [docId, lastSavedContent]);
+  }, [noteId, writeMarkdownStorageItem]);
+
+  useEffect(() => { saveLatestRef.current = saveToLocal; }, [saveToLocal]);
+  useEffect(() => { autoSaveLatestRef.current = autoSave; }, [autoSave]);
 
   // ✅ 监听屏幕焦点变化，失焦时保存数据
   useEffect(() => {
     const unsubscribeBlur = navigation.addListener('blur', () => {
       console.log('[MarkdownViewer] 屏幕失去焦点，保存数据...');
-      // 失焦时保存数据
-      if (content !== lastSavedContent) {
-        saveToLocal().catch(err => console.error('[MarkdownViewer] 失焦保存失败:', err));
+      // 失焦时保存数据；读 ref，避免每次输入重新订阅
+      if (contentRef.current !== lastSavedContentRef.current) {
+        saveLatestRef.current?.().catch(err => console.error('[MarkdownViewer] 失焦保存失败:', err));
       }
     });
 
     return () => {
       unsubscribeBlur();
     };
-  }, [navigation, content, lastSavedContent, saveToLocal]);
+  }, [navigation]);
 
-  // ✅ 组件卸载时保存数据
+  // ✅ 组件卸载时保存数据（仅在真正卸载时执行一次，NA-MDVIEW-01）
   useEffect(() => {
-    const timerId = autoSaveTimerRef.current;
+    const debouncedAutoSaveRef = debouncedAutoSave;
     return () => {
       console.log('[MarkdownViewer] 组件卸载，保存数据...');
-      if (timerId) {
-        clearTimeout(timerId);
+      if (debouncedAutoSaveRef.current) {
+        clearTimeout(debouncedAutoSaveRef.current);
       }
-      // 如果内容有变化，保存
-      if (content !== lastSavedContent) {
-        saveToLocal().catch(err => console.warn('[MarkdownViewer] 组件卸载时保存失败:', err));
+      if (contentRef.current !== lastSavedContentRef.current) {
+        saveLatestRef.current?.().catch(err => console.warn('[MarkdownViewer] 组件卸载时保存失败:', err));
       }
     };
-  }, [content, lastSavedContent, saveToLocal]);
+  }, []);
 
   // ✅ 监听应用状态变化，应用进入后台时保存数据
   useEffect(() => {
     const handleAppStateChange = (nextAppState) => {
-      if (nextAppState === 'background' && content && content !== lastSavedContent) {
+      if (nextAppState === 'background' && contentRef.current !== lastSavedContentRef.current) {
         console.log('[MarkdownViewer] 应用进入后台，立即保存数据...');
         try {
-          // 自动保存内容
-          autoSave(content).catch(err => {
+          autoSaveLatestRef.current?.(contentRef.current)?.catch?.(err => {
             console.error('[MarkdownViewer] 后台自动保存失败:', err);
           });
         } catch (err) {
@@ -167,7 +221,7 @@ function MarkdownViewer({ route, navigation }) {
     return () => {
       subscription?.remove();
     };
-  }, [content, lastSavedContent, autoSave]);
+  }, []);
 
   useEffect(() => {
     console.log('MarkdownViewer: 组件挂载，开始加载内容');
@@ -191,6 +245,22 @@ function MarkdownViewer({ route, navigation }) {
     (async () => {
       try {
         setIsLoading(true);
+
+        // NA-MDVIEW-02：有 noteId 时以 Note.content 为唯一正文来源；
+        // StorageItem 只作为没有笔记记录的历史回退副本。
+        if (noteId) {
+          try {
+            const realm = await realmService.getRealm();
+            const note = realm.objectForPrimaryKey('Note', noteId);
+            if (note && typeof note.content === 'string' && note.content.trim()) {
+              setContent(note.content);
+              setLastSavedContent(note.content);
+              return;
+            }
+          } catch (noteError) {
+            console.warn('MarkdownViewer: 读取笔记正文失败:', noteError);
+          }
+        }
 
         // 1. 首先尝试加载保存的内容
         let loadedContent = null;
@@ -380,7 +450,7 @@ function MarkdownViewer({ route, navigation }) {
       }
       // 内容保存已由外部useEffect处理
     };
-  }, [uri, docId, noteId, title]);
+  }, [uri, docId, noteId, title, reloadToken]);
 
   // 渲染引擎
   // 已有 MarkdownPreview（react-native-markdown-display），无需 markdown-it 依赖
@@ -393,22 +463,28 @@ function MarkdownViewer({ route, navigation }) {
   }, [content]);
 
   // 防抖自动保存
-  const handleContentChange = (newContent) => {
-    setContent(newContent);
+  const handleContentChange = useCallback(
+    newContent => {
+      contentRef.current = newContent;
+      setContent(newContent);
 
-    // 清除之前的定时器
-    if (debouncedAutoSave.current) {
-      clearTimeout(debouncedAutoSave.current);
-    }
+      // 清除之前的定时器
+      if (debouncedAutoSave.current) {
+        clearTimeout(debouncedAutoSave.current);
+      }
 
-    // 设置新的定时器，2秒后自动保存
-    debouncedAutoSave.current = setTimeout(() => {
-      autoSave(newContent);
-    }, 2000);
-  };
+      // 设置新的定时器，2秒后自动保存
+      debouncedAutoSave.current = setTimeout(() => {
+        autoSave(newContent);
+      }, 2000);
+    },
+    [autoSave],
+  );
 
-  // 页码（Markdown 默认1页，保留控件统一样式）
-  useEffect(() => { setTotalPages(1); setCurrentPage(1); }, [content]);
+  // 页码（Markdown 默认 1 页，保留控件统一样式）
+  // 说明：ViewerLayout 的页码由纯文本查看器维护；Markdown 没有分页状态，
+  // 这里此前残留的 setTotalPages/setCurrentPage 调用引用了不存在的 setter
+  //（重构后遗留），已删除，避免运行期 ReferenceError。
 
   // 图片拖拽持久化
   const handleMoveImage = async (id, pos) => {
@@ -445,49 +521,207 @@ function MarkdownViewer({ route, navigation }) {
       const raw = item.length > 0 ? item[0].value : '[]';
       const list = JSON.parse(raw);
       if (Array.isArray(list)) {setImages(list);}
-    } catch {}
+    } catch (e) { console.warn('MarkdownViewer: 加载图片位置失败', e); }
   })(); }, [docId]);
 
-  // 添加图片（示例：通过工具栏 onImageUpload 回调注入）
+  // NA-MDVIEW-06：图片不再只存在于 `md_images_<docId>` 浮动层，而是把引用写进正文；
+  // 选图后先复制到应用文档目录，避免系统清理临时文件后正文引用失效。
   const addImage = async (img) => {
-    // 获取屏幕尺寸
-    const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
+    try {
+      const sourceUri = typeof img === 'string' ? img : img?.uri;
+      if (!sourceUri) {
+        Alert.alert('插入图片失败', '没有可用的图片地址，请重新选择。');
+        return;
+      }
 
-    // 计算合适的图片尺寸和中央位置
-    const maxWidth = screenWidth * 0.6;
-    const maxHeight = screenHeight * 0.4;
+      let finalUri = sourceUri;
+      const alreadyPersisted =
+        sourceUri.startsWith('file://') &&
+        sourceUri.includes(`${RNFS.DocumentDirectoryPath}/md_images`);
+      if (!alreadyPersisted && !sourceUri.startsWith('content://')) {
+        const dir = `${RNFS.DocumentDirectoryPath}/md_images`;
+        if (!(await RNFS.exists(dir))) {
+          await RNFS.mkdir(dir);
+        }
+        const fileName =
+          (typeof img === 'object' && img?.fileName) || sourceUri.split('/').pop() || '';
+        const extMatch = /\.([a-zA-Z0-9]+)$/.exec(fileName);
+        const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
+        const dest = `${dir}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+        await RNFS.copyFile(sourceUri, dest);
+        finalUri = `file://${dest}`;
+      }
 
-    let imageWidth = img.width || 200;
-    let imageHeight = img.height || 200;
-
-    // 按比例缩放
-    if (imageWidth > maxWidth || imageHeight > maxHeight) {
-      const ratio = Math.min(maxWidth / imageWidth, maxHeight / imageHeight);
-      imageWidth = imageWidth * ratio;
-      imageHeight = imageHeight * ratio;
+      const reference = `\n![图片](${finalUri})\n`;
+      const current = contentRef.current || '';
+      const { start = current.length, end = start } = selectionRef.current || {};
+      const next = current.slice(0, start) + reference + current.slice(end);
+      const nextOffset = start + reference.length;
+      jumpOffsetRef.current = nextOffset;
+      setJumpSelection({ start: nextOffset, end: nextOffset });
+      handleContentChange(next);
+    } catch (error) {
+      console.warn('MarkdownViewer: 插入图片失败', error);
+      Alert.alert('插入图片失败', error?.message || '请重试或检查图片是否可访问。');
     }
-
-    const centerX = (screenWidth - imageWidth) / 2;
-    const centerY = (screenHeight - imageHeight) / 2;
-
-    const item = {
-      id: `img_${Date.now()}`,
-      uri: img.uri || img,
-      x: centerX,
-      y: centerY,
-      z: 10,
-      width: imageWidth,
-      height: imageHeight,
-    };
-    setImages(prev => [...prev, item]);
-    await handleMoveImage(item.id, { x: item.x, y: item.y });
-    console.log('MarkdownViewer: 图片已添加到中央位置:', item);
   };
 
   // 添加书签
   const handleAddBookmark = () => {
     setBookmarkVisible(true);
   };
+
+  // NA-MDVIEW-05：记录正文光标/滚动位置，供 BookmarkPanel 添加书签时保存。
+  const handleSelectionChange = useCallback(event => {
+    const selection = event?.nativeEvent?.selection;
+    if (!selection) {return;}
+    selectionRef.current = selection;
+    // 程序化设置的光标触发的 selectionChange 不清掉受控值；
+    // 用户再次移动光标后才交还控制权，避免输入框被固定选择区卡住。
+    if (
+      jumpOffsetRef.current != null &&
+      (selection.start !== jumpOffsetRef.current || selection.end !== jumpOffsetRef.current)
+    ) {
+      jumpOffsetRef.current = null;
+      setJumpSelection(null);
+    }
+  }, []);
+
+  const handleEditorScroll = useCallback(event => {
+    const offsetY = event?.nativeEvent?.contentOffset?.y;
+    if (typeof offsetY === 'number') {
+      scrollYRef.current = offsetY;
+    }
+  }, []);
+
+  const getBookmarkPosition = useCallback(
+    () => ({
+      charOffset: selectionRef.current?.start || 0,
+      offsetY: scrollYRef.current || 0,
+    }),
+    [],
+  );
+
+  const handleBookmarkJump = useCallback(bookmark => {
+    setBookmarkVisible(false);
+    const rawOffset = bookmark?.position?.charOffset ?? bookmark?.charOffset;
+    const parsedOffset = Number(rawOffset);
+    if (rawOffset == null || !Number.isFinite(parsedOffset)) {
+      Alert.alert(
+        '无法定位书签',
+        '该书签没有保存正文位置（可能来自旧版本），请删除后重新添加。',
+      );
+      return;
+    }
+    const maxOffset = (contentRef.current || '').length;
+    const target = Math.max(0, Math.min(Math.trunc(parsedOffset), maxOffset));
+    jumpOffsetRef.current = target;
+    setJumpSelection({ start: target, end: target });
+    // 等 BookmarkPanel 的 Modal 关闭后再聚焦，避免焦点被 Modal 抢走。
+    setTimeout(() => {
+      try {
+        inputRef.current?.focus?.();
+      } catch (focusError) {
+        console.warn('MarkdownViewer: 书签跳转聚焦失败', focusError);
+      }
+    }, 250);
+  }, []);
+
+  // NA-MDVIEW-07：按不区分大小写收集命中位置，供上一个/下一个/替换使用。
+  const collectMatches = useCallback(query => {
+    const text = contentRef.current || '';
+    const needle = (query || '').toLowerCase();
+    if (!needle) {return [];}
+    const haystack = text.toLowerCase();
+    const matches = [];
+    let cursor = haystack.indexOf(needle);
+    while (cursor !== -1) {
+      matches.push(cursor);
+      cursor = haystack.indexOf(needle, cursor + needle.length);
+    }
+    return matches;
+  }, []);
+
+  const selectMatch = useCallback(
+    (matches, index) => {
+      const total = matches.length;
+      if (!total) {
+        findIndexRef.current = 0;
+        setFindStatus('未找到');
+        return;
+      }
+      const normalized = ((index % total) + total) % total;
+      findIndexRef.current = normalized;
+      const start = matches[normalized];
+      const end = start + findQuery.length;
+      jumpOffsetRef.current = end;
+      setJumpSelection({ start, end });
+      setFindStatus(`${normalized + 1}/${total}`);
+      setTimeout(() => {
+        try {
+          inputRef.current?.focus?.();
+        } catch (focusError) {
+          console.warn('MarkdownViewer: 查找定位聚焦失败', focusError);
+        }
+      }, 0);
+    },
+    [findQuery],
+  );
+
+  const handleFindQueryChange = useCallback(
+    text => {
+      setFindQuery(text);
+      findIndexRef.current = 0;
+      const matches = collectMatches(text);
+      setFindStatus(text ? (matches.length ? `1/${matches.length}` : '未找到') : '');
+    },
+    [collectMatches],
+  );
+
+  const handleFindNext = useCallback(
+    direction => {
+      const matches = collectMatches(findQuery);
+      selectMatch(matches, findIndexRef.current + direction);
+    },
+    [collectMatches, findQuery, selectMatch],
+  );
+
+  const handleReplaceOne = useCallback(() => {
+    const matches = collectMatches(findQuery);
+    if (!matches.length) {
+      setFindStatus('未找到');
+      return;
+    }
+    const index = Math.min(findIndexRef.current, matches.length - 1);
+    const start = matches[index];
+    const current = contentRef.current || '';
+    const next =
+      current.slice(0, start) +
+      replaceQuery +
+      current.slice(start + findQuery.length);
+    handleContentChange(next);
+    const remaining = collectMatches(findQuery);
+    if (remaining.length) {
+      selectMatch(remaining, index);
+    } else {
+      setFindStatus('已替换，未找到更多');
+    }
+  }, [collectMatches, findQuery, handleContentChange, replaceQuery, selectMatch]);
+
+  const handleReplaceAll = useCallback(() => {
+    if (!findQuery) {return;}
+    const matches = collectMatches(findQuery);
+    if (!matches.length) {
+      setFindStatus('未找到');
+      return;
+    }
+    const escaped = findQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(escaped, 'gi');
+    const current = contentRef.current || '';
+    // 用函数替换，避免替换文本里的 `$&`/`$1` 被当成捕获组。
+    handleContentChange(current.replace(pattern, () => replaceQuery));
+    setFindStatus(`已替换 ${matches.length} 处`);
+  }, [collectMatches, findQuery, handleContentChange, replaceQuery]);
 
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
@@ -496,6 +730,30 @@ function MarkdownViewer({ route, navigation }) {
         headerLeft={<BackButton onPress={handleGoBack} color={colors.primary} background={colors.primary + '20'} style={{ marginLeft: 12 }} />}
         headerRight={
           <View style={styles.headerRightContainer}>
+            {/* NA-MDVIEW-07：查找/替换入口。 */}
+            <TouchableOpacity
+              onPress={() => setFindVisible(value => !value)}
+              accessibilityRole="button"
+              accessibilityLabel={findVisible ? '收起查找替换' : '打开查找替换'}
+              testID="action.markdown.toggleFind"
+              style={styles.previewToggle}
+            >
+              <Text style={[styles.previewToggleText, { color: colors.primary }]}>
+                {findVisible ? '收起' : '查找'}
+              </Text>
+            </TouchableOpacity>
+            {/* NA-MDVIEW-03：编辑/预览切换；预览用 AdvancedMarkdownPreview。 */}
+            <TouchableOpacity
+              onPress={() => setPreview(value => !value)}
+              accessibilityRole="button"
+              accessibilityLabel={preview ? '切换到编辑模式' : '切换到预览模式'}
+              testID="action.markdown.togglePreview"
+              style={styles.previewToggle}
+            >
+              <Text style={[styles.previewToggleText, { color: colors.primary }]}>
+                {preview ? '编辑' : '预览'}
+              </Text>
+            </TouchableOpacity>
             <SaveButton
               onSave={saveToLocal}
               text="保存"
@@ -536,6 +794,7 @@ function MarkdownViewer({ route, navigation }) {
             onRetry={() => {
               setError(null);
               setIsLoading(true);
+              setReloadToken(token => token + 1);
             }}
             extraActions={[
               {
@@ -560,14 +819,117 @@ function MarkdownViewer({ route, navigation }) {
         )}
         {!isLoading && !error && (
           <View style={styles.viewer}>
+            {findVisible && (
+              <View
+                style={[
+                  styles.findBar,
+                  {
+                    borderBottomColor: colors.border || '#DDDDDD',
+                    backgroundColor: colors.card || colors.background,
+                  },
+                ]}
+              >
+                <View style={styles.findInputRow}>
+                  <TextInput
+                    testID="input.markdown.find"
+                    value={findQuery}
+                    onChangeText={handleFindQueryChange}
+                    placeholder="查找"
+                    placeholderTextColor={colors.textLight}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[
+                      styles.findInput,
+                      { color: colors.text, borderColor: colors.border || '#DDDDDD' },
+                    ]}
+                  />
+                  <TextInput
+                    testID="input.markdown.replace"
+                    value={replaceQuery}
+                    onChangeText={setReplaceQuery}
+                    placeholder="替换为"
+                    placeholderTextColor={colors.textLight}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    style={[
+                      styles.findInput,
+                      { color: colors.text, borderColor: colors.border || '#DDDDDD' },
+                    ]}
+                  />
+                </View>
+                <View style={styles.findActionRow}>
+                  <TouchableOpacity
+                    testID="action.markdown.findPrev"
+                    accessibilityRole="button"
+                    accessibilityLabel="上一个匹配"
+                    onPress={() => handleFindNext(-1)}
+                    style={styles.findButton}
+                  >
+                    <Text style={[styles.findButtonText, { color: colors.primary }]}>上一个</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID="action.markdown.findNext"
+                    accessibilityRole="button"
+                    accessibilityLabel="下一个匹配"
+                    onPress={() => handleFindNext(1)}
+                    style={styles.findButton}
+                  >
+                    <Text style={[styles.findButtonText, { color: colors.primary }]}>下一个</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID="action.markdown.replaceOne"
+                    accessibilityRole="button"
+                    accessibilityLabel="替换当前匹配"
+                    onPress={handleReplaceOne}
+                    style={styles.findButton}
+                  >
+                    <Text style={[styles.findButtonText, { color: colors.primary }]}>替换</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID="action.markdown.replaceAll"
+                    accessibilityRole="button"
+                    accessibilityLabel="替换全部匹配"
+                    onPress={handleReplaceAll}
+                    style={styles.findButton}
+                  >
+                    <Text style={[styles.findButtonText, { color: colors.primary }]}>全部替换</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    testID="action.markdown.closeFind"
+                    accessibilityRole="button"
+                    accessibilityLabel="关闭查找替换"
+                    onPress={() => setFindVisible(false)}
+                    style={styles.findButton}
+                  >
+                    <Text style={[styles.findButtonText, { color: colors.textLight }]}>关闭</Text>
+                  </TouchableOpacity>
+                </View>
+                {!!findStatus && (
+                  <Text testID="state.markdown.findStatus" style={[styles.findStatus, { color: colors.textLight }]}>
+                    {findStatus}
+                  </Text>
+                )}
+              </View>
+            )}
+            {preview && (
+              <View style={styles.previewPane}>
+                <AdvancedMarkdownPreview content={content} scrollEnabled />
+              </View>
+            )}
             {/* 编辑模式 - 铺满整个界面 */}
             <TextInput
+              testID="input.markdown.content"
+              ref={inputRef}
               style={[styles.fullScreenInput, {
                 color: colors.text,
                 backgroundColor: colors.background,
-              }]}
+              }, preview && styles.hiddenInput]}
               multiline
               value={content}
+              selection={jumpSelection || undefined}
+              onSelectionChange={handleSelectionChange}
+              onScroll={handleEditorScroll}
+              scrollEventThrottle={16}
               onChangeText={handleContentChange}
               placeholder="在此编辑 Markdown 内容..."
               placeholderTextColor={colors.textLight}
@@ -576,7 +938,8 @@ function MarkdownViewer({ route, navigation }) {
               spellCheck={false}
             />
 
-            {/* 浮动拖拽图片 */}
+            {/* 浮动拖拽图片（预览模式下隐藏，避免叠在渲染结果上） */}
+            {!preview && (
             <View onStartShouldSetResponder={()=>{ setDeselectTick(t=>t + 1); return false; }}>
               {images.map(img => (
                 <DraggableImage
@@ -629,33 +992,20 @@ function MarkdownViewer({ route, navigation }) {
                 />
               ))}
             </View>
+            )}
 
 
           </View>
         )}
 
-        {/* 底部页码控件（Markdown 仍显示，以保持一致） */}
-        <PageControl
-          total={totalPages}
-          current={currentPage}
-          onPrev={() => {}}
-          onNext={() => {}}
-          onSubmitPage={() => {}}
-          storageKey={`md_page_ctrl_${docId}`}
-        />
 
         <BookmarkPanel
           visible={bookmarkVisible}
           onClose={() => setBookmarkVisible(false)}
           docId={docId}
-          onJump={(bm)=>{
-            console.log('MarkdownViewer onJump:', bm);
-            setBookmarkVisible(false);
-            // Markdown 书签滚动定位（后续可扩展带offsetY）
-            if (scrollRef.current && typeof scrollRef.current.scrollTo === 'function' && typeof bm?.offsetY === 'number') {
-              scrollRef.current.scrollTo({ y: bm.offsetY, animated: true });
-            }
-          }}
+          noteId={noteId || null}
+          getPosition={getBookmarkPosition}
+          onJump={handleBookmarkJump}
         />
       </ViewerLayout>
     </View>
@@ -665,6 +1015,67 @@ function MarkdownViewer({ route, navigation }) {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
+  },
+  headerRightContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  previewToggle: {
+    minHeight: 44,
+    minWidth: 58,
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+  },
+  previewToggleText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  findBar: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    gap: 8,
+  },
+  findInputRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  findInput: {
+    flex: 1,
+    minHeight: 40,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    fontSize: 14,
+  },
+  findActionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 4,
+  },
+  findButton: {
+    minHeight: 44,
+    minWidth: 56,
+    paddingHorizontal: 8,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  findButtonText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  findStatus: {
+    fontSize: 12,
+  },
+  previewPane: {
+    flex: 1,
+  },
+  hiddenInput: {
+    display: 'none',
   },
   center: {
     flex: 1,
@@ -689,16 +1100,14 @@ const styles = StyleSheet.create({
     margin: 0,
   },
 
-  headerRightContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-  },
   saveButtonCompact: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     marginRight: 4,
-    minHeight: 24,
+    minHeight: 44,
+    minWidth: 64,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   editorScroll: {
     flex: 1,

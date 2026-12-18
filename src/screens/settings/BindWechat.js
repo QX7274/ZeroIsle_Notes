@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { modalAnimationType } from '../../utils/motion';
+import React, { useEffect, useState } from 'react';
 import {
   View,
   StyleSheet,
@@ -25,8 +26,30 @@ const BindWechat = ({ navigation }) => {
   const [loading, setLoading] = useState(false);
   const [confirmVisible, setConfirmVisible] = useState(false);
   const [confirmMode, setConfirmMode] = useState('bind');
-  const isBound = Boolean(user?.wechat_openid);
+  // AUD-G-006：绑定状态以 /auth/third-party/my_accounts/ 为准，并取得绑定记录 id。
+  const [binding, setBinding] = useState(null);
+  const isBound = Boolean(binding) || Boolean(user?.wechat_openid);
   const pageState = loading ? 'busy' : 'ready';
+
+  useEffect(() => {
+    let active = true;
+    const loadBinding = async () => {
+      try {
+        const response = await userApi.getThirdPartyAccounts();
+        const accounts = Array.isArray(response?.data) ? response.data : [];
+        const found = accounts.find(item => item && item.provider === 'wechat') || null;
+        if (active) {
+          setBinding(found);
+        }
+      } catch (error) {
+        // 查询失败不阻断页面；解绑时仍可按 provider 调用
+      }
+    };
+    loadBinding();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const closeConfirm = () => {
     if (!loading) {
@@ -44,9 +67,11 @@ const BindWechat = ({ navigation }) => {
     setLoading(true);
     setConfirmVisible(false);
     try {
-      const response = await userApi.unbindWechat();
+      const response = await userApi.unbindWechat(binding?.id);
       if (response.success) {
-        dispatch(setUserInfo(response.data.user));
+        // 解绑接口只返回状态，不回 user；本地清掉绑定标记即可。
+        setBinding(null);
+        dispatch(setUserInfo({ ...(user || {}), wechat_openid: null }));
         showToast.success('微信解绑成功');
       } else {
         showToast.error(response.message || '解绑失败');
@@ -116,7 +141,7 @@ const BindWechat = ({ navigation }) => {
       <Modal
         visible={confirmVisible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeConfirm}
       >
         <View style={styles.modalOverlay}>

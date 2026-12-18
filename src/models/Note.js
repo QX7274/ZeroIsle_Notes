@@ -354,6 +354,7 @@ class Note extends Realm.Object {
       is_deleted = false,
       is_archived = false,
       is_favorite = null,
+      is_synced = null,
       category_id = null,
       type = null,
       tags = null,
@@ -370,6 +371,11 @@ class Note extends Realm.Object {
 
     if (is_favorite !== null) {
       query += ` AND is_favorite = ${is_favorite}`;
+    }
+
+    // NA-HOME-11：未同步视图下推 Realm，避免「先取一页再过滤」漏项。
+    if (is_synced !== null) {
+      query += ` AND is_synced = ${is_synced}`;
     }
 
     if (category_id) {

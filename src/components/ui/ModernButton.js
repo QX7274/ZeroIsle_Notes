@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { BlurView } from '@react-native-blur/blur';
+import { getReduceMotionEnabled } from '../../utils/motion';
 
 const { width: screenWidth } = Dimensions.get('window');
 
@@ -31,6 +32,13 @@ const ModernButton = ({
   const glowValue = new Animated.Value(0);
 
   const handlePressIn = () => {
+    // NA-UX-22：减弱动态时不播放按压缩放/透明度动画。
+    if (getReduceMotionEnabled()) {
+      scaleValue.setValue(1);
+      opacityValue.setValue(1);
+      glowValue.setValue(0);
+      return;
+    }
     Animated.parallel([
       Animated.spring(scaleValue, {
         toValue: 0.96,
@@ -52,6 +60,12 @@ const ModernButton = ({
   };
 
   const handlePressOut = () => {
+    if (getReduceMotionEnabled()) {
+      scaleValue.setValue(1);
+      opacityValue.setValue(1);
+      glowValue.setValue(0);
+      return;
+    }
     Animated.parallel([
       Animated.spring(scaleValue, {
         toValue: 1,

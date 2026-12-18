@@ -3,11 +3,18 @@
  * 提供PDF注释相关的API调用
  */
 
-import { instance } from './config';
+import instance from './apiClient';
 import { unwrapResponse } from './unwrapResponse';
-import { API_ENDPOINTS } from '../../utils/constants';
+import { API_ENDPOINTS } from '../../constants/api';
 import realmService from '../database/realmService';
 import networkService from '../network/networkService';
+import {
+  isServerUuid,
+  resolveAnnotationNoteServerId,
+  buildAnnotationServerPayload,
+  buildAnnotationUpdatePayload,
+  loadAnnotationIdMap,
+} from '../notes/annotationSync';
 
 const resolveNoteId = (annotationData) => annotationData?.note_id || annotationData?.noteId || annotationData?.note?.id;
 
@@ -34,8 +41,9 @@ export const getAnnotationsByNote = async (noteId) => {
       };
     }
 
-    // 在线模式：从服务器获取
-    const response = await instance.get(`${API_ENDPOINTS.NOTES.ANNOTATIONS}by_note/?note_id=${noteId}`);
+    // 在线模式：从服务器获取（本地笔记 id 需映射为服务端 UUID）
+    const serverNoteId = resolveAnnotationNoteServerId(noteId) || noteId;
+    const response = await instance.get(`${API_ENDPOINTS.NOTES.ANNOTATIONS}by_note/?note_id=${serverNoteId}`);
 
     // 保存到本地存储
     const realm = await realmService.getRealm();
@@ -88,8 +96,9 @@ export const getAnnotationsByPage = async (noteId, page) => {
       };
     }
 
-    // 在线模式：从服务器获取
-    const response = await instance.get(`${API_ENDPOINTS.NOTES.ANNOTATIONS}by_page/?note_id=${noteId}&page=${page}`);
+    // 在线模式：从服务器获取（本地笔记 id 需映射为服务端 UUID）
+    const serverNoteId = resolveAnnotationNoteServerId(noteId) || noteId;
+    const response = await instance.get(`${API_ENDPOINTS.NOTES.ANNOTATIONS}by_page/?note_id=${serverNoteId}&page=${page}`);
 
     return {
       success: true,
@@ -164,8 +173,11 @@ export const createAnnotation = async (annotationData) => {
       };
     }
 
-    // 在线模式：发送到服务器
-    const response = await instance.post(API_ENDPOINTS.NOTES.ANNOTATIONS, annotationData);
+    // 在线模式：发送到服务器（服务端要求 note 为 UUID，字段为 snake_case）
+    const response = await instance.post(
+      API_ENDPOINTS.NOTES.ANNOTATIONS,
+      buildAnnotationServerPayload(annotationData)
+    );
 
     // 保存到本地存储
     const realm = await realmService.getRealm();
@@ -210,10 +222,14 @@ export const updateAnnotation = async (id, annotationData, noteIdParam) => {
 
     // 检查网络状态
     const status = await networkService.checkConnectionState();
+    const realm = await realmService.getRealm();
+    // 本地创建的注释在 create 成功前没有服务端 UUID；此时即使在线也只排队，
+    // 否则 PATCH `local-*` 必然 404（NA-SYNC-14）。
+    const idMap = loadAnnotationIdMap(realm);
+    const serverAnnotationId = String(idMap[String(id)] || id);
 
-    if (!status?.isOnline) {
-      // 离线模式：添加到待处理操作
-      const realm = await realmService.getRealm();
+    if (!status?.isOnline || !isServerUuid(serverAnnotationId)) {
+      // 离线 / 尚未上行：添加到待处理操作
       realm.write(() => {
         const now = new Date();
         realm.create('OfflineQueue', {
@@ -258,15 +274,17 @@ export const updateAnnotation = async (id, annotationData, noteIdParam) => {
       };
     }
 
-    // 在线模式：发送到服务器
-    const response = await instance.put(`${API_ENDPOINTS.NOTES.ANNOTATIONS}${id}/`, annotationData);
+    // 在线模式：发送到服务器（PATCH 只提交改过的字段）
+    const response = await instance.patch(
+      `${API_ENDPOINTS.NOTES.ANNOTATIONS}${serverAnnotationId}/`,
+      buildAnnotationUpdatePayload({ ...annotationData, id })
+    );
 
     // 更新本地存储
-    const realm = await realmService.getRealm();
     realm.write(() => {
       const existingItem = realm.objects('StorageItem').filtered(`key = "annotations_${noteId}"`);
       const annotations = existingItem.length > 0 ? JSON.parse(existingItem[0].value) : [];
-      const index = annotations.findIndex(ann => ann.id === id);
+      const index = annotations.findIndex(ann => ann.id === id || ann.id === serverAnnotationId);
       if (index >= 0) {
         annotations[index] = { ...annotations[index], ...unwrapResponse(response) };
         if (existingItem.length > 0) {
@@ -305,10 +323,12 @@ export const deleteAnnotation = async (id, noteId) => {
 
     // 检查网络状态
     const status = await networkService.checkConnectionState();
+    const realm = await realmService.getRealm();
+    const idMap = loadAnnotationIdMap(realm);
+    const serverAnnotationId = String(idMap[String(id)] || id);
 
-    if (!status?.isOnline) {
-      // 离线模式：添加到待处理操作
-      const realm = await realmService.getRealm();
+    if (!status?.isOnline || !isServerUuid(serverAnnotationId)) {
+      // 离线 / 尚未上行：添加到待处理操作
       realm.write(() => {
         const now = new Date();
         realm.create('OfflineQueue', {
@@ -350,14 +370,15 @@ export const deleteAnnotation = async (id, noteId) => {
     }
 
     // 在线模式：发送到服务器
-    await instance.delete(`${API_ENDPOINTS.NOTES.ANNOTATIONS}${id}/`);
+    await instance.delete(`${API_ENDPOINTS.NOTES.ANNOTATIONS}${serverAnnotationId}/`);
 
     // 从本地存储删除
-    const realm = await realmService.getRealm();
     realm.write(() => {
       const existingItem = realm.objects('StorageItem').filtered(`key = "annotations_${noteId}"`);
       const annotations = existingItem.length > 0 ? JSON.parse(existingItem[0].value) : [];
-      const filteredAnnotations = annotations.filter(ann => ann.id !== id);
+      const filteredAnnotations = annotations.filter(
+        ann => ann.id !== id && ann.id !== serverAnnotationId
+      );
       if (existingItem.length > 0) {
         existingItem[0].value = JSON.stringify(filteredAnnotations);
         existingItem[0].updated_at = new Date();
@@ -446,8 +467,10 @@ export const batchCreateAnnotations = async (annotations) => {
       };
     }
 
-    // 在线模式：发送到服务器
-    const response = await instance.post(`${API_ENDPOINTS.NOTES.ANNOTATIONS}batch/`, { annotations });
+    // 在线模式：发送到服务器（逐条转换服务端字段与笔记 UUID）
+    const response = await instance.post(`${API_ENDPOINTS.NOTES.ANNOTATIONS}batch/`, {
+      annotations: annotations.map(annotation => buildAnnotationServerPayload(annotation)),
+    });
 
     // 保存到本地存储
     await Promise.all(unwrapResponse(response).created.map(async (annotation) => {

@@ -1,4 +1,5 @@
 import api from './authService';
+import { downloadJsonWithAuth } from './downloadService';
 
 // 获取仪表盘统计数据
 export const getDashboardStats = async (params = {}) => {
@@ -144,10 +145,15 @@ export const getSystemAnalytics = async (params) => {
  */
 export const exportStats = async (params = {}) => {
   try {
-    const queryParams = new URLSearchParams(params).toString();
-    const url = `/api/analytics/reports/?${queryParams}`;
-    window.open(url, '_blank');
-    return { success: true };
+    // AUD-H-006：原实现 window.open('/api/analytics/reports/...')，
+    // 既没有鉴权（必 401），导出的也不是统计数据而是报表列表。
+    // 现改为取仪表盘统计（axios 自动带 token）后由浏览器保存 JSON。
+    const response = await api.get('/stats/dashboard/', { params });
+    const data = response.data?.data ?? response.data ?? {};
+    return downloadJsonWithAuth(
+      data,
+      `dashboard-stats-${Date.now()}.json`
+    );
   } catch (error) {
     console.error('导出统计数据失败:', error);
     throw error;

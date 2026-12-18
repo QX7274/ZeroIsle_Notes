@@ -304,7 +304,7 @@ class NetworkService {
           realm.create('StorageItem', {
             key: 'force_offline_mode',
             value: this.forceOffline ? 'true' : 'false',
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }

@@ -1,10 +1,46 @@
 import api from './authService';
 
+// AUD-H-003：页面用 keyword/startDate/endDate/sortField/sortOrder，
+// 后端 UserProfileViewSet 只认 search/start_date/end_date/ordering。
+// 直接透传这些参数会被 DRF 静默忽略（搜索、日期筛选、排序全部无效且无报错），
+// 因此统一在 service 层做参数名映射。
+const buildListQuery = (params = {}) => {
+  const query = {
+    page: params.page || 1,
+    page_size: params.pageSize || 10,
+  };
+  if (params.keyword) {
+    query.search = params.keyword;
+  }
+  if (params.status && params.status !== 'all') {
+    query.status = params.status;
+  }
+  if (params.startDate || params.start_date) {
+    query.start_date = params.startDate || params.start_date;
+  }
+  if (params.endDate || params.end_date) {
+    query.end_date = params.endDate || params.end_date;
+  }
+  // 活动列表专用过滤条件，原样透传（后端 filterset_fields 只认这两个名字）。
+  if (params.activity_type) {
+    query.activity_type = params.activity_type;
+  }
+  if (params.user_id) {
+    query.user_id = params.user_id;
+  }
+  if (params.sortField && params.sortOrder) {
+    query.ordering = `${params.sortOrder === 'descend' ? '-' : ''}${params.sortField}`;
+  }
+  return query;
+};
+
 // 获取用户列表
 export const getUsers = async (params) => {
   try {
     // 调用后端API
-    const response = await api.get('/users/profiles/', { params });
+    const response = await api.get('/users/profiles/', {
+      params: buildListQuery(params),
+    });
     return {
       data: response.data.results,
       total: response.data.count,
@@ -141,7 +177,21 @@ export const getUserStats = async () => {
   try {
     // 调用后端API
     const response = await api.get('/users/profiles/stats/');
-    return response.data;
+    const data = response.data || {};
+    // AUD-H-002：后端返回 snake_case（total_users ...），而 UserList 的
+    // 4 个统计卡读 camelCase，导致数字恒为 0。这里补上别名；
+    // 同时保留原始字段，UserAnalytics 等页面仍按 snake_case 使用。
+    return {
+      ...data,
+      totalUsers: data.total_users ?? 0,
+      activeUsers: data.active_users ?? 0,
+      inactiveUsers: data.inactive_users ?? 0,
+      bannedUsers: data.banned_users ?? 0,
+      todayNewUsers: data.new_users_today ?? 0,
+      weekNewUsers: data.new_users_this_week ?? 0,
+      monthNewUsers: data.new_users_this_month ?? 0,
+      todayLoginUsers: data.login_users_today ?? 0,
+    };
   } catch (error) {
     console.error('获取用户统计数据错误:', error);
     throw error;
@@ -229,7 +279,10 @@ export const exportUsers = async (filters = {}, userIds = []) => {
 // 获取用户活动记录
 export const getUserActivities = async (params) => {
   try {
-    const response = await api.get('/users/activities/', { params });
+    // AUD-H-003：活动列表同样存在参数名错位（keyword / sortField → search / ordering）。
+    const response = await api.get('/users/activities/', {
+      params: buildListQuery(params),
+    });
     return {
       data: response.data.results,
       total: response.data.count,
@@ -245,7 +298,9 @@ export const getUserActivities = async (params) => {
 // 获取指定用户的活动记录
 export const getUserActivityById = async (userId, params) => {
   try {
-    const response = await api.get(`/users/profiles/${userId}/activities/`, { params });
+    const response = await api.get(`/users/profiles/${userId}/activities/`, {
+      params: buildListQuery(params),
+    });
     return {
       data: response.data.results,
       total: response.data.count,

@@ -1,2 +1,0 @@
-z_manage_check5.txt
-z_manage_check5_status.txt

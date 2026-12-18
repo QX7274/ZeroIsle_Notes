@@ -219,6 +219,26 @@ export const getUserFollowing = async (userId, params = {}, requestOptions = {})
 };
 
 /**
+ * 获取社区分类（AUD-E-003：与笔记域分类分离）
+ * @param {object} params - 查询参数
+ * @returns {Promise} - 分类列表
+ */
+export const getCategories = async (params = {}) => {
+  const response = await instance.get(API_ENDPOINTS.COMMUNITY.CATEGORIES, { params });
+  return { success: true, data: unwrapResponse(response) };
+};
+
+/**
+ * 获取社区标签（AUD-E-003）
+ * @param {object} params - 查询参数
+ * @returns {Promise} - 标签列表
+ */
+export const getTags = async (params = {}) => {
+  const response = await instance.get(API_ENDPOINTS.COMMUNITY.TAGS, { params });
+  return { success: true, data: unwrapResponse(response) };
+};
+
+/**
  * 获取活动流
  * 后端 community 模块没有 activity 路由；个人动态是 personal_activity 模块的另一套语义，
  * 不能直接套用，因此这里显式报错，避免返回伪数据。
@@ -250,40 +270,6 @@ export const shareNoteToCommuity = async (id, shareData) => {
 export const getPopularTags = async (params = {}) => {
   try {
     const response = await instance.get(API_ENDPOINTS.COMMUNITY.POPULAR_TAGS, { params });
-    return {
-      success: true,
-      data: response,
-    };
-  } catch (error) {
-    throw error;
-  }
-};
-
-/**
- * 获取所有标签
- * @param {object} params - 查询参数
- * @returns {Promise} - 标签列表
- */
-export const getTags = async (params = {}) => {
-  try {
-    const response = await instance.get(API_ENDPOINTS.COMMUNITY.TAGS, { params });
-    return {
-      success: true,
-      data: response,
-    };
-  } catch (error) {
-    throw error;
-  }
-};
-
-/**
- * 获取所有分类
- * @param {object} params - 查询参数
- * @returns {Promise} - 分类列表
- */
-export const getCategories = async (params = {}) => {
-  try {
-    const response = await instance.get(API_ENDPOINTS.COMMUNITY.CATEGORIES, { params });
     return {
       success: true,
       data: response,

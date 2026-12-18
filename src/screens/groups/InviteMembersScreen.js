@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -23,8 +23,9 @@ import {
   selectLastInvitation,
 } from '../../redux/slices/groupsSlice';
 import { COLORS } from '../../utils/constants/colors';
-import networkErrorService from '../../services/networkErrorService';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import { ScreenState, resolveStateMessage } from '../../components/common';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const MIN_KEYWORD_LENGTH = 2;
 
@@ -49,6 +50,7 @@ const InviteMembersScreen = () => {
   const isSearchingVisible = Boolean(inviteCandidatesLoading);
   const isActionBusyVisible = Boolean(inviteActionLoading);
   const isErrorVisible = Boolean(inviteCandidatesError);
+  const showInlineError = isErrorVisible && inviteCandidates.length > 0;
   const searchStateLabel = !trimmedKeyword
     ? 'idle'
     : canSearch
@@ -59,6 +61,17 @@ const InviteMembersScreen = () => {
     if (!message) {return;}
     setInlineHint(String(message));
   };
+
+  const performSearch = useCallback(async (searchKeyword) => {
+    try {
+      await dispatch(
+        searchGroupInviteCandidates({ groupId, keyword: searchKeyword })
+      ).unwrap();
+      setInlineHint(`已搜索“${searchKeyword}”相关用户`);
+    } catch {
+      setInlineHint('');
+    }
+  }, [dispatch, groupId]);
 
   useEffect(() => {
     return () => {
@@ -79,27 +92,12 @@ const InviteMembersScreen = () => {
       return;
     }
 
-    const timer = setTimeout(async () => {
-      try {
-        await dispatch(
-          searchGroupInviteCandidates({ groupId, keyword: trimmedKeyword })
-        ).unwrap();
-        setInlineHint(`已搜索“${trimmedKeyword}”相关用户`);
-      } catch (error) {
-        if (networkErrorService.isNetworkError(error)) {
-          networkErrorService.handleApiError(error, {
-            context: '搜索群组邀请候选',
-            customMessage: '网络连接失败，无法搜索候选用户',
-          });
-          setInlineHint('网络连接失败，无法搜索候选用户');
-        } else {
-          notifyNonBlocking(error || '搜索失败，请稍后重试');
-        }
-      }
+    const timer = setTimeout(() => {
+      performSearch(trimmedKeyword);
     }, 250);
 
     return () => clearTimeout(timer);
-  }, [canSearch, dispatch, groupId, trimmedKeyword]);
+  }, [canSearch, dispatch, performSearch, trimmedKeyword]);
 
   const invitationSummary = useMemo(() => {
     const invitee = lastInvitation?.invitee;
@@ -125,15 +123,7 @@ const InviteMembersScreen = () => {
         invitee?.nickname || invitee?.username || candidate.nickname || candidate.username || candidate.id;
       notifyNonBlocking(`已向 ${displayName} 发送邀请`);
     } catch (error) {
-      if (networkErrorService.isNetworkError(error)) {
-        networkErrorService.handleApiError(error, {
-          context: '邀请成员',
-          customMessage: '网络连接失败，无法发送邀请',
-        });
-        setInlineHint('网络连接失败，无法发送邀请');
-      } else {
-        notifyNonBlocking(error || '邀请失败，请稍后重试');
-      }
+      notifyNonBlocking(resolveStateMessage(error, '邀请失败，请稍后重试'));
     }
   };
 
@@ -168,10 +158,29 @@ const InviteMembersScreen = () => {
   };
 
   const renderEmpty = () => {
-    if (inviteCandidatesLoading) {return null;}
+    if (inviteCandidatesLoading) {
+      return (
+        <ScreenState
+          status="loading"
+          scope="groups.inviteCandidates"
+          loadingText="正在搜索候选用户..."
+        />
+      );
+    }
+    if (inviteCandidatesError) {
+      return (
+        <ScreenState
+          status="error"
+          scope="groups.inviteCandidates"
+          title="候选用户搜索失败"
+          message={resolveStateMessage(inviteCandidatesError, '请稍后重试')}
+          onRetry={canSearch ? () => performSearch(trimmedKeyword) : undefined}
+        />
+      );
+    }
     if (!trimmedKeyword) {
       return (
-        <View style={styles.emptyState}>
+        <View style={styles.emptyState} testID="state.group.invite.empty.idle">
           <Text style={styles.emptyTitle}>先搜索，再邀请</Text>
           <Text style={styles.emptyText}>
             支持按用户名、昵称或邮箱关键词搜索，系统会自动标记已是成员、已存在待处理邀请或你自己。
@@ -181,19 +190,20 @@ const InviteMembersScreen = () => {
     }
     if (!canSearch) {
       return (
-        <View style={styles.emptyState}>
+        <View style={styles.emptyState} testID="state.group.invite.empty.keywordTooShort">
           <Text style={styles.emptyTitle}>关键词过短</Text>
           <Text style={styles.emptyText}>请至少输入 2 个字符，以返回更稳定的候选结果。</Text>
         </View>
       );
     }
     return (
-      <View style={styles.emptyState}>
-        <Text style={styles.emptyTitle}>没有找到可展示的候选用户</Text>
-        <Text style={styles.emptyText}>
-          你可以尝试更换关键词，或确认对方是否已是群成员、已存在待处理邀请。
-        </Text>
-      </View>
+      <ScreenState
+        status="empty"
+        scope="groups.inviteCandidates"
+        icon="account-search"
+        title="没有找到可展示的候选用户"
+        message="你可以尝试更换关键词，或确认对方是否已是群成员、已存在待处理邀请。"
+      />
     );
   };
 
@@ -240,7 +250,18 @@ const InviteMembersScreen = () => {
       </View>
 
       {inlineHint ? <Text style={styles.hintText} testID="state.group.invite.inlineHint">{inlineHint}</Text> : null}
-      {inviteCandidatesError ? <Text style={styles.errorText}>{inviteCandidatesError}</Text> : null}
+      {showInlineError ? (
+        <View style={styles.errorBanner} testID="state.group.invite.errorBanner">
+          <Text style={styles.errorText}>{resolveStateMessage(inviteCandidatesError, '搜索失败，请稍后重试')}</Text>
+          <TouchableOpacity
+            style={styles.errorRetry}
+            onPress={() => performSearch(trimmedKeyword)}
+            testID="action.groups.inviteCandidates.retry"
+          >
+            <Text style={styles.errorRetryText}>重试</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {invitationSummary ? (
         <View style={styles.successCard} testID="state.group.invite.successCard">
@@ -364,11 +385,36 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
   },
-  errorText: {
+  errorBanner: {
     marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    backgroundColor: 'rgba(254,242,242,0.92)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  errorText: {
+    flex: 1,
     color: COLORS.DANGER || '#DC2626',
     fontSize: 13,
     lineHeight: 18,
+  },
+  errorRetry: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    backgroundColor: 'rgba(255,255,255,0.85)',
+  },
+  errorRetryText: {
+    color: '#B91C1C',
+    fontSize: 12,
+    fontWeight: '700',
   },
   successCard: {
     marginTop: 14,
@@ -467,4 +513,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default InviteMembersScreen;
+export default withHorizontalSafeArea(InviteMembersScreen);

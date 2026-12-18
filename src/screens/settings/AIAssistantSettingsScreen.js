@@ -14,6 +14,11 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
 import AIAssistantModule from '../../native/AIAssistantModule';
 import realmService from '../../services/database/realmService';
+import {
+  BAIDU_CONFIG_REFERENCE,
+  loadBaiduKeys,
+  saveBaiduKeys,
+} from '../../services/ai/baiduKeyStorage';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { showToast } from '../../components/common/ToastHelper';
 
@@ -84,19 +89,44 @@ const AIAssistantSettingsScreen = ({ navigation }) => {
         setAiEngine(savedEngine);
       }
 
+      // AUD-G-011：真实密钥只从 Keychain 读；Realm 里只应有引用标记。
+      const secureKeys = await loadBaiduKeys();
+      if (secureKeys.apiKey) {
+        setBaiduApiKey(secureKeys.apiKey);
+      }
+      if (secureKeys.secretKey) {
+        setBaiduSecretKey(secureKeys.secretKey);
+      }
+
       const rawBaiduConfig = await readStorageItem(STORAGE_KEYS.BAIDU_CONFIG);
       if (rawBaiduConfig) {
-        try {
-          const parsedConfig = JSON.parse(rawBaiduConfig);
-          if (parsedConfig?.apiKey) {
-            setBaiduApiKey(parsedConfig.apiKey);
+        if (secureKeys.apiKey || secureKeys.secretKey) {
+          // 已有 Keychain 密钥时，顺手覆盖旧版本可能残留的 Realm 明文。
+          await upsertStorageItem(
+            STORAGE_KEYS.BAIDU_CONFIG,
+            BAIDU_CONFIG_REFERENCE,
+          );
+        } else {
+          try {
+            const parsedConfig = JSON.parse(rawBaiduConfig);
+            if (parsedConfig?.apiKey || parsedConfig?.secretKey) {
+              // 旧版本把明文写在 Realm：迁移到 Keychain，并改写为引用标记。
+              await saveBaiduKeys(
+                parsedConfig.apiKey || '',
+                parsedConfig.secretKey || '',
+              );
+              setBaiduApiKey(parsedConfig.apiKey || '');
+              setBaiduSecretKey(parsedConfig.secretKey || '');
+              await upsertStorageItem(
+                STORAGE_KEYS.BAIDU_CONFIG,
+                BAIDU_CONFIG_REFERENCE,
+              );
+              setConfigStatus('已将百度 AI 密钥迁移到安全存储');
+            }
+          } catch (parseError) {
+            console.warn('解析 AI 助手本地配置失败:', parseError);
+            setConfigStatus('本地配置已损坏，请重新填写百度 AI 密钥');
           }
-          if (parsedConfig?.secretKey) {
-            setBaiduSecretKey(parsedConfig.secretKey);
-          }
-        } catch (parseError) {
-          console.warn('解析 AI 助手本地配置失败:', parseError);
-          setConfigStatus('本地配置已损坏，请重新填写百度 AI 密钥');
         }
       }
     } catch (error) {
@@ -105,17 +135,15 @@ const AIAssistantSettingsScreen = ({ navigation }) => {
     } finally {
       setIsLoading(false);
     }
-  }, [readStorageItem]);
+  }, [readStorageItem, upsertStorageItem]);
 
   const saveSettings = async () => {
     try {
       await upsertStorageItem(STORAGE_KEYS.AI_ENGINE, aiEngine);
+      await saveBaiduKeys(baiduApiKey.trim(), baiduSecretKey.trim());
       await upsertStorageItem(
         STORAGE_KEYS.BAIDU_CONFIG,
-        JSON.stringify({
-          apiKey: baiduApiKey.trim(),
-          secretKey: baiduSecretKey.trim(),
-        })
+        BAIDU_CONFIG_REFERENCE,
       );
       setConfigStatus('设置已保存，可继续配置或测试 AI 助手');
       showToast.success('设置已保存');
@@ -146,12 +174,10 @@ const AIAssistantSettingsScreen = ({ navigation }) => {
       setConfigStatus('配置成功，访问令牌已获取');
       setAiEngine(AIAssistantModule.ENGINE_BAIDU);
       await upsertStorageItem(STORAGE_KEYS.AI_ENGINE, AIAssistantModule.ENGINE_BAIDU);
+      await saveBaiduKeys(baiduApiKey.trim(), baiduSecretKey.trim());
       await upsertStorageItem(
         STORAGE_KEYS.BAIDU_CONFIG,
-        JSON.stringify({
-          apiKey: baiduApiKey.trim(),
-          secretKey: baiduSecretKey.trim(),
-        })
+        BAIDU_CONFIG_REFERENCE,
       );
 
       showToast.success('百度 AI 配置成功');

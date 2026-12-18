@@ -125,3 +125,18 @@ export const getResponsiveSize = (size) => {
   const scale = SCREEN_WIDTH / standardScreenWidth;
   return Math.round(size * scale);
 };
+
+/**
+ * 兼容命名空间。
+ *
+ * `TagSelector` / `CategorySelector` 历史代码从本模块导入 `{ dimensions }`，
+ * 但这里从未导出过同名对象——组件只要渲染就会在 getStyles 里读到 undefined.spacing
+ * 并直接崩溃（这也是 TagSelector 长期无人引用的隐藏原因之一）。
+ * 显式提供同一份常量，避免再复制一套尺寸定义。
+ */
+export const dimensions = {
+  spacing,
+  borderRadius,
+  isIOS,
+  safeAreaBottom: SAFE_AREA_BOTTOM,
+};

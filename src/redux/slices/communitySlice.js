@@ -318,23 +318,34 @@ export const createPost = createAsyncThunk(
     try {
       // 处理FormData
       let formData = null;
+      const hasCoverFile = Boolean(
+        postData.cover_image
+        && typeof postData.cover_image === 'object'
+        && postData.cover_image.uri,
+      );
+      const attachmentFiles = Array.isArray(postData.attachments)
+        ? postData.attachments.filter(attachment => attachment && attachment.uri)
+        : [];
 
-      if (postData.cover_image || postData.attachments) {
+      if (hasCoverFile || attachmentFiles.length > 0) {
         formData = new FormData();
 
         // 添加基本字段
         formData.append('title', postData.title);
         formData.append('content', postData.content);
-        formData.append('excerpt', postData.excerpt);
+        formData.append('excerpt', postData.excerpt || '');
 
         if (postData.category_id) {
-          formData.append('category_id', postData.category_id);
+          formData.append('category_id', String(postData.category_id));
         }
 
-        // 添加标签
+        // 添加标签（后端按 id 或名称解析为 Tag 引用）
         if (postData.tags && postData.tags.length > 0) {
           postData.tags.forEach(tag => {
-            formData.append('tags', tag);
+            const tagValue = typeof tag === 'string' ? tag : (tag.name || tag.id);
+            if (tagValue) {
+              formData.append('tags', tagValue);
+            }
           });
         }
 
@@ -342,15 +353,35 @@ export const createPost = createAsyncThunk(
         formData.append('is_public', postData.is_public ? 'true' : 'false');
         formData.append('allow_comments', postData.allow_comments ? 'true' : 'false');
 
-        // 添加封面图片
-        if (postData.cover_image) {
-          formData.append('cover_image', postData.cover_image);
+        // 添加封面图片（图片选择器返回 uri/fileName/type 资源对象）
+        if (hasCoverFile) {
+          const cover = postData.cover_image;
+          formData.append('cover_image', {
+            uri: cover.uri,
+            name: cover.name || cover.fileName || `cover_${Date.now()}.jpg`,
+            type: cover.type || 'image/jpeg',
+          });
         }
 
-        // 添加附件
-        if (postData.attachments && postData.attachments.length > 0) {
-          postData.attachments.forEach((attachment, index) => {
-            formData.append(`attachment_${index}`, attachment);
+        // 添加附件（AUD-E-002）：后端读取 attachment_count + attachments_meta + file_<i>，
+        // 旧的 `attachment_<i>` 字段名会被静默丢弃。
+        if (attachmentFiles.length > 0) {
+          formData.append('attachment_count', String(attachmentFiles.length));
+          formData.append(
+            'attachments_meta',
+            JSON.stringify(attachmentFiles.map((attachment, index) => ({
+              index,
+              name: attachment.name || `attachment_${index}`,
+              type: attachment.type || 'application/octet-stream',
+              size: attachment.size,
+            }))),
+          );
+          attachmentFiles.forEach((attachment, index) => {
+            formData.append(`file_${index}`, {
+              uri: attachment.uri,
+              name: attachment.name || `attachment_${index}`,
+              type: attachment.type || 'application/octet-stream',
+            });
           });
         }
       }
@@ -604,9 +635,52 @@ export const fetchActivity = createAsyncThunk(
   }
 );
 
+// 异步Action: 获取社区分类与标签（AUD-E-003，不能复用笔记域数据源）
+const normalizeCommunityCollection = (payload) => {
+  if (Array.isArray(payload)) {
+    return payload;
+  }
+  if (Array.isArray(payload?.results)) {
+    return payload.results;
+  }
+  if (Array.isArray(payload?.data?.results)) {
+    return payload.data.results;
+  }
+  if (Array.isArray(payload?.data)) {
+    return payload.data;
+  }
+  return [];
+};
+
+export const fetchCommunityCategories = createAsyncThunk(
+  'community/fetchCommunityCategories',
+  async (_, { rejectWithValue }) => {
+    try {
+      const response = await communityApi.getCategories();
+      return normalizeCommunityCollection(response.data);
+    } catch (error) {
+      return rejectWithValue(resolveCommunityErrorMessage(error, '获取社区分类失败'));
+    }
+  }
+);
+
+export const fetchCommunityTags = createAsyncThunk(
+  'community/fetchCommunityTags',
+  async (_, { rejectWithValue }) => {
+    try {
+      const response = await communityApi.getTags();
+      return normalizeCommunityCollection(response.data);
+    } catch (error) {
+      return rejectWithValue(resolveCommunityErrorMessage(error, '获取社区标签失败'));
+    }
+  }
+);
+
 // 初始状态
 const initialState = {
   posts: [],
+  categories: [],
+  tags: [],
   currentPost: null,
   comments: [],
   isLoading: false,
@@ -627,12 +701,20 @@ const initialState = {
   followedUsers: {},
   followers: [],
   followersPagination: { page: 1, totalPages: 1, totalItems: 0 },
+  followersStatus: 'idle',
+  followersError: null,
   following: [],
   followingPagination: { page: 1, totalPages: 1, totalItems: 0 },
+  followingStatus: 'idle',
+  followingError: null,
   notifications: [],
   notificationsPagination: { page: 1, totalPages: 1, totalItems: 0 },
+  notificationsStatus: 'idle',
+  notificationsError: null,
   activity: [],
   activityPagination: { page: 1, totalPages: 1, totalItems: 0 },
+  activityStatus: 'idle',
+  activityError: null,
 };
 
 // 创建Slice
@@ -845,47 +927,47 @@ const communitySlice = createSlice({
 
       // 获取关注者
       .addCase(fetchFollowers.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.followersStatus = 'loading';
+        state.followersError = null;
       })
       .addCase(fetchFollowers.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.followersStatus = 'succeeded';
         state.followers = action.payload.followers;
         state.followersPagination = action.payload.pagination;
       })
       .addCase(fetchFollowers.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.followersStatus = 'failed';
+        state.followersError = action.payload;
       })
 
       // 获取关注列表
       .addCase(fetchFollowing.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.followingStatus = 'loading';
+        state.followingError = null;
       })
       .addCase(fetchFollowing.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.followingStatus = 'succeeded';
         state.following = action.payload.following;
         state.followingPagination = action.payload.pagination;
       })
       .addCase(fetchFollowing.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.followingStatus = 'failed';
+        state.followingError = action.payload;
       })
 
       // 获取通知
       .addCase(fetchNotifications.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.notificationsStatus = 'loading';
+        state.notificationsError = null;
       })
       .addCase(fetchNotifications.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.notificationsStatus = 'succeeded';
         state.notifications = action.payload.notifications;
         state.notificationsPagination = action.payload.pagination;
       })
       .addCase(fetchNotifications.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.notificationsStatus = 'failed';
+        state.notificationsError = action.payload;
       })
 
       // 标记通知已读
@@ -902,17 +984,25 @@ const communitySlice = createSlice({
 
       // 获取活动流
       .addCase(fetchActivity.pending, (state) => {
-        state.isLoading = true;
-        state.error = null;
+        state.activityStatus = 'loading';
+        state.activityError = null;
       })
       .addCase(fetchActivity.fulfilled, (state, action) => {
-        state.isLoading = false;
+        state.activityStatus = 'succeeded';
         state.activity = action.payload.activity;
         state.activityPagination = action.payload.pagination;
       })
       .addCase(fetchActivity.rejected, (state, action) => {
-        state.isLoading = false;
-        state.error = action.payload;
+        state.activityStatus = 'failed';
+        state.activityError = action.payload;
+      })
+
+      // 社区分类/标签
+      .addCase(fetchCommunityCategories.fulfilled, (state, action) => {
+        state.categories = action.payload;
+      })
+      .addCase(fetchCommunityTags.fulfilled, (state, action) => {
+        state.tags = action.payload;
       });
   },
 });
@@ -934,12 +1024,22 @@ export const selectLikedComments = (state) => state.community.likedComments;
 export const selectFollowedUsers = (state) => state.community.followedUsers;
 export const selectFollowers = (state) => state.community.followers;
 export const selectFollowersPagination = (state) => state.community.followersPagination;
+export const selectFollowersStatus = (state) => state.community.followersStatus;
+export const selectFollowersError = (state) => state.community.followersError;
 export const selectFollowing = (state) => state.community.following;
 export const selectFollowingPagination = (state) => state.community.followingPagination;
+export const selectFollowingStatus = (state) => state.community.followingStatus;
+export const selectFollowingError = (state) => state.community.followingError;
 export const selectNotifications = (state) => state.community.notifications;
 export const selectNotificationsPagination = (state) => state.community.notificationsPagination;
+export const selectNotificationsStatus = (state) => state.community.notificationsStatus;
+export const selectNotificationsError = (state) => state.community.notificationsError;
 export const selectActivity = (state) => state.community.activity;
 export const selectActivityPagination = (state) => state.community.activityPagination;
+export const selectActivityStatus = (state) => state.community.activityStatus;
+export const selectActivityError = (state) => state.community.activityError;
+export const selectCommunityCategories = (state) => state.community.categories;
+export const selectCommunityTags = (state) => state.community.tags;
 
 // 导出Reducer
 export default communitySlice.reducer;

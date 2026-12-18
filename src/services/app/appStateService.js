@@ -97,7 +97,7 @@ class AppStateService {
           realm.create('StorageItem', {
             key: 'app_last_session',
             value: JSON.stringify(sessionData),
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }

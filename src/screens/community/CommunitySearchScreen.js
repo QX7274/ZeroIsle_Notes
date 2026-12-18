@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -26,6 +26,7 @@ import {
 } from '../../components/search';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import useHideMainTabBar from './useHideMainTabBar';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 /**
  * 社区搜索屏幕
@@ -51,6 +52,7 @@ const CommunitySearchScreen = ({ navigation, route }) => {
   const [searchPerformed, setSearchPerformed] = useState(initialSearchPerformed);
   const [showHistory, setShowHistory] = useState(!initialSearchPerformed);
   const initialQuery = route.params?.query || '';
+  const lastQueryRef = useRef(initialQuery);
 
   useEffect(() => {
     if (route.params?.searchPerformed || route.params?.query || routeResults.length > 0) {
@@ -70,11 +72,24 @@ const CommunitySearchScreen = ({ navigation, route }) => {
     setShowHistory(false);
 
     if (query) {
+      lastQueryRef.current = query;
       dispatch(addToSearchHistory({
         query,
         timestamp: new Date().toISOString(),
       }));
     }
+  };
+
+  const handleRetry = () => {
+    const query = lastQueryRef.current;
+    if (!query) {return;}
+    dispatch(search({
+      mode: 'text',
+      query,
+      options: {
+        scope: 'community',
+      },
+    }));
   };
 
   const handleCancel = () => {
@@ -179,6 +194,7 @@ const CommunitySearchScreen = ({ navigation, route }) => {
               results={communityResults}
               isLoading={isLoading}
               error={error}
+              onRetry={handleRetry}
               onResultPress={handleResultPress}
               navigation={navigation}
             />
@@ -319,4 +335,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default CommunitySearchScreen;
+export default withHorizontalSafeArea(CommunitySearchScreen);

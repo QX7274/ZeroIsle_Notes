@@ -12,7 +12,9 @@ import { useTheme } from '../../context/ThemeContext';
 /**
  * 树形节点组件
  */
-const TreeNode = ({
+// 导出单节点，便于直接渲染行为测试（FlatList 在 jestSetup 中是字符串宿主，
+// 整棵树渲染不会执行 renderItem）。
+export const TreeNode = ({
   node,
   level = 0,
   onPress,
@@ -36,6 +38,11 @@ const TreeNode = ({
         onPress={() => onPress && onPress(node)}
         onLongPress={() => onLongPress && onLongPress(node)}
         activeOpacity={0.7}
+        accessibilityRole="button"
+        accessibilityState={{ selected: Boolean(isSelected) }}
+        accessibilityLabel={`分类 ${node.name || '未命名'}，${node.note_count || node.noteCount || 0} 篇笔记`}
+        accessibilityHint="长按可编辑或删除分类"
+        testID={`item.categoryTree.${node.id}`}
       >
         {/* 缩进 */}
         <View style={styles.indent}>
@@ -47,6 +54,10 @@ const TreeNode = ({
           <TouchableOpacity
             style={styles.expandButton}
             onPress={() => setIsExpanded(!isExpanded)}
+            accessibilityRole="button"
+            accessibilityLabel={`${isExpanded ? '收起' : '展开'}子分类 ${node.name || '未命名'}`}
+            accessibilityState={{ expanded: isExpanded }}
+            testID={`action.categoryTree.toggle.${node.id}`}
           >
             <Icon
               name={isExpanded ? 'expand-more' : 'chevron-right'}
@@ -91,6 +102,9 @@ const TreeNode = ({
                 e.stopPropagation();
                 onEdit(node);
               }}
+              accessibilityRole="button"
+              accessibilityLabel={`编辑分类 ${node.name || '未命名'}`}
+              testID={`action.categoryTree.edit.${node.id}`}
             >
               <Icon name="edit" size={18} color={colors.textSecondary} />
             </TouchableOpacity>
@@ -102,6 +116,9 @@ const TreeNode = ({
                 e.stopPropagation();
                 onDelete(node);
               }}
+              accessibilityRole="button"
+              accessibilityLabel={`删除分类 ${node.name || '未命名'}`}
+              testID={`action.categoryTree.delete.${node.id}`}
             >
               <Icon name="delete" size={18} color={colors.error} />
             </TouchableOpacity>

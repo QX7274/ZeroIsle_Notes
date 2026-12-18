@@ -25,8 +25,23 @@ import { format } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import reminderApi from '../../services/api/reminderApi';
+import reminderNotificationService from '../../services/reminder/reminderNotificationService';
 import CalendarIntegrationView from '../../components/reminder/CalendarIntegrationView';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import { ScreenState, resolveStateMessage } from '../../components/common';
+
+// 写操作成功后重排本地通知；通知失败不影响业务成功（AUD-D-003）
+const refreshLocalReminderNotification = reminder => {
+  reminderNotificationService
+    .refreshReminderNotification(reminder)
+    .catch(error => console.warn('重排本地提醒通知失败:', error));
+};
+
+const cancelLocalReminderNotification = reminderId => {
+  reminderNotificationService
+    .cancelReminderNotification(reminderId)
+    .catch(error => console.warn('取消本地提醒通知失败:', error));
+};
 
 const PRIORITIES = ['low', 'medium', 'high'];
 const CATEGORIES = ['work', 'study', 'personal', 'health', 'finance', 'social', 'other'];
@@ -93,6 +108,7 @@ const ReminderDetailScreen = ({ route, navigation }) => {
 
   const [reminder, setReminder] = useState(routeReminder);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
   const [saving, setSaving] = useState(false);
   const [inlineHint, setInlineHint] = useState('');
   const [hintTone, setHintTone] = useState('warning');
@@ -101,7 +117,7 @@ const ReminderDetailScreen = ({ route, navigation }) => {
   const [showRepeatEndPicker, setShowRepeatEndPicker] = useState(false);
   const [showReschedulePicker, setShowReschedulePicker] = useState(false);
   const [tempDate, setTempDate] = useState(new Date(routeReminder?.due_date || Date.now()));
-  const detailState = loading ? 'loading' : !reminder ? 'empty' : saving ? 'busy' : 'ready';
+  const detailState = loading ? 'loading' : loadError && !reminder ? 'error' : !reminder ? 'empty' : saving ? 'busy' : 'ready';
 
   const notifyNonBlocking = useCallback((message, tone = 'warning') => {
     if (!message) {
@@ -137,6 +153,7 @@ const ReminderDetailScreen = ({ route, navigation }) => {
   const fetchReminderDetail = useCallback(async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       setInlineHint('');
       const response = await reminderApi.getReminderById(id, {
         suppressGlobalErrorUI: true,
@@ -151,12 +168,12 @@ const ReminderDetailScreen = ({ route, navigation }) => {
         notifyNonBlocking('当前使用列表快照展示详情，联网后可获取最新数据');
         return;
       }
-      notifyNonBlocking(getErrorMessage(error, '获取提醒详情失败，已返回上一页'));
-      navigation.goBack();
+      setReminder(null);
+      setLoadError(error);
     } finally {
       setLoading(false);
     }
-  }, [getErrorMessage, id, navigation, notifyNonBlocking, routeReminder]);
+  }, [id, notifyNonBlocking, routeReminder]);
 
   useEffect(() => {
     fetchReminderDetail();
@@ -177,6 +194,7 @@ const ReminderDetailScreen = ({ route, navigation }) => {
         suppressGlobalErrorUI: true,
       });
       dispatch(updateReminderAction(response.data));
+      refreshLocalReminderNotification(response.data || reminder);
       notifyNonBlocking('提醒已更新', 'success');
       navigation.goBack();
     } catch (error) {
@@ -206,6 +224,7 @@ const ReminderDetailScreen = ({ route, navigation }) => {
                 suppressGlobalErrorUI: true,
               });
               dispatch(deleteReminderAction(id));
+              cancelLocalReminderNotification(id);
               notifyNonBlocking('提醒已删除', 'success');
               navigation.goBack();
             } catch (error) {
@@ -243,7 +262,9 @@ const ReminderDetailScreen = ({ route, navigation }) => {
                 const response = await reminderApi.cancelOccurrence(id, occurrenceDate, {
                   suppressGlobalErrorUI: true,
                 });
-                dispatch(updateReminderAction({...reminder, ...response.data}));
+                const mergedReminder = {...reminder, ...response.data};
+                dispatch(updateReminderAction(mergedReminder));
+                refreshLocalReminderNotification(mergedReminder);
                 notifyNonBlocking('已取消本次提醒', 'success');
                 navigation.goBack();
               } catch (error) {
@@ -283,10 +304,12 @@ const ReminderDetailScreen = ({ route, navigation }) => {
       const response = wasCompleted
         ? await reminderApi.reopenReminder(id, {suppressGlobalErrorUI: true})
         : await reminderApi.completeReminder(id, {suppressGlobalErrorUI: true});
-      dispatch(updateReminderAction({
+      const mergedReminder = {
         ...nextReminder,
         ...response.data,
-      }));
+      };
+      dispatch(updateReminderAction(mergedReminder));
+      refreshLocalReminderNotification(mergedReminder);
       notifyNonBlocking(wasCompleted ? '提醒已恢复为未完成' : '提醒已标记完成', 'success');
     } catch (error) {
       console.log(wasCompleted ? '恢复提醒失败:' : '标记提醒完成失败:', error);
@@ -402,6 +425,7 @@ const ReminderDetailScreen = ({ route, navigation }) => {
       setReminder(mergedReminder);
       setTempDate(new Date(nextDate));
       dispatch(updateReminderAction(mergedReminder));
+      refreshLocalReminderNotification(mergedReminder);
       notifyNonBlocking('提醒时间已更新', 'success');
     } catch (error) {
       console.log('改期提醒失败:', error);
@@ -437,25 +461,45 @@ const ReminderDetailScreen = ({ route, navigation }) => {
     setShowReschedulePicker(false);
   }, [saving]);
 
-  if (loading) {
+  if (loading && !reminder) {
     return (
-      <View
-        style={[styles.loadingContainer, { backgroundColor: theme.background }]}
+      <ScreenState
+        status="loading"
+        scope="reminder.detail"
+        loadingText="正在加载提醒详情..."
         testID="screen.reminder.detail.loading"
-      >
-        <ActivityIndicator size="large" color={theme.primary} />
-      </View>
+        style={{ flex: 1, backgroundColor: theme.background }}
+      />
+    );
+  }
+
+  if (loadError && !reminder) {
+    return (
+      <ScreenState
+        status="error"
+        scope="reminder.detail"
+        title="提醒详情加载失败"
+        message={resolveStateMessage(loadError, '请检查网络后重试')}
+        onRetry={fetchReminderDetail}
+        testID="screen.reminder.detail.error"
+        style={{ flex: 1, backgroundColor: theme.background }}
+      />
     );
   }
 
   if (!reminder) {
     return (
-      <View
-        style={[styles.loadingContainer, { backgroundColor: theme.background }]}
+      <ScreenState
+        status="empty"
+        scope="reminder.detail"
+        icon="bell-off-outline"
+        title="提醒详情暂不可用"
+        message="提醒可能已被删除，或当前设备还没有缓存。"
+        actionLabel="重新加载"
+        onAction={fetchReminderDetail}
         testID="screen.reminder.detail.empty"
-      >
-        <Text style={[styles.emptyText, { color: theme.textSecondary }]}>提醒详情暂不可用</Text>
-      </View>
+        style={{ flex: 1, backgroundColor: theme.background }}
+      />
     );
   }
 
@@ -891,14 +935,6 @@ const ReminderDetailScreen = ({ route, navigation }) => {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  emptyText: {
-    fontSize: 14,
   },
   headerBar: {
     flexDirection: 'row',

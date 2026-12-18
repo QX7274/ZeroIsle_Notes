@@ -12,6 +12,9 @@ import offlineDataService from '../storage/offlineDataService';
 import { deviceIdentityService } from '../app/deviceIdentityService';
 import { generateNoteDataHash } from '../data/noteDataHash';
 import { withPreviewMetadata, assignNoteWithPreviewMetadata } from '../../models/utils/notePreview';
+import { toServerNoteId } from './noteServerId';
+import { resolveServerCategoryId } from './noteCategory';
+import { buildNoteSearchText } from '../search/noteSearchText';
 
 class EnhancedNoteService {
   constructor() {
@@ -621,12 +624,58 @@ _generateClientOpId() {
    * 转换为可同步到远端的安全白名单字段
    * @private
    */
-  _toPlainRemoteNote(note) {
+  _toPlainRemoteNote(note, clientUpdatedAt) {
+    const effectiveClientUpdatedAt = clientUpdatedAt || note?.updated_at;
+    const clientUpdatedAtDate = effectiveClientUpdatedAt
+      ? new Date(effectiveClientUpdatedAt)
+      : null;
+    const clientUpdatedAtIso =
+      clientUpdatedAtDate && !Number.isNaN(clientUpdatedAtDate.getTime())
+        ? clientUpdatedAtDate.toISOString()
+        : new Date().toISOString();
+    const asJsonString = value => {
+      if (value == null) {
+        return null;
+      }
+      return typeof value === 'string' ? value : JSON.stringify(value);
+    };
     const plain = {
       _id: String(note?._id || ''),
       title: String(note?.title || ''),
       content: String(note?.content || ''),
       type: String(note?.type || 'text'),
+      // 分页/画布/PDF 的结构化数据：不传这些字段时，换机后只剩标题+正文。
+      pages: asJsonString(note?.pages),
+      strokeData: asJsonString(note?.strokeData),
+      viewport: asJsonString(note?.viewport),
+      canvasStyle: note?.canvasStyle ? String(note.canvasStyle) : null,
+      pdfAnnotations: asJsonString(note?.pdfAnnotations),
+      // NA-DATA-09：书签与批注同属 PDF 结构化内容，缺了它换机后书签丢失。
+      pdfBookmarks: asJsonString(note?.pdfBookmarks),
+      pdfCurrentPage:
+        note?.pdfCurrentPage != null ? Number(note.pdfCurrentPage) : null,
+      pdfTotalPages:
+        note?.pdfTotalPages != null ? Number(note.pdfTotalPages) : null,
+      pdfScale: note?.pdfScale != null ? Number(note.pdfScale) : null,
+      noteStyle: note?.noteStyle ? String(note.noteStyle) : null,
+      pageStyle: note?.pageStyle ? String(note.pageStyle) : null,
+      // NA-SEARCH-12：离线同步同样要带聚合搜索文本（正文 + 分页文本 + PDF 批注 +
+      // 附件名），否则经这条路径上行的笔记在其他设备无法按批注/分页文本命中。
+      search_text: buildNoteSearchText(note),
+      // 文件型笔记展示元数据（文件本体在 attachments）。
+      file_name: note?.file_name ? String(note.file_name) : null,
+      file_type: note?.file_type ? String(note.file_type) : null,
+      original_file_name: note?.original_file_name
+        ? String(note.original_file_name)
+        : null,
+      viewer_type: note?.viewer_type ? String(note.viewer_type) : null,
+      original_type: note?.original_type ? String(note.original_type) : null,
+      currentPage:
+        note?.currentPage != null ? Number(note.currentPage) : null,
+      totalPages: note?.totalPages != null ? Number(note.totalPages) : null,
+      is_favorite: !!note?.is_favorite,
+      is_archived: !!note?.is_archived,
+      is_pinned: !!note?.is_pinned,
       user_id: note?.user_id ? String(note.user_id) : null,
       category_id: note?.category_id ? String(note.category_id) : null,
       tags: Array.isArray(note?.tags) ? note.tags.map(t => String(t)) : [],
@@ -639,6 +688,8 @@ _generateClientOpId() {
       clientOpId: note?.clientOpId ? String(note.clientOpId) : null,
       created_at: note?.created_at ? new Date(note.created_at) : new Date(),
       updated_at: new Date(),
+      // 服务端 sync_notes 的 latest 冲突策略依赖该字段；缺省时服务端不会比较新旧。
+      client_updated_at: clientUpdatedAtIso,
       updatedAt: note?.updatedAt ? new Date(note.updatedAt) : new Date(),
       dataHash: note?.dataHash ? String(note.dataHash) : null,
       metadata: typeof note?.metadata === 'string' ? note.metadata : JSON.stringify(note?.metadata || {}),
@@ -754,6 +805,9 @@ _generateClientOpId() {
         throw new Error(`笔记不存在(ID: ${noteId})`);
       }
       const clientOpId = note.clientOpId || this._generateClientOpId();
+      // 同步状态写入会把 note.updated_at 刷成当前时间；冲突检测必须用这次同步前
+      // 的本地编辑时间，否则「十分钟前离线编辑、刚联网同步」会误判为比服务端新。
+      const preSyncUpdatedAt = note?.updated_at ? new Date(note.updated_at) : null;
 
       // 更新同步状态
       await this.updateNote(noteId, { syncStatus: this.SYNC_STATUS.SYNCING }, {
@@ -766,16 +820,29 @@ _generateClientOpId() {
       // 作为移动端的远端写入通道，否则平板上的“同步成功”只会写入本地 Realm。
       const apiClient = require('../api/apiClient').default;
       note = await this.getNoteById(noteId);
-      const remotePayload = this._toPlainRemoteNote(note);
+      const remotePayload = this._toPlainRemoteNote(note, preSyncUpdatedAt);
       const operation = remotePayload.is_deleted ? 'delete' : 'update';
+      // NA-ORG-08：/sync/notes/ 的白名单只接受 category（UUID），不认本地
+      // ObjectId 形式的 category_id。按名称映射后再上行，失败则抛错重试。
+      // 删除重放不需要解析分类，避免因分类已删而阻塞删除。
+      if (operation !== 'delete') {
+        const serverCategoryId = remotePayload.category_id
+          ? await resolveServerCategoryId(remotePayload.category_id)
+          : null;
+        delete remotePayload.category_id;
+        remotePayload.category = serverCategoryId;
+      }
+      // 服务端 Note.id 是 UUID；本地 _id 是 ObjectId。必须用确定性 UUID，
+      // 否则 sync_notes 会把每条笔记判为非法 id，而客户端只判 success 时为假成功。
+      const serverNoteId = toServerNoteId(noteId);
       const result = await this._retryWithBackoff(
         () => apiClient.post('/sync/notes/', {
           timestamp: new Date().toISOString(),
           notes: [{
             ...remotePayload,
             _operation: operation,
-            _id: noteId,
-            id: noteId,
+            _id: serverNoteId,
+            id: serverNoteId,
             clientOpId,
           }],
         }),
@@ -783,7 +850,13 @@ _generateClientOpId() {
         400,
       );
       if (!result || !result.success) {
-        throw new Error(result?.error || result?.errors?.[0]?.message || '笔记同步失败');
+        // 后端 partial=true 表示部分条目失败；这里只有一条，仍按失败处理，
+        // 保留 syncing 状态并抛出，由重试/离线队列继续。
+        throw new Error(
+          result?.error
+            || result?.errors?.[0]?.message
+            || (result?.partial ? '笔记同步部分失败' : '笔记同步失败'),
+        );
       }
 
       await this.updateNote(noteId, {
@@ -811,6 +884,7 @@ _generateClientOpId() {
       // 更新同步状态为失败（失败路径不应再次抛出未定义变量错误）
       await this.updateNote(noteId, {
         syncStatus: this.SYNC_STATUS.FAILED,
+        is_synced: false,
         syncError: error.message,
         retryCount: safeRetryCount,
         lastRetryAt: new Date(),

@@ -10,6 +10,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import defaultAvatar from '../../assets/images/logo.png';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { useDispatch, useSelector } from 'react-redux';
 import { Text } from '../../components/common/Typography';
@@ -19,6 +20,7 @@ import * as Haptics from '../../utils/haptics';
 import userApi from '../../services/api/userApi';
 import { launchImageLibrary } from 'react-native-image-picker';
 import { setUserInfo } from '../../redux/slices/authSlice';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const ENTRY_PALETTE_MAP = {
   Reminder: {
@@ -67,6 +69,7 @@ const ENTRY_PALETTE_MAP = {
 
 const ProfileSettings = ({ navigation }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const dispatch = useDispatch();
   const user = useSelector((state) => state.auth.user);
@@ -78,6 +81,10 @@ const ProfileSettings = ({ navigation }) => {
   const [isUploading, setIsUploading] = useState(false);
   const [error, setError] = useState('');
   const [inlineStatus, setInlineStatus] = useState('');
+  // AUD-G-010：本地优先生效后，云端同步失败必须可见、可重试，
+  // 不能再用 `.catch(() => {})` 静默吞掉并提示「已生效」。
+  const [pendingSync, setPendingSync] = useState({ avatar: null, profile: null });
+  const hasPendingSync = Boolean(pendingSync.avatar || pendingSync.profile);
   const interactionBusy = isLoading || isUploading;
   const profileState = interactionBusy ? 'busy' : 'ready';
   const isWideEntryLayout = width >= 960;
@@ -92,6 +99,25 @@ const ProfileSettings = ({ navigation }) => {
     setBio(user.bio || '');
     setAvatar(user.avatar || null);
   }, [user]);
+
+  const uploadAvatarAsset = async (asset) => {
+    const formData = new FormData();
+    formData.append('avatar', {
+      uri: asset.uri,
+      type: asset.type,
+      name: asset.fileName || 'avatar.jpg',
+    });
+
+    const response = await userApi.uploadAvatar(formData);
+    if (!response?.success) {
+      throw new Error(response?.message || '头像同步失败');
+    }
+    const avatarUrl = response.data?.avatar_url || response.data?.avatar;
+    if (avatarUrl) {
+      setAvatar(avatarUrl);
+      dispatch(setUserInfo({ ...user, avatar: avatarUrl, avatarLocal: null }));
+    }
+  };
 
   const handleSelectAvatar = async () => {
     try {
@@ -114,29 +140,23 @@ const ProfileSettings = ({ navigation }) => {
       }
       const selectedImage = result.assets[0];
       setIsUploading(true);
+      setError('');
 
       const localAvatarUri = selectedImage.uri;
       setAvatar(localAvatarUri);
       dispatch(setUserInfo({ ...user, avatar: localAvatarUri, avatarLocal: localAvatarUri }));
+      setInlineStatus('头像已保存到本地，正在同步到云端...');
 
-      const formData = new FormData();
-      formData.append('avatar', {
-        uri: selectedImage.uri,
-        type: selectedImage.type,
-        name: selectedImage.fileName || 'avatar.jpg',
-      });
-
-      userApi.uploadAvatar(formData).then((response) => {
-        if (!response.success) {
-          return;
-        }
-        const avatarUrl = response.data.avatar_url || response.data.avatar;
-        setAvatar(avatarUrl);
-        dispatch(setUserInfo({ ...user, avatar: avatarUrl, avatarLocal: null }));
-      }).catch(() => {});
-
-      setInlineStatus('头像已更新，本地已生效');
-      setError('');
+      try {
+        await uploadAvatarAsset(selectedImage);
+        setPendingSync(current => ({ ...current, avatar: null }));
+        setInlineStatus('头像已同步到云端');
+      } catch (syncError) {
+        console.error('头像上传失败，保留本地头像待重试:', syncError);
+        setPendingSync(current => ({ ...current, avatar: selectedImage }));
+        setInlineStatus('头像已保存到本地，云端同步失败');
+        setError('头像同步失败，请点击「重试同步」');
+      }
     } catch (err) {
       setError(err.message || '上传头像失败，请稍后重试');
     } finally {
@@ -157,12 +177,58 @@ const ProfileSettings = ({ navigation }) => {
       setError('');
       setInlineStatus('');
       Haptics.mediumFeedback();
-      const updatedUserInfo = { ...user, username: username.trim(), bio: bio.trim() };
+      const profilePayload = { username: username.trim(), bio: bio.trim() };
+      const updatedUserInfo = { ...user, ...profilePayload };
       dispatch(setUserInfo(updatedUserInfo));
-      userApi.updateProfile({ username: username.trim(), bio: bio.trim() }).catch(() => {});
-      setInlineStatus('个人资料已保存，本地已生效');
+      setInlineStatus('个人资料已保存到本地，正在同步到云端...');
+
+      try {
+        const response = await userApi.updateProfile(profilePayload);
+        if (response?.success === false) {
+          throw new Error(response.message || '资料同步失败');
+        }
+        setPendingSync(current => ({ ...current, profile: null }));
+        setInlineStatus('个人资料已保存并同步到云端');
+      } catch (syncError) {
+        console.error('个人资料同步失败，保留本地修改待重试:', syncError);
+        setPendingSync(current => ({ ...current, profile: profilePayload }));
+        setInlineStatus('个人资料已保存到本地，云端同步失败');
+        setError('资料同步失败，请点击「重试同步」');
+      }
     } catch (err) {
       setError(err.message || '保存个人资料失败，请稍后重试');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const retryPendingSync = async () => {
+    if (interactionBusy || !hasPendingSync) {
+      return;
+    }
+    setIsLoading(true);
+    setError('');
+    setInlineStatus('正在重试同步...');
+    const remaining = { ...pendingSync };
+    try {
+      if (remaining.avatar) {
+        await uploadAvatarAsset(remaining.avatar);
+        remaining.avatar = null;
+      }
+      if (remaining.profile) {
+        const response = await userApi.updateProfile(remaining.profile);
+        if (response?.success === false) {
+          throw new Error(response.message || '资料同步失败');
+        }
+        remaining.profile = null;
+      }
+      setPendingSync(remaining);
+      setInlineStatus('已同步到云端');
+    } catch (syncError) {
+      console.error('重试同步失败:', syncError);
+      setPendingSync(remaining);
+      setInlineStatus('仍有内容未同步');
+      setError('同步失败，请检查网络后重试');
     } finally {
       setIsLoading(false);
     }
@@ -233,10 +299,11 @@ const ProfileSettings = ({ navigation }) => {
       <View testID={`state.profile.uploading.visibility.${isUploading ? 'visible' : 'hidden'}`} />
       <View testID={`state.profile.error.visibility.${error ? 'visible' : 'hidden'}`} />
       <View testID={`state.profile.inlineStatus.visibility.${inlineStatus ? 'visible' : 'hidden'}`} />
+      <View testID={`state.profile.sync.${hasPendingSync ? 'pending' : 'synced'}`} />
       <View testID={`state.profile.avatar.visibility.${avatar ? 'visible' : 'hidden'}`} />
       <View testID="list.profile.functions" />
 
-      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.scrollContent, { paddingTop: Math.max(insets.top, 12) }]} keyboardShouldPersistTaps="handled">
         <View style={[styles.header, styles.glassCard]}>
           <Text variant="h2" size="large">个人资料</Text>
         </View>
@@ -265,6 +332,19 @@ const ProfileSettings = ({ navigation }) => {
           <Input label="个人简介" placeholder="介绍一下自己吧" value={bio} onChangeText={setBio} multiline numberOfLines={4} style={styles.bioInput} />
           {error ? <Text variant="caption" color="error" testID="state.profile.error">{error}</Text> : null}
           {inlineStatus ? <Text variant="caption" style={{ color: colors.primary }} testID="state.profile.inlineStatus">{inlineStatus}</Text> : null}
+          {hasPendingSync ? (
+            <TouchableOpacity
+              style={[styles.retrySyncBtn, { borderColor: colors.primary }]}
+              onPress={retryPendingSync}
+              disabled={interactionBusy}
+              testID="action.profile.retrySync"
+              accessibilityRole="button"
+              accessibilityLabel="重试同步个人资料"
+            >
+              <Icon name="cloud-upload" size={16} color={colors.primary} />
+              <Text variant="caption" style={{ color: colors.primary }}>重试同步</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         <View style={[styles.functionCard, styles.glassCard]}>
@@ -327,6 +407,18 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
+  retrySyncBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    marginTop: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    backgroundColor: 'transparent',
+  },
   formCard: { padding: 14, marginBottom: 14 },
   bioInput: { height: 100, textAlignVertical: 'top' },
   functionCard: { padding: 14, marginBottom: 14 },
@@ -360,4 +452,4 @@ const styles = StyleSheet.create({
   actionBtn: { width: '48%', minHeight: 42, justifyContent: 'center', alignItems: 'center', borderRadius: 10, borderWidth: 1, borderColor: 'rgba(76,141,255,0.22)', backgroundColor: 'rgba(255,255,255,0.94)' },
 });
 
-export default ProfileSettings;
+export default withHorizontalSafeArea(ProfileSettings);

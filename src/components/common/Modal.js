@@ -2,6 +2,7 @@
  * 通用Modal对话框组件
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React from 'react';
 import { View, Text, StyleSheet, Modal as RNModal, TouchableWithoutFeedback } from 'react-native';
 import { useSelector, useDispatch } from 'react-redux';
@@ -102,7 +103,7 @@ const Modal = () => {
     <RNModal
       visible={modal.visible}
       transparent
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       onRequestClose={closeModal}
     >
       <TouchableWithoutFeedback onPress={closeModal}>

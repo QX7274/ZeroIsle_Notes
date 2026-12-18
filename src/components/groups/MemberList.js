@@ -8,11 +8,20 @@ import { Avatar, Text } from 'react-native-paper';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { SPACING } from '../../utils/constants/dimensions';
 import { COLORS } from '../../utils/constants/colors';
+import { ScreenState, resolveStateMessage } from '../../components/common';
 
-const MemberList = ({ members }) => {
+const MemberList = ({
+  members,
+  status = 'succeeded',
+  error = null,
+  onRetry,
+}) => {
   const normalizedMembers = Array.isArray(members) ? members : [];
   const memberCount = normalizedMembers.length;
-  const listState = memberCount > 0 ? 'ready' : 'empty';
+  const isFetching = status === 'loading';
+  const isLoading = status === 'idle' || isFetching;
+  const showErrorState = status === 'failed';
+  const listState = isLoading ? 'loading' : showErrorState ? 'error' : memberCount > 0 ? 'ready' : 'empty';
 
   const renderMemberItem = ({ item }) => {
     const user = item?.user || {};
@@ -45,19 +54,46 @@ const MemberList = ({ members }) => {
     );
   };
 
-  const renderEmptyComponent = () => (
-    <View style={styles.emptyContainer} testID="state.group.members.empty.visibility.visible">
-      <Icon name="account-group" size={48} color={COLORS.TEXT_TERTIARY} />
-      <Text style={styles.emptyText}>暂无成员</Text>
-    </View>
-  );
+  const renderEmptyComponent = () => {
+    if (isLoading) {
+      return (
+        <ScreenState
+          status="loading"
+          scope="groups.members"
+          loadingText="正在加载成员..."
+          skeleton
+        />
+      );
+    }
+
+    if (showErrorState) {
+      return (
+        <ScreenState
+          status="error"
+          scope="groups.members"
+          title="成员列表加载失败"
+          message={resolveStateMessage(error, '请稍后重试')}
+          onRetry={onRetry}
+        />
+      );
+    }
+
+    return (
+      <ScreenState
+        status="empty"
+        scope="groups.members"
+        icon="account-group"
+        title="暂无成员"
+      />
+    );
+  };
 
   return (
     <View style={styles.container} testID={`state.group.members.state.${listState}`}>
       <View testID={`state.group.members.count.${memberCount}`} />
-      <View testID={`state.group.members.empty.visibility.${memberCount === 0 ? 'visible' : 'hidden'}`} />
+      <View testID={`state.group.members.empty.visibility.${memberCount === 0 && !isLoading && !showErrorState ? 'visible' : 'hidden'}`} />
       <View style={styles.listContent} testID="list.group.members">
-        {memberCount === 0
+        {isLoading || showErrorState || memberCount === 0
           ? renderEmptyComponent()
           : normalizedMembers.map((item, index) => (
             <React.Fragment key={String(item?.id || `${item?.user?.id || 'member'}-${index}`)}>
@@ -99,8 +135,6 @@ const styles = StyleSheet.create({
   role: { fontSize: 12, color: COLORS.TEXT_SECONDARY },
   roleIcon: { marginLeft: 4 },
   joinedAt: { fontSize: 12, color: COLORS.TEXT_TERTIARY },
-  emptyContainer: { alignItems: 'center', justifyContent: 'center', padding: SPACING.XLARGE },
-  emptyText: { marginTop: SPACING.MEDIUM, fontSize: 16, color: COLORS.TEXT_TERTIARY },
 });
 
 export default MemberList;

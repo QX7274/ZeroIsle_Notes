@@ -119,7 +119,13 @@ const CommentItem = ({
       <View testID={`state.community.commentItem.liked.${commentId}.${is_liked ? 'on' : 'off'}`} />
       <View testID={`state.community.commentItem.hasReplies.${commentId}.${replies?.length > 0 ? 'on' : 'off'}`} />
 
-      <TouchableOpacity style={styles.avatarContainer} onPress={() => onUserPress?.()} testID={`action.community.commentItem.user.${commentId}`}>
+      <TouchableOpacity
+        style={styles.avatarContainer}
+        onPress={() => onUserPress?.()}
+        accessibilityRole="button"
+        accessibilityLabel={`查看 ${username} 的主页`}
+        testID={`action.community.commentItem.user.${commentId}`}
+      >
         <Image
           source={user?.avatar ? { uri: user.avatar } : require('../../assets/images/default-avatar.png')}
           style={styles.avatar}
@@ -167,7 +173,14 @@ const CommentItem = ({
         </View>
 
         <View style={styles.actionsContainer}>
-          <TouchableOpacity style={styles.actionButton} onPress={() => onLike?.()} testID={`action.community.commentItem.like.${commentId}`}>
+          <TouchableOpacity
+            style={styles.actionButton}
+            onPress={() => onLike?.()}
+            accessibilityRole="button"
+            accessibilityLabel={is_liked ? '取消点赞' : '点赞'}
+            accessibilityState={{ selected: Boolean(is_liked) }}
+            testID={`action.community.commentItem.like.${commentId}`}
+          >
             <Icon name={is_liked ? 'favorite' : 'favorite-border'} size={16} color={is_liked ? colors.error : colors.text} />
             {like_count > 0 ? (
               <Text variant="caption" color={is_liked ? 'error' : 'text'} style={styles.actionText}>

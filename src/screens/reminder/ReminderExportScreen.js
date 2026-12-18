@@ -8,18 +8,20 @@ import {
   ActivityIndicator,
   Switch,
   Platform,
-  Share,
   ToastAndroid,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import DocumentPicker from 'react-native-document-picker';
 import RNFS from 'react-native-fs';
 import RNShare from 'react-native-share';
 import { exportReminders, importReminders } from '../../services/api/reminderApi';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const ReminderExportScreen = ({ navigation }) => {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(false);
   const [includeCompleted, setIncludeCompleted] = useState(false);
   const [format, setFormat] = useState('json');
@@ -112,19 +114,16 @@ const ReminderExportScreen = ({ navigation }) => {
       // 写入文件
       await RNFS.writeFile(filePath, exportContent, 'utf8');
 
-      // 分享文件
-      if (Platform.OS === 'ios') {
-        await RNShare.open({
-          url: `file://${filePath}`,
-          title: '导出的提醒数据',
-        });
-      } else {
-        await Share.share({
-          title: '导出的提醒数据',
-          message: format === 'json' ? exportContent : `请查看附件: ${fileName}`,
-          url: `file://${filePath}`,
-        });
-      }
+      // 分享文件（AUD-D-008）：两端都走 react-native-share 的文件分享，
+      // 不能再用 RN 核心 Share —— Android 端它会忽略 url，把整份 JSON
+      // 当文本塞进 message，既无法保存也无法导入。
+      await RNShare.open({
+        url: `file://${filePath}`,
+        type: format === 'json' ? 'application/json' : 'text/csv',
+        filename: fileName,
+        title: '导出的提醒数据',
+        failOnCancel: false,
+      });
 
       notifyNonBlocking('提醒数据导出成功');
     } catch (error) {
@@ -194,7 +193,8 @@ const ReminderExportScreen = ({ navigation }) => {
   return (
     <ScrollView
       style={[styles.container, { backgroundColor: theme.background }]}
-      contentContainerStyle={styles.contentContainer}
+      contentContainerStyle={[styles.contentContainer, { paddingTop: Math.max(insets.top, 16) }]}
+      testID="screen.reminderExport"
     >
       {loading && (
         <View style={styles.loadingOverlay}>
@@ -219,6 +219,7 @@ const ReminderExportScreen = ({ navigation }) => {
             onValueChange={setIncludeCompleted}
             trackColor={{ false: theme.border, true: theme.primary + '80' }}
             thumbColor={includeCompleted ? theme.primary : '#f4f3f4'}
+            testID="toggle.reminderExport.includeCompleted"
           />
         </View>
 
@@ -234,6 +235,7 @@ const ReminderExportScreen = ({ navigation }) => {
                 },
               ]}
               onPress={() => setFormat('json')}
+              testID="option.reminderExport.format.json"
             >
               <Text
                 style={[
@@ -256,6 +258,7 @@ const ReminderExportScreen = ({ navigation }) => {
                 },
               ]}
               onPress={() => setFormat('csv')}
+              testID="option.reminderExport.format.csv"
             >
               <Text
                 style={[
@@ -275,6 +278,7 @@ const ReminderExportScreen = ({ navigation }) => {
           style={[styles.actionButton, { backgroundColor: theme.primary }]}
           onPress={handleExport}
           disabled={loading}
+          testID="action.reminderExport.export"
         >
           <Icon name="cloud-download" size={20} color="#fff" />
           <Text style={styles.actionButtonText}>导出提醒数据</Text>
@@ -291,6 +295,7 @@ const ReminderExportScreen = ({ navigation }) => {
           style={[styles.actionButton, { backgroundColor: theme.primary }]}
           onPress={handleImport}
           disabled={loading}
+          testID="action.reminderExport.import"
         >
           <Icon name="cloud-upload" size={20} color="#fff" />
           <Text style={styles.actionButtonText}>导入提醒数据</Text>
@@ -421,4 +426,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default ReminderExportScreen;
+export default withHorizontalSafeArea(ReminderExportScreen);

@@ -1,8 +1,8 @@
+import { modalAnimationType } from '../../utils/motion';
 ﻿/**
  * 鐭ヨ瘑搴撳垪琛ㄥ睆骞? * @description 鏄剧ず鐢ㄦ埛鎷ユ湁鍜屽弬涓庣殑鐭ヨ瘑搴撳垪琛紝骞舵彁渚涘垱寤烘柊鐭ヨ瘑搴撶殑鍏ュ彛銆? */
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
-  SafeAreaView,
   View,
   Text,
   StyleSheet,
@@ -16,10 +16,11 @@ import {
 } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useDispatch, useSelector } from 'react-redux';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
-import { EmptyState, Card } from '../../components/common';
+import { Card, ScreenState } from '../../components/common';
+import { resolveStateMessage } from '../../components/common/ScreenState';
 import { SkeletonListCards } from '../../components/common/Skeleton';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { UnifiedSearchBar } from '../../components/search';
@@ -35,7 +36,7 @@ const KnowledgeBaseListScreen = () => {
   const insets = useSafeAreaInsets();
 
   const dispatch = useDispatch();
-  const { knowledgeBases, status } = useSelector((state) => state.knowledgeBase);
+  const { knowledgeBases, status, error } = useSelector((state) => state.knowledgeBase);
   const [refreshing, setRefreshing] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [inlineHint, setInlineHint] = useState('');
@@ -114,6 +115,10 @@ const KnowledgeBaseListScreen = () => {
     dispatch(fetchKnowledgeBases()).finally(() => setRefreshing(false));
   }, [dispatch]);
 
+  const reloadKnowledgeBases = useCallback(() => {
+    dispatch(fetchKnowledgeBases());
+  }, [dispatch]);
+
   const handleCreateNew = () => {
     navigation.navigate('KnowledgeBaseEdit');
   };
@@ -187,6 +192,27 @@ const KnowledgeBaseListScreen = () => {
     </Card>
   );
 
+  const listEmptyComponent =
+    status === 'failed' ? (
+      <ScreenState
+        status="error"
+        scope="knowledgeBase.list"
+        title="知识库加载失败"
+        message={resolveStateMessage(error, '请检查网络后重试')}
+        onRetry={reloadKnowledgeBases}
+      />
+    ) : (
+      <ScreenState
+        status="empty"
+        scope="knowledgeBase.list"
+        icon="menu-book"
+        title="还没有知识库"
+        message="创建一个知识库，开始整理你的知识。"
+        actionLabel="新建知识库"
+        onAction={handleCreateNew}
+      />
+    );
+
   return (
     <SafeAreaView style={styles.container}>
       {inlineHint ? <Text style={styles.hintText}>{inlineHint}</Text> : null}
@@ -205,27 +231,55 @@ const KnowledgeBaseListScreen = () => {
 
       <UnifiedSearchBar
         placeholder="搜索知识库..."
-        onSearch={setSearchQuery}
+        onSearch={(_, query) => setSearchQuery(query || '')}
       />
-      {status === 'loading' && !refreshing ? (
-        <SkeletonListCards count={6} cardHeight={92} />
+      {status === 'failed' && knowledgeBases.length > 0 ? (
+        <View
+          style={styles.staleErrorBanner}
+          testID="state.knowledgeBase.list.staleError"
+          accessibilityLiveRegion="polite"
+        >
+          <Text style={styles.staleErrorText}>刷新失败，显示的是上次的数据</Text>
+          <TouchableOpacity
+            onPress={reloadKnowledgeBases}
+            testID="action.knowledgeBase.list.retry"
+            accessibilityRole="button"
+            accessibilityLabel="重新加载知识库"
+          >
+            <Text style={styles.staleErrorAction}>重试</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+      {(status === 'idle' || status === 'loading') && !refreshing ? (
+        <View
+          testID="state.knowledgeBase.list.loading"
+          accessibilityLabel="正在加载知识库"
+        >
+          <SkeletonListCards count={6} cardHeight={92} />
+        </View>
       ) : (
         <FlatList
           data={filteredKnowledgeBases}
           renderItem={renderKnowledgeBaseCard}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listContainer}
-          ListEmptyComponent={<EmptyState message="还没有知识库，快创建一个吧" icon="menu-book" />}
+          ListEmptyComponent={listEmptyComponent}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} colors={[theme.colors.primary]} tintColor={theme.colors.primary} />}
         />
       )}
-      <TouchableOpacity style={styles.fab} onPress={handleCreateNew}>
+      <TouchableOpacity
+        style={styles.fab}
+        onPress={handleCreateNew}
+        testID="action.knowledgeBase.list.create"
+        accessibilityRole="button"
+        accessibilityLabel="新建知识库"
+      >
         <Icon name="add" size={30} color={theme.colors.onPrimary} />
       </TouchableOpacity>
 
       <Modal
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         visible={showActionMenu}
         onRequestClose={closeActionMenu}
       >
@@ -274,7 +328,7 @@ const KnowledgeBaseListScreen = () => {
 
       <Modal
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         visible={showDeleteConfirm}
         onRequestClose={closeDeleteConfirm}
       >
@@ -319,6 +373,30 @@ const getStyles = (theme) => StyleSheet.create({
     marginTop: SPACING.small,
     color: theme.colors.warning || '#ff9800',
     fontSize: FONT_SIZES.small,
+  },
+  staleErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginHorizontal: SPACING.medium,
+    marginBottom: SPACING.small,
+    paddingHorizontal: SPACING.medium,
+    paddingVertical: SPACING.small,
+    borderRadius: BORDER_RADIUS.medium,
+    borderWidth: 1,
+    borderColor: `${theme.colors.error || '#f44336'}55`,
+    backgroundColor: `${theme.colors.error || '#f44336'}12`,
+  },
+  staleErrorText: {
+    flex: 1,
+    fontSize: FONT_SIZES.small,
+    color: theme.colors.error || '#f44336',
+  },
+  staleErrorAction: {
+    marginLeft: SPACING.small,
+    fontSize: FONT_SIZES.small,
+    fontWeight: '600',
+    color: theme.colors.primary,
   },
   headerBar: {
     paddingHorizontal: SPACING.MEDIUM,

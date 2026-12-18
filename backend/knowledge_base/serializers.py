@@ -9,6 +9,13 @@ from knowledge_base.mongodb_models import (
 )
 
 
+def _read_field(obj, name, default=None):
+    """兼容 dict 与 mongoengine Document 的字段读取。"""
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
 class KnowledgeBaseSerializer(serializers.Serializer):
     """知识库序列化器"""
     id = serializers.UUIDField(read_only=True)
@@ -31,6 +38,23 @@ class KnowledgeBaseSerializer(serializers.Serializer):
     note_count = serializers.IntegerField(read_only=True)
     created_at = serializers.DateTimeField(read_only=True)
     updated_at = serializers.DateTimeField(read_only=True)
+    # 当前请求用户在知识库中的角色，供前端隐藏无权限的成员管理入口。
+    # 旧客户端不受影响（新增只读字段）；视图通过 context['mongo_user'] 注入，
+    # 不在序列化阶段重复解析 Django→Mongo 用户。
+    my_role = serializers.SerializerMethodField()
+
+    def get_my_role(self, obj):
+        mongo_user = self.context.get('mongo_user')
+        if mongo_user is None:
+            return None
+        owner = _read_field(obj, 'owner')
+        if owner is not None and getattr(owner, 'id', None) == mongo_user.id:
+            return 'owner'
+        for member in _read_field(obj, 'members', []) or []:
+            member_user = _read_field(member, 'user')
+            if getattr(member_user, 'id', None) == mongo_user.id:
+                return _read_field(member, 'role')
+        return None
 
 
 class KnowledgeBaseCreateSerializer(serializers.Serializer):
@@ -126,8 +150,8 @@ class KnowledgeBaseImportMarkdownSerializer(serializers.Serializer):
 
 
 class KnowledgeBaseMemberSerializer(serializers.Serializer):
-    """知识库成员序列化器"""
-    user_id = serializers.CharField(source='user.id')
+    """知识库成员序列化器（读取成员列表 / 更新角色）"""
+    user_id = serializers.CharField(source='user.id', required=False)
     username = serializers.CharField(source='user.username', read_only=True)
     email = serializers.CharField(source='user.email', read_only=True)
     role = serializers.ChoiceField(choices=['admin', 'editor', 'viewer'])
@@ -144,4 +168,24 @@ class KnowledgeBaseMemberSerializer(serializers.Serializer):
         }
         representation.pop('user_id') # Clean up
         return representation
+
+
+class KnowledgeBaseMemberAddSerializer(serializers.Serializer):
+    """添加知识库成员。
+
+    客户端可用 user_id 或 username 指定目标用户：
+    - user_id：Mongo User 主键（UUID 字符串）；
+    - username：便于没有用户搜索入口的普通用户按用户名添加。
+    """
+    user_id = serializers.CharField(required=False, allow_blank=True)
+    username = serializers.CharField(required=False, allow_blank=True)
+    role = serializers.ChoiceField(
+        choices=['admin', 'editor', 'viewer'],
+        default='viewer',
+    )
+
+    def validate(self, attrs):
+        if not attrs.get('user_id') and not attrs.get('username'):
+            raise serializers.ValidationError('user_id 或 username 至少提供一个')
+        return attrs
 

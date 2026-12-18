@@ -127,26 +127,16 @@ class CacheService {
    * @returns {Promise<{hasUpdate: boolean, version: string, url: string}>} 更新信息
    */
   async checkForUpdates() {
-    let currentVersion = '';
+    // AUD-G-008：没有更新服务时不能伪装成「已是最新」，必须让调用方展示
+    // 「暂不支持」的诚实状态。保留 DeviceInfo 读取仅用于诊断日志。
     try {
-      // 检查 DeviceInfo 是否可用
-      if (!DeviceInfo || typeof DeviceInfo.getVersion !== 'function') {
-        throw new Error('DeviceInfo 不可用');
+      if (DeviceInfo && typeof DeviceInfo.getVersion === 'function') {
+        await DeviceInfo.getVersion();
       }
-
-      // 获取当前版本
-      currentVersion = await DeviceInfo.getVersion();
-
-      // 未配置更新检查服务，禁止返回模拟结果
-      throw new Error('未配置更新检查服务，无法检查更新');
     } catch (error) {
-      console.error('检查更新失败:', error);
-      return {
-        hasUpdate: false,
-        version: currentVersion,
-        url: '',
-      };
+      console.warn('读取当前版本失败:', error?.message || error);
     }
+    throw new Error('当前版本暂不支持在线检查更新');
   }
 
   /**

@@ -306,6 +306,9 @@ const VoiceSearchScreen = ({ navigation }) => {
               <TouchableOpacity
                 style={[styles.recordButton, styles.stopButton]}
                 onPress={stopRecording}
+                accessibilityRole="button"
+                accessibilityLabel="停止语音搜索"
+                accessibilityState={{ busy: true }}
                 testID="action.voiceSearch.stop"
               >
                 <Icon name="stop" size={36} color="#fff" />
@@ -314,6 +317,8 @@ const VoiceSearchScreen = ({ navigation }) => {
               <TouchableOpacity
                 style={[styles.recordButton, { backgroundColor: colors.primary }]}
                 onPress={startRecording}
+                accessibilityRole="button"
+                accessibilityLabel="开始语音搜索"
                 testID="action.voiceSearch.start"
               >
                 <Icon name="mic" size={36} color="#fff" />

@@ -72,6 +72,8 @@ const DiaryTimelineItem = ({ activity, onPress, onImagePress }) => {
               imageCount === 2 && styles.doubleImage,
             ]}
             onPress={() => onImagePress && onImagePress(activity.images, index)}
+            accessibilityRole="button"
+            accessibilityLabel={`查看图片 ${index + 1}`}
           >
             <Image
               source={{ uri: image.thumbnail_url || image.url }}

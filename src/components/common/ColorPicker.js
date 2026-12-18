@@ -10,6 +10,7 @@
  * 6. 预设颜色网格
  * 7. 触觉反馈
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
@@ -281,7 +282,7 @@ const ColorPicker = ({
     <Modal
       transparent={true}
       visible={visible}
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       onRequestClose={onClose}
     >
       <Pressable style={styles.overlay} onPress={onClose}>
@@ -446,12 +447,18 @@ const ColorPicker = ({
             <TouchableOpacity
               style={[styles.footerButton, { borderColor: colors.border }]}
               onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="取消选择颜色"
+              testID="action.colorPicker.cancel"
             >
               <Text style={{ color: colors.text }}>取消</Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.footerButton, styles.confirmButton, { backgroundColor: colors.primary }]}
               onPress={handleConfirm}
+              accessibilityRole="button"
+              accessibilityLabel="确认颜色"
+              testID="action.colorPicker.confirm"
             >
               <Text style={{ color: '#FFF', fontWeight: 'bold' }}>确定</Text>
             </TouchableOpacity>

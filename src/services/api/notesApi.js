@@ -10,16 +10,37 @@ import {
   resolveLocalOwnerId,
 } from '../offline/getNotes';
 import networkErrorService from '../networkErrorService';
-import { getNoteServerId } from '../../utils/noteMetadata';
+import {
+  getNoteServerId,
+  parseNoteMetadata,
+  serializeNoteMetadata,
+} from '../../utils/noteMetadata';
 import { networkService } from '../network/networkService';
 import { pushNoteSafe, deleteNoteOnServer, toServerNoteId } from '../notes/noteUplink';
+import {
+  normalizeAttachmentResponse,
+  buildAttachmentRecord,
+  appendAttachmentToNote,
+} from '../notes/attachmentSync';
 import RNFS from 'react-native-fs';
 import RNBlobUtil from 'react-native-blob-util';
 import { API_URL } from '../../config';
 import { generateNoteDataHash } from '../data/noteDataHash';
 import { deviceIdentityService } from '../app/deviceIdentityService';
 import { withPreviewMetadata } from '../../models/utils/notePreview';
+import { toRealmDate } from '../../utils/dateUtils';
 import { upsertNoteIndexSafe, removeNoteIndexSafe } from '../search/noteIndexService';
+import { mapServerNote } from '../notes/notePull';
+import {
+  ENCRYPTED_NOTE_TITLE,
+  encryptNoteForServer,
+  isEncryptionLocked,
+} from '../security/noteEncryptionService';
+import {
+  NOTE_ENCRYPTION_VERSION,
+  parseEnvelope,
+  validateEnvelope,
+} from '../security/noteEnvelope';
 
 // Helpers for metadata computation
 const normalizeFilePath = (uri) => {
@@ -77,12 +98,17 @@ const getFileSizeBytes = async (uri) => {
 const NOTE_REALM_FIELDS = [
   '_id', 'id', 'title', 'content', 'created_at', 'updated_at', 'updatedAt',
   'deviceId', 'clientOpId', 'is_deleted', 'is_synced', 'syncStatus', 'deleted_at',
-  'user_id', 'category_id', 'tags', 'color', 'is_pinned', 'is_archived', 'is_locked',
+  'user_id', 'category_id', 'tags', 'attachments', 'color', 'is_pinned', 'is_archived', 'is_favorite', 'is_public', 'is_locked',
+  // NA-EXT-06：加密标记/版本/信封必须保留在本地，否则 updateNote 会把
+  // 「加密此笔记」开关写丢，下次上行仍按明文发送。
+  'is_encrypted', 'encryptionVersion', 'encryptedPayload',
   'password', 'metadata', 'dataHash', 'type', 'noteType', 'file_type', 'file_name', 'file_uri',
   'uri', 'path', 'file_path', 'url', 'canvasStyle', 'scale', 'translateX', 'translateY',
   'paths', 'images', 'strokeData', 'viewport', 'noteStyle', 'pageStyle', 'currentPage',
   'totalPages', 'pages', 'pdfPath', 'pdfCurrentPage', 'pdfTotalPages', 'pdfScale',
   'pdfAnnotations', 'pdfScrollPosition', 'pdfBookmarks',
+  // 卡片笔记字段（NA-CARD-03/07）：不加白名单会被 toRealmNotePayload 过滤掉。
+  'cardStyle', 'cardData', 'word_count', 'audioFiles',
 ];
 
 const toPlainRecord = (record) => {
@@ -157,15 +183,70 @@ const createNoteMutationMetadata = async (note) => ({
   clientOpId: note?.clientOpId || `note_${realmService.createObjectId()}`,
 });
 
-const enqueueNoteMutation = async (realm, note, operation, metadata) => {
+/**
+ * NA-EXT-06：离线队列不得保存加密笔记的明文。
+ *
+ * 队列项只保留路由/时间/标志与信封；标题/正文/标签/附件/结构化内容全部丢弃。
+ * 信封缺失或损坏时先加密再入队；加密失败则让入队失败（调用方保留待同步状态），
+ * 绝不把明文写进 OfflineQueue。
+ */
+const prepareOfflineQueueNote = async plainNote => {
+  if (!plainNote || plainNote.is_encrypted !== true) {
+    return plainNote;
+  }
+  const serverId =
+    getNoteServerId(plainNote) || toServerNoteId(plainNote._id);
+  let envelope = parseEnvelope(plainNote.encryptedPayload);
+  // 队列里的信封必须对应当前本地明文；复用旧信封会把后续编辑丢掉。
+  // locked 占位笔记没有可加密的明文，保留原信封即可（也不允许用户编辑）。
+  if (!isEncryptionLocked(plainNote)) {
+    const prepared = await encryptNoteForServer({
+      note: plainNote,
+      serverId,
+      scope: plainNote.user_id || 'device',
+    });
+    envelope = prepared.encrypted_payload;
+  } else if (!validateEnvelope(envelope, serverId).valid) {
+    throw new Error('加密笔记缺少有效信封，拒绝把明文写入离线队列');
+  }
+  return {
+    _id: plainNote._id,
+    id: serverId,
+    deviceId: plainNote.deviceId,
+    clientOpId: plainNote.clientOpId,
+    user_id: plainNote.user_id || null,
+    type: plainNote.type || plainNote.noteType || 'text',
+    noteType: plainNote.noteType || plainNote.type || 'text',
+    title: ENCRYPTED_NOTE_TITLE,
+    content: '',
+    search_text: '',
+    is_favorite: !!plainNote.is_favorite,
+    is_archived: !!plainNote.is_archived,
+    is_pinned: !!plainNote.is_pinned,
+    is_encrypted: true,
+    encryption_version: NOTE_ENCRYPTION_VERSION,
+    encrypted_payload: envelope,
+    is_synced: false,
+    created_at: plainNote.created_at,
+    updated_at: plainNote.updated_at,
+    metadata: plainNote.metadata,
+  };
+};
+
+const enqueueNoteMutation = async (realm, note, operation, metadata, queueIdOverride = null) => {
   const plainNote = toPlainRecord(note);
   const noteId = normalizeNoteId(plainNote);
   if (!noteId) {
     throw new Error('无法为缺少ID的笔记创建同步队列项');
   }
+  const queueNote = await prepareOfflineQueueNote({
+    ...plainNote,
+    deviceId: metadata.deviceId,
+    clientOpId: metadata.clientOpId,
+  });
 
   const now = new Date();
-  const queueId = `offline_note_${noteId}_${metadata.clientOpId}`;
+  const queueId = queueIdOverride || `offline_note_${noteId}_${metadata.clientOpId}`;
   realm.write(() => {
     realm.create('OfflineQueue', {
       _id: queueId,
@@ -173,7 +254,7 @@ const enqueueNoteMutation = async (realm, note, operation, metadata) => {
       entity_type: 'Note',
       operation,
       data: JSON.stringify({
-        ...plainNote,
+        ...queueNote,
         _id: noteId,
         id: noteId,
         deviceId: metadata.deviceId,
@@ -193,6 +274,395 @@ const enqueueNoteMutation = async (realm, note, operation, metadata) => {
   });
 
   return queueId;
+};
+
+// ── 回收站（NA-HOME-07）───────────────────────────────────────────────────────
+// 删除是软删除：本地 Realm 与主后端都只置 is_deleted/deleted_at。回收站负责
+// 列出这些记录、恢复（先恢复服务端再上行）与彻底删除（服务端 purge + 本地移除）。
+const SERVER_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TRASH_OWNER_QUERY =
+  'is_deleted == true AND (user_id == $0 OR user_id == nil OR user_id == "")';
+
+const isServerNoteId = value => SERVER_ID_PATTERN.test(String(value || ''));
+
+/** 一条笔记对应的服务端主键：metadata.server_id 优先，UUID 本地 id 原样使用。 */
+const resolveServerNoteId = note => {
+  if (!note) {
+    return null;
+  }
+  const metadataId = getNoteServerId(note);
+  if (metadataId) {
+    return String(metadataId);
+  }
+  const localId = note._id || note.id;
+  if (!localId) {
+    return null;
+  }
+  return isServerNoteId(localId) ? String(localId) : toServerNoteId(localId);
+};
+
+/**
+ * NA-SYNC-18：详情读取时按需从服务端刷新。
+ *
+ * 只在在线、本地没有未上行修改、且服务端更新时间更新时覆盖本地；
+ * 拉取失败保留本地，不阻断详情展示。
+ */
+const refreshNoteDetailFromServer = async (realm, localNote) => {
+  if (!realm || !localNote || !networkService.isOnline()) {
+    return localNote;
+  }
+  if (localNote.is_synced === false || localNote.syncStatus === 'pending') {
+    return localNote;
+  }
+  const serverId = resolveServerNoteId(localNote);
+  if (!serverId) {
+    return localNote;
+  }
+
+  try {
+    const response = await instance.get(API_ENDPOINTS.NOTES.DETAIL(serverId));
+    const payload =
+      response && response.config && typeof response.status === 'number'
+        ? response.data?.data ?? response.data
+        : response;
+    if (!payload || (!payload.id && !payload._id)) {
+      return localNote;
+    }
+
+    const serverUpdatedAt = parseTrashDate(
+      payload.updated_at || payload.updatedAt,
+      null,
+    );
+    const localUpdatedAt = parseTrashDate(
+      localNote.updated_at || localNote.updatedAt,
+      null,
+    );
+    if (
+      !serverUpdatedAt ||
+      (localUpdatedAt && serverUpdatedAt.getTime() <= localUpdatedAt.getTime())
+    ) {
+      return localNote;
+    }
+
+    const mapped = mapServerNote(
+      {...payload, _id: payload._id || payload.id},
+      localNote,
+    );
+    realm.write(() => {
+      const target = realm.objectForPrimaryKey('Note', localNote._id);
+      if (!target) {
+        return;
+      }
+      Object.keys(mapped).forEach(key => {
+        target[key] = mapped[key];
+      });
+    });
+    return realm.objectForPrimaryKey('Note', localNote._id) || localNote;
+  } catch (error) {
+    const status = error && error.response && error.response.status;
+    if (status !== 404) {
+      console.warn('刷新服务端笔记详情失败，保留本地内容:', error);
+    }
+    return localNote;
+  }
+};
+
+const parseTrashDate = (value, fallback) => {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return value;
+  }
+  if (typeof value === 'string' || typeof value === 'number') {
+    const parsed = new Date(value);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed;
+    }
+  }
+  return fallback;
+};
+
+/** 兼容三种返回：裸数组、DRF 分页 payload、apiClient 的 axios response。 */
+const extractTrashPayload = response => {
+  if (response && typeof response === 'object' && response.config && response.status != null) {
+    return response.data;
+  }
+  return response;
+};
+
+const extractTrashItems = response => {
+  const payload = extractTrashPayload(response);
+  if (Array.isArray(payload)) {
+    return payload;
+  }
+  if (Array.isArray(payload?.results)) {
+    return payload.results;
+  }
+  if (Array.isArray(payload?.data?.results)) {
+    return payload.data.results;
+  }
+  if (Array.isArray(payload?.data)) {
+    return payload.data;
+  }
+  return [];
+};
+
+const fetchAllServerTrash = async () => {
+  const all = [];
+  // 回收站通常很小；仍按页拉全，避免只处理第一页导致本地误删。
+  for (let page = 1; page <= 50; page += 1) {
+    const response = await instance.get(API_ENDPOINTS.NOTES.TRASH, {
+      params: { page, page_size: 100 },
+    });
+    const items = extractTrashItems(response);
+    all.push(...items);
+    const payload = extractTrashPayload(response);
+    if (!payload?.next || items.length === 0) {
+      break;
+    }
+  }
+  return all;
+};
+
+const listDeletedNotesFromRealm = async realm => {
+  const ownerId = String(await resolveLocalOwnerId());
+  const records = realm.objects('Note').filtered(TRASH_OWNER_QUERY, ownerId);
+  return Array.from(records)
+    .map(toPlainRecord)
+    .sort((left, right) => {
+      const leftTime = left.deleted_at ? new Date(left.deleted_at).getTime() : 0;
+      const rightTime = right.deleted_at ? new Date(right.deleted_at).getTime() : 0;
+      if (rightTime !== leftTime) {
+        return rightTime - leftTime;
+      }
+      const leftUpdated = left.updated_at ? new Date(left.updated_at).getTime() : 0;
+      const rightUpdated = right.updated_at ? new Date(right.updated_at).getTime() : 0;
+      return rightUpdated - leftUpdated;
+    });
+};
+
+/** 用服务端回收站刷新本地：补建其它设备删除的占位，清理已在服务端消失的占位。 */
+const mergeServerTrashIntoRealm = async (realm, items) => {
+  const ownerId = String(await resolveLocalOwnerId());
+  const pendingIds = new Set(
+    Array.from(realm.objects('OfflineQueue'))
+      .filter(item => item.status !== 'synced' && item.entity_id)
+      .map(item => String(item.entity_id)),
+  );
+  const localNotes = Array.from(realm.objects('Note'));
+  const byServerId = new Map();
+  localNotes.forEach(note => {
+    const metadataId = getNoteServerId(note);
+    if (metadataId) {
+      byServerId.set(String(metadataId), note);
+    }
+    if (isServerNoteId(note._id)) {
+      byServerId.set(String(note._id), note);
+    }
+  });
+
+  const serverIds = new Set(
+    items
+      .map(item => (item && (item.id || item._id) != null ? String(item.id || item._id) : ''))
+      .filter(Boolean),
+  );
+
+  let created = 0;
+  let updated = 0;
+  let skipped = 0;
+  let removed = 0;
+  realm.write(() => {
+    items.forEach(item => {
+      const serverId = item && (item.id || item._id) != null
+        ? String(item.id || item._id)
+        : '';
+      if (!serverId) {
+        return;
+      }
+      const existing = byServerId.get(serverId) || null;
+      if (
+        existing &&
+        (existing.is_synced === false || pendingIds.has(String(existing._id)))
+      ) {
+        skipped += 1;
+        return;
+      }
+
+      const now = new Date();
+      const mapped = {
+        title: item.title != null ? String(item.title) : (existing && existing.title) || '',
+        content: item.content != null ? String(item.content) : (existing && existing.content) || '',
+        type: item.type || (existing && existing.type) || 'text',
+        noteType: item.type || (existing && existing.noteType) || (existing && existing.type) || 'text',
+        created_at: (existing && existing.created_at) || parseTrashDate(item.created_at, now),
+        metadata: serializeNoteMetadata({
+          ...parseNoteMetadata(existing && existing.metadata),
+          server_id: serverId,
+        }),
+        user_id: ownerId,
+        tags: Array.isArray(item.tags) ? item.tags.map(String) : [],
+        attachments: [],
+      };
+      const payload = toRealmNotePayload(mapped, serverId, {
+        is_deleted: true,
+        is_synced: true,
+        syncStatus: 'synced',
+        deleted_at: parseTrashDate(item.deleted_at, parseTrashDate(item.updated_at, now)),
+      });
+      realm.create('Note', payload, 'modified');
+      if (existing) {
+        updated += 1;
+      } else {
+        created += 1;
+      }
+    });
+
+    localNotes.forEach(note => {
+      if (!note.is_deleted) {
+        return;
+      }
+      const serverId = getNoteServerId(note);
+      // 只在本地删除、从未上行过的笔记没有 server_id，必须保留。
+      if (!serverId || serverIds.has(String(serverId))) {
+        return;
+      }
+      if (note.is_synced === false || pendingIds.has(String(note._id))) {
+        return;
+      }
+      // 服务端已恢复或已彻底删除：本地回收站占位同步移除。
+      realm.delete(note);
+      removed += 1;
+    });
+  });
+
+  return { created, updated, skipped, removed };
+};
+
+const restoreTrashNoteRecord = async (realm, id) => {
+  const note = realm.objectForPrimaryKey('Note', String(id));
+  if (!note) {
+    throw new Error('笔记不存在或已被彻底删除');
+  }
+
+  const metadata = await createNoteMutationMetadata(note);
+  const serverId = resolveServerNoteId(note);
+  let serverRestored = false;
+
+  // 在线时先恢复服务端；404 表示服务端没有这条记录，本地恢复后由上行重新创建。
+  if (serverId && networkService.isOnline()) {
+    try {
+      await instance.post(API_ENDPOINTS.NOTES.RESTORE(serverId));
+      serverRestored = true;
+    } catch (error) {
+      const status = error && error.response && error.response.status;
+      if (status !== 404) {
+        console.warn('恢复服务端笔记失败，交由离线队列重试:', error);
+      }
+    }
+  }
+
+  realm.write(() => {
+    note.is_deleted = false;
+    note.deleted_at = null;
+    note.updated_at = new Date();
+    note.updatedAt = new Date();
+    note.is_synced = false;
+    note.syncStatus = 'pending';
+    note.deviceId = metadata.deviceId;
+    note.clientOpId = metadata.clientOpId;
+  });
+  await enqueueNoteMutation(realm, note, 'update', metadata);
+  await pushNoteSafe(note, realm);
+  upsertNoteIndexSafe(realm, note);
+
+  return { success: true, serverRestored, data: toPlainRecord(note) };
+};
+
+const permanentlyDeleteTrashNoteRecord = async (realm, id) => {
+  const note = realm.objectForPrimaryKey('Note', String(id));
+  if (!note) {
+    // 幂等：重复点击/另一端已删除都视为完成。
+    return { success: true, alreadyGone: true };
+  }
+  if (!note.is_deleted) {
+    throw new Error('只能彻底删除回收站中的笔记');
+  }
+
+  const plain = toPlainRecord(note);
+  const metadata = await createNoteMutationMetadata(note);
+  const serverId = resolveServerNoteId(note);
+
+  // 先清掉该笔记旧的待同步操作，避免「彻底删除」之后旧的 update 重放把它复活。
+  const queuedItems = realm.objects('OfflineQueue').filtered(
+    'entity_id == $0',
+    String(id),
+  );
+  realm.write(() => {
+    Array.from(queuedItems).forEach(item => {
+      realm.delete(item);
+    });
+    realm.delete(note);
+  });
+
+  const queueId = await enqueueNoteMutation(
+    realm,
+    { ...plain, is_deleted: true },
+    'permanent_delete',
+    metadata,
+  );
+  removeNoteIndexSafe(realm, id);
+
+  if (serverId && networkService.isOnline()) {
+    try {
+      await instance.delete(API_ENDPOINTS.NOTES.PERMANENT(serverId));
+      // 服务端已删成功，不需要再重放。
+      realm.write(() => {
+        const queued = realm.objectForPrimaryKey('OfflineQueue', queueId);
+        if (queued) {
+          realm.delete(queued);
+        }
+      });
+      return { success: true, serverDeleted: true };
+    } catch (error) {
+      const status = error && error.response && error.response.status;
+      if (status === 404) {
+        realm.write(() => {
+          const queued = realm.objectForPrimaryKey('OfflineQueue', queueId);
+          if (queued) {
+            realm.delete(queued);
+          }
+        });
+        return { success: true, serverDeleted: true };
+      }
+      console.warn('彻底删除服务端笔记失败，已加入离线队列重试:', error);
+      return { success: true, serverDeleted: false, queued: true };
+    }
+  }
+
+  return { success: true, serverDeleted: false, queued: true };
+};
+
+const emptyTrashRecords = async realm => {
+  const ownerId = String(await resolveLocalOwnerId());
+  const records = realm.objects('Note').filtered(TRASH_OWNER_QUERY, ownerId);
+  const ids = Array.from(records).map(note => String(note._id || note.id));
+  const failures = [];
+  let deleted = 0;
+
+  for (const id of ids) {
+    try {
+      await permanentlyDeleteTrashNoteRecord(realm, id);
+      deleted += 1;
+    } catch (error) {
+      failures.push({ id, error: (error && error.message) || '删除失败' });
+    }
+  }
+
+  return {
+    success: failures.length === 0,
+    total: ids.length,
+    deleted,
+    failed: failures.length,
+    failures,
+  };
 };
 
 const getNoteFromRealm = async (realm, noteId) => {
@@ -294,16 +764,177 @@ const getFormPart = (formData, names) => {
   return match ? match[1] : null;
 };
 
-const normalizeAttachmentResponse = (response) => {
-  const attachment = response?.data && typeof response.data === 'object' && !response.file
-    ? response.data
-    : response;
-  const url = attachment?.url || attachment?.file_url || attachment?.file || attachment?.uri;
-  if (!url) {
-    throw new Error('上传成功但服务端未返回图片地址');
-  }
-  return { success: true, url, attachment };
+/** 本地导入/插图文件 → 服务端可接受的 MIME。 */
+const MIME_BY_EXTENSION = {
+  pdf: 'application/pdf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  txt: 'text/plain',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  mp4: 'video/mp4',
 };
+
+const resolveAttachmentMime = (fileName, fallback = 'application/octet-stream') => {
+  const extension = String(fileName || '').toLowerCase().split('.').pop();
+  return MIME_BY_EXTENSION[extension] || fallback;
+};
+
+/**
+ * 文件本体不能静默留在本机：离线/上传失败时进入 OfflineQueue，
+ * 由 offlineSyncService 在联网后重试（entity_type: 'attachment'）。
+ */
+const enqueueAttachmentUpload = (realm, noteId, fileData) => {
+  const now = new Date();
+  const queueId = `offline_attachment_${noteId}_${now.getTime()}_${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+  realm.write(() => {
+    realm.create('OfflineQueue', {
+      _id: queueId,
+      entity_id: String(noteId),
+      entity_type: 'attachment',
+      operation: 'upload',
+      data: JSON.stringify({
+        noteId: String(noteId),
+        fileUri: String(fileData.uri),
+        fileName: String(fileData.name || ''),
+        mimeType: resolveAttachmentMime(fileData.name, fileData.type),
+        replaceUri: fileData.replaceUri ? String(fileData.replaceUri) : null,
+      }),
+      status: 'pending',
+      retry_count: 0,
+      created_at: now,
+      updated_at: now,
+      updatedAt: now,
+      user_id: null,
+      priority: 0,
+    }, 'modified');
+  });
+  return queueId;
+};
+
+const postAttachmentFile = async (fileData, serverNoteId) => {
+  const payload = new FormData();
+  payload.append('file', {
+    uri: String(fileData.uri),
+    name: String(fileData.name || 'attachment'),
+    type: resolveAttachmentMime(fileData.name, fileData.type),
+  });
+  payload.append('note', String(serverNoteId));
+  const response = await instance.post(API_ENDPOINTS.NOTES.ATTACHMENTS, payload, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return normalizeAttachmentResponse(response);
+};
+
+/**
+ * 上传附件文件本体；离线或网络失败时入队，返回 `{queued:true}`。
+ * @param {{uri:string, name?:string, type?:string, replaceUri?:string|null}} fileData
+ * @param {string} noteId 本地 Note id
+ */
+const uploadNoteAttachmentFile = async (fileData, noteId) => {
+  const realm = await realmService.getRealm();
+  const note = realm.objectForPrimaryKey('Note', String(noteId));
+  if (!note) {
+    throw new Error('找不到要上传附件的笔记');
+  }
+  if (!fileData || !fileData.uri) {
+    throw new Error('附件缺少本地文件地址');
+  }
+
+  if (!networkService.isOnline()) {
+    enqueueAttachmentUpload(realm, noteId, fileData);
+    return { success: true, queued: true };
+  }
+
+  let serverNoteId = getNoteServerId(note);
+  if (!serverNoteId) {
+    const pushed = await pushNoteSafe(note, realm);
+    if (!pushed.pushed) {
+      enqueueAttachmentUpload(realm, noteId, fileData);
+      return { success: true, queued: true };
+    }
+    serverNoteId = pushed.serverId;
+  }
+
+  try {
+    const normalized = await postAttachmentFile(fileData, serverNoteId);
+    const record = buildAttachmentRecord(normalized, { localUri: fileData.uri });
+    const applied = appendAttachmentToNote(realm, note, record, {
+      replaceUri: fileData.replaceUri || null,
+      url: normalized.url,
+    });
+    if (!applied) {
+      enqueueAttachmentUpload(realm, noteId, fileData);
+      return { success: true, queued: true };
+    }
+    // 附件写回后 Note.attachments 变了，队列里的旧快照不能代表最新状态。
+    try {
+      const metadata = await createNoteMutationMetadata(note);
+      await enqueueNoteMutation(realm, note, 'update', metadata);
+    } catch (queueError) {
+      console.warn('附件写回后入队失败，等待下次编辑重试:', queueError);
+    }
+    await pushNoteSafe(note, realm);
+    return { ...normalized, queued: false };
+  } catch (error) {
+    if (networkErrorService.isNetworkError(error) || !error?.response) {
+      enqueueAttachmentUpload(realm, noteId, fileData);
+      return { success: true, queued: true, error: error.message };
+    }
+    throw error;
+  }
+};
+
+/** 只入队、不尝试上传（富文本离线插图等场景）。 */
+const queueNoteAttachmentUpload = async (noteId, fileData) => {
+  if (!noteId || !fileData?.uri) {
+    return { queued: false, reason: 'invalid_argument' };
+  }
+  const realm = await realmService.getRealm();
+  enqueueAttachmentUpload(realm, noteId, fileData);
+  return { queued: true };
+};
+
+/**
+ * 直接写 Realm 的入口（PDF 批注等）在写完后调用：
+ * 标记待同步并入队，由 `/sync/notes/` 重放落库。
+ *
+ * 为什么不在线时顺手 PUT：`buildServerPayload` 里的 `pdfAnnotations/pages/strokeData`
+ * 等服务端 `NoteSerializer` 未声明，PUT 会静默丢弃；而 PUT 又会把服务端 `updated_at`
+ * 刷新到当前时刻，导致随后队列重放被判为「服务端更新」而忽略，批注永远上不去。
+ * 队列重放走 `/sync/notes/` 的 `$set`，才真正保存这些字段。
+ */
+const markNotePendingSync = async (noteId, options = {}) => {
+  const realm = await realmService.getRealm();
+  const note = realm.objectForPrimaryKey('Note', String(noteId));
+  if (!note) {
+    return { queued: false, reason: 'not_found' };
+  }
+  const metadata = await createNoteMutationMetadata(note);
+  realm.write(() => {
+    note.is_synced = false;
+    note.syncStatus = 'pending';
+    note.deviceId = metadata.deviceId;
+    note.clientOpId = metadata.clientOpId;
+  });
+  // 画布/分页画布会高频导出：用固定 queueKey 覆盖同一条队列快照，
+  // 避免每 1.2 秒生成一条含全量笔迹的 OfflineQueue 记录。
+  const queueKey = options && options.queueKey
+    ? String(options.queueKey).replace(/[^A-Za-z0-9_-]/g, '_')
+    : null;
+  const queueId = queueKey ? `offline_note_${String(noteId)}_${queueKey}` : null;
+  await enqueueNoteMutation(realm, note, 'update', metadata, queueId);
+  return { queued: true, pushed: false, reason: 'deferred_to_queue' };
+};
+
 
 // 使用导入的离线存储服务
 
@@ -361,11 +992,18 @@ const getAllNotes = async (params = {}) => {
  * @param {Object} [options]
  * @param {number} [options.skip] 跳过条数
  * @param {number} [options.limit] 单页条数
+ * @param {boolean} [options.is_archived] 归档过滤
+ * @param {boolean} [options.is_favorite] 收藏过滤
  * @returns {Promise<Object>} { success, data: Array, isOffline }
  */
-const getAllNotesSummaries = async ({ skip, limit } = {}) => {
+const getAllNotesSummaries = async ({ skip, limit, is_archived, is_favorite } = {}) => {
   try {
-    const summaries = await getNoteSummariesFromOfflineStorage({ skip, limit });
+    const summaries = await getNoteSummariesFromOfflineStorage({
+      skip,
+      limit,
+      is_archived,
+      is_favorite,
+    });
     return {
       success: true,
       data: Array.isArray(summaries) ? summaries : [],
@@ -631,6 +1269,10 @@ const importNote = async (formData) => {
         throw new Error('无法获取有效的文件URI');
       }
     }
+
+    // 导入前的原始文件地址：Word/PPT 转换会把 fileUri 换成 PDF 路径，
+    // 但跨设备需要保留的是原始文件本体（NA-FILE-10）。
+    const originalFileUri = fileUri;
 
     // 声明转换相关的变量（确保在整个函数作用域内可用）
     let isConvertedDocument = false;
@@ -907,9 +1549,10 @@ const importNote = async (formData) => {
 
       title: title,
       content: `导入的${displayType}文件: ${displayFileName}`,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      created_at: toRealmDate(),
+      updated_at: toRealmDate(),
       is_synced: false,
+      syncStatus: 'pending',
       is_deleted: false, // 确保笔记未被删除
 
       // 统一文件类型标识 - 保留原始类型用于显示
@@ -972,11 +1615,31 @@ const importNote = async (formData) => {
       is_deleted: savedNote.is_deleted,
     });
 
-    // 不再保存到MongoDB数据库
-    console.log('根据用户要求，不保存到MongoDB数据库，只保存到本地数据库');
+    // 本地优先，但不能把「只写 Realm」当同步完成（NA-FILE-09/10）：
+    // 元数据入 OfflineQueue 并立即尝试上行；文件本体上传失败同样入队。
+    let syncResult = { pushed: false, reason: 'unknown' };
+    let attachmentResult = null;
+    try {
+      const mutationMetadata = await createNoteMutationMetadata(savedNote);
+      await enqueueNoteMutation(realm, savedNote, 'create', mutationMetadata);
+      syncResult = await pushNoteSafe(savedNote, realm);
+    } catch (syncError) {
+      console.warn('导入笔记入队/上行失败，等待后续同步重试:', syncError);
+    }
 
-    // 使用本地存储导入文件，不尝试在线导入
-    console.log('使用本地存储导入文件，不尝试在线导入');
+    try {
+      attachmentResult = await uploadNoteAttachmentFile(
+        {
+          uri: originalFileUri,
+          name: displayFileName,
+          type: resolveAttachmentMime(displayFileName),
+        },
+        savedNote._id,
+      );
+    } catch (attachmentError) {
+      // 服务端拒绝该类型等硬错误：笔记保留本地，但不伪装附件已同步。
+      console.warn('导入文件上传失败:', attachmentError);
+    }
 
     // 返回本地导入的结果，包含完整的笔记对象
     console.log('准备返回导入结果');
@@ -1017,6 +1680,9 @@ const importNote = async (formData) => {
         message: `导入${fileType}成功`,
         note_id: savedNote._id,
         isOffline: true,
+        syncPending: !syncResult?.pushed,
+        server_id: syncResult?.serverId || null,
+        attachmentQueued: !!attachmentResult?.queued,
       },
       isOffline: true,
     };
@@ -1049,12 +1715,15 @@ const getById = async (id) => {
 
     // 从离线存储获取笔记
     const realm = await realmService.getRealm();
-    const note = realm.objectForPrimaryKey('Note', id);
+    let note = realm.objectForPrimaryKey('Note', id);
 
     if (!note) {
       console.warn(`未找到ID为${id}的笔记`);
       throw new Error('未找到笔记');
     }
+
+    // NA-SYNC-18：在线且本地无未上行修改时，用服务端较新的详情覆盖本地。
+    note = await refreshNoteDetailFromServer(realm, note);
 
     console.log('成功获取到笔记详情:', note);
 
@@ -1079,9 +1748,12 @@ const getById = async (id) => {
       unifiedNote.type = 'pdf';
       unifiedNote.file_type = 'pdf';
 
-      // 确保metadata存在并设置pdfPath
-      unifiedNote.metadata = unifiedNote.metadata || {};
-      unifiedNote.metadata.pdfPath = unifiedNote.file_uri;
+      // 确保metadata存在并设置pdfPath（AUD-A-004）
+      // Realm 里 metadata 是 JSON 字符串；旧代码直接当对象赋值，
+      // 非空字符串时在严格模式下会抛 TypeError，导致 PDF 打不开。
+      const pdfMetadata = parseNoteMetadata(unifiedNote.metadata);
+      pdfMetadata.pdfPath = unifiedNote.file_uri;
+      unifiedNote.metadata = serializeNoteMetadata(pdfMetadata);
     }
 
     console.log('统一后的笔记数据:', {
@@ -1165,10 +1837,11 @@ const notesApi = {
       console.log(`尝试从离线存储获取笔记 (ID: ${id})`);
       try {
         const realm = await realmService.getRealm();
-        const note = realm.objectForPrimaryKey('Note', id);
+        let note = realm.objectForPrimaryKey('Note', id);
 
         if (note) {
           console.log(`从离线存储获取到笔记 (ID: ${id})`);
+          note = await refreshNoteDetailFromServer(realm, note);
 
           // 确保ID字段一致
           const unifiedNote = {
@@ -1244,6 +1917,9 @@ const notesApi = {
         }
         const normalizedPayload = toRealmNotePayload(payload, createdId, {
           created_at: payload.created_at || new Date(),
+          // 本地新建一律待同步；否则 pullNotes 会把 is_synced=true 当作可覆盖。
+          is_synced: false,
+          syncStatus: 'pending',
         });
         normalizedPayload.dataHash = generateNoteDataHash(normalizedPayload);
         // 使用'modified'模式：如果Note已存在则更新，不存在则创建
@@ -1261,14 +1937,18 @@ const notesApi = {
   updateNote: async (id, noteData) => {
     try {
       const mutationMetadata = await createNoteMutationMetadata(noteData);
-      // 确保tags是数组格式
-      const safeNoteData = { ...noteData };
-      if (safeNoteData.tags && typeof safeNoteData.tags === 'object' && !Array.isArray(safeNoteData.tags)) {
-        // 如果tags是对象但不是数组，尝试提取results属性作为数组
-        safeNoteData.tags = Array.isArray(safeNoteData.tags.results) ? safeNoteData.tags.results : [];
-      } else if (!Array.isArray(safeNoteData.tags)) {
-        // 确保tags始终是数组
-        safeNoteData.tags = [];
+      // 只有调用方显式传 tags 时才整理并覆盖标签。编辑器保存正文/标题时不会带 tags，
+      // 以前这里无条件补 []，会把原笔记标签静默清空。
+      const safeNoteData = { ...(noteData || {}) };
+      const hasExplicitTags = Object.prototype.hasOwnProperty.call(noteData || {}, 'tags');
+      if (hasExplicitTags) {
+        if (safeNoteData.tags && typeof safeNoteData.tags === 'object' && !Array.isArray(safeNoteData.tags)) {
+          // 如果tags是对象但不是数组，尝试提取results属性作为数组
+          safeNoteData.tags = Array.isArray(safeNoteData.tags.results) ? safeNoteData.tags.results : [];
+        } else if (!Array.isArray(safeNoteData.tags)) {
+          // 确保tags始终是数组
+          safeNoteData.tags = [];
+        }
       }
 
       // 更新到离线存储
@@ -1293,7 +1973,11 @@ const notesApi = {
           mergedPayload.user_id = ownerId;
         }
         // 使用'modified'模式：如果Note已存在则更新，不存在则创建
-        result = realm.create('Note', toRealmNotePayload(mergedPayload, id), 'modified');
+        result = realm.create('Note', toRealmNotePayload(mergedPayload, id, {
+          // 本地编辑后必须回到待同步；否则 pullNotes 会用服务端旧值覆盖。
+          is_synced: false,
+          syncStatus: 'pending',
+        }), 'modified');
       });
       await enqueueNoteMutation(realm, result, 'update', mutationMetadata);
       await pushNoteSafe(result, realm);
@@ -1320,12 +2004,59 @@ const notesApi = {
         note.clientOpId = mutationMetadata.clientOpId;
       });
       await enqueueNoteMutation(realm, note, 'delete', mutationMetadata);
-      await deleteNoteOnServer(
-        getNoteServerId(note) || toServerNoteId(note._id)
-      );
+      // 本地软删已经成功，服务端删除失败不再把整个操作判为失败：队列会重放。
+      let serverDeleted = false;
+      try {
+        const serverResult = await deleteNoteOnServer(resolveServerNoteId(note));
+        serverDeleted = Boolean(serverResult && serverResult.deleted);
+      } catch (serverError) {
+        console.warn('服务端删除失败，等待离线队列重试:', serverError);
+      }
       // 索引同步：软删搜索索引，避免已删除笔记继续被搜到（失败只告警）
       removeNoteIndexSafe(realm, id);
-      return { success: true };
+      return { success: true, serverDeleted };
+    } catch (error) {
+      throw error;
+    }
+  },
+  getDeletedNotes: async () => {
+    try {
+      const realm = await realmService.getRealm();
+      const notes = await listDeletedNotesFromRealm(realm);
+      return { success: true, data: notes };
+    } catch (error) {
+      throw error;
+    }
+  },
+  syncTrashFromServer: async () => {
+    try {
+      if (!networkService.isOnline()) {
+        return { success: false, reason: 'offline', pulled: 0 };
+      }
+      const items = await fetchAllServerTrash();
+      const realm = await realmService.getRealm();
+      const merged = await mergeServerTrashIntoRealm(realm, items);
+      return { success: true, pulled: items.length, ...merged };
+    } catch (error) {
+      return {
+        success: false,
+        reason: (error && error.message) || 'trash_sync_failed',
+        pulled: 0,
+      };
+    }
+  },
+  restoreNote: async (id) => {
+    const realm = await realmService.getRealm();
+    return restoreTrashNoteRecord(realm, id);
+  },
+  permanentlyDeleteNote: async (id) => {
+    const realm = await realmService.getRealm();
+    return permanentlyDeleteTrashNoteRecord(realm, id);
+  },
+  emptyTrash: async () => {
+    try {
+      const realm = await realmService.getRealm();
+      return await emptyTrashRecords(realm);
     } catch (error) {
       throw error;
     }
@@ -1379,6 +2110,20 @@ const notesApi = {
     });
     return normalizeAttachmentResponse(response);
   },
+  /**
+   * 上传文件本体并写入 Note.attachments；离线/网络失败入队（NA-FILE-09/10、NA-DATA-01）。
+   */
+  uploadNoteAttachment: async (fileData, noteId) => {
+    return uploadNoteAttachmentFile(fileData, noteId);
+  },
+  /** 只入队不立即上传：富文本离线插图等已知离线的场景。 */
+  queueAttachmentUpload: async (noteId, fileData) => {
+    return queueNoteAttachmentUpload(noteId, fileData);
+  },
+  /** 直接写 Realm 后调用：标脏、入队并尝试上行（PDF 批注等）。 */
+  markNotePendingSync: async (noteId, options = {}) => {
+    return markNotePendingSync(noteId, options);
+  },
   autoSaveNote: async (id, noteData = {}) => {
     const realm = await realmService.getRealm();
     const currentNote = await getNoteFromRealm(realm, id);
@@ -1387,6 +2132,9 @@ const notesApi = {
       const payload = toRealmNotePayload(currentNote, id, {
         ...noteData,
         dataHash: generateNoteDataHash({ ...toPlainRecord(currentNote), ...noteData }),
+        // 自动保存同样是本地修改，必须留在待同步状态。
+        is_synced: false,
+        syncStatus: 'pending',
       });
       savedNote = realm.create('Note', withPreviewMetadata(payload), 'modified');
       createNoteBackup(realm, savedNote, { backupType: 'auto', description: '自动保存' });
@@ -1398,6 +2146,29 @@ const notesApi = {
     await getNoteFromRealm(realm, id);
     const backups = getNoteBackups(realm, id);
     return backups.map((backup, index) => backupToVersion(backup, backups.length - index));
+  },
+  /**
+   * 保存前手动打一个本地版本快照（AUD-A-005）。
+   * 服务端版本依赖已上行笔记，未上行/离线时由本地 NoteBackup 兜底。
+   */
+  createNoteVersion: async (id, { description = '手动保存' } = {}) => {
+    const realm = await realmService.getRealm();
+    const note = await getNoteFromRealm(realm, id);
+    let backupId;
+    realm.write(() => {
+      const backup = createNoteBackup(realm, note, {
+        backupType: 'manual',
+        description,
+      });
+      backupId = backup._id;
+    });
+
+    const backups = getNoteBackups(realm, id);
+    const backup = findBackupByVersionId(backups, backupId);
+    if (!backup) {
+      throw new Error('创建历史版本失败');
+    }
+    return backupToVersion(backup, backups.length - backups.indexOf(backup));
   },
   getNoteVersion: async (id, versionId) => {
     const realm = await realmService.getRealm();
@@ -1433,6 +2204,9 @@ const notesApi = {
         syncStatus: 'pending',
       })), 'modified');
     });
+    // NA-VER-07：恢复版本是本地修改，必须走统一上行（入队 + 尝试推送），
+    // 否则服务端仍是旧内容，下一次 pull 会把恢复结果覆盖掉。
+    await markNotePendingSync(id);
     return toPlainRecord(restoredNote);
   },
   saveOfflineNote: async (note) => {

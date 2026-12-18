@@ -25,6 +25,7 @@ const EnhancedCheckboxTextInput = React.forwardRef(({
   ...props
 }, ref) => {
   const { colors } = useTheme();
+  const todoAccent = colors.success || '#4CAF50';
   const [localValue, setLocalValue] = useState(value);
   const [parsedContent, setParsedContent] = useState([]);
   const textInputRef = useRef(null);
@@ -156,8 +157,9 @@ const EnhancedCheckboxTextInput = React.forwardRef(({
         style={[
           styles.todoToggleButton,
           {
-            backgroundColor: cardType === 'todo' ? '#4CAF50' + '20' : colors.surface,
-            borderColor: cardType === 'todo' ? '#4CAF50' : colors.outline,
+            backgroundColor:
+              cardType === 'todo' ? `${todoAccent}20` : colors.surface,
+            borderColor: cardType === 'todo' ? todoAccent : colors.outline,
           },
         ]}
         onPress={() => {
@@ -170,13 +172,13 @@ const EnhancedCheckboxTextInput = React.forwardRef(({
         <Icon
           name={cardType === 'todo' ? 'check-box' : 'check-box-outline-blank'}
           size={16}
-          color={cardType === 'todo' ? '#4CAF50' : colors.onSurfaceVariant}
+          color={cardType === 'todo' ? todoAccent : colors.onSurfaceVariant}
         />
         <Text
           style={[
             styles.todoToggleLabel,
             {
-              color: cardType === 'todo' ? '#4CAF50' : colors.onSurfaceVariant,
+              color: cardType === 'todo' ? todoAccent : colors.onSurfaceVariant,
               fontWeight: cardType === 'todo' ? '600' : '400',
             },
           ]}
@@ -228,6 +230,8 @@ const EnhancedCheckboxTextInput = React.forwardRef(({
           <TouchableOpacity
             style={[styles.addButton, { backgroundColor: colors.primary }]}
             onPress={addNewItem}
+            accessibilityRole="button"
+            accessibilityLabel="新增条目"
           >
             <Icon name="add" size={20} color={colors.onPrimary} />
           </TouchableOpacity>

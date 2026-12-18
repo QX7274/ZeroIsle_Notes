@@ -15,16 +15,18 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import ScreenState, {resolveStateMessage} from '../../components/common/ScreenState';
 import {
   fetchNotifications,
   markNotificationRead,
   markAllNotificationsRead,
   selectNotifications,
   selectNotificationsPagination,
-  selectIsLoading,
-  selectError,
+  selectNotificationsStatus,
+  selectNotificationsError,
 } from '../../redux/slices/communitySlice';
 import useHideMainTabBar from './useHideMainTabBar';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const EMPTY_ARRAY = [];
 
@@ -33,8 +35,10 @@ const NotificationsScreen = () => {
   const dispatch = useDispatch();
   const notifications = useSelector(selectNotifications) ?? EMPTY_ARRAY;
   const pagination = useSelector(selectNotificationsPagination) || {};
-  const isLoading = useSelector(selectIsLoading);
-  const error = useSelector(selectError);
+  const notificationsStatus = useSelector(selectNotificationsStatus);
+  const isLoading =
+    notificationsStatus === 'idle' || notificationsStatus === 'loading';
+  const error = useSelector(selectNotificationsError);
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
@@ -125,19 +129,39 @@ const NotificationsScreen = () => {
     </TouchableOpacity>
   );
 
-  const renderEmpty = () => (
-    <View style={styles.emptyWrap} testID="state.community.notifications.empty">
-      <Icon name="notifications-off" size={34} color={theme.colors?.textSecondary || '#8A99A8'} />
-      <Text style={[styles.emptyText, { color: theme.colors?.textSecondary || '#8A99A8' }]}>暂无通知消息</Text>
-      <TouchableOpacity
-        style={[styles.retryButton, { borderColor: `${theme.colors?.primary || '#2196F3'}66` }]}
-        onPress={handleRefresh}
-        testID="action.community.notifications.retryEmpty"
-      >
-        <Text style={{ color: theme.colors?.primary || '#2196F3', fontWeight: '600' }}>刷新</Text>
-      </TouchableOpacity>
-    </View>
-  );
+  const renderEmpty = () => {
+    if (isLoading) {
+      return (
+        <ScreenState
+          status="loading"
+          scope="community.notifications"
+          loadingText="加载通知..."
+          skeleton
+        />
+      );
+    }
+    if (error) {
+      return (
+        <ScreenState
+          status="error"
+          scope="community.notifications"
+          title="通知加载失败"
+          message={resolveStateMessage(error)}
+          onRetry={handleRefresh}
+        />
+      );
+    }
+    return (
+      <ScreenState
+        status="empty"
+        scope="community.notifications"
+        icon="notifications-off"
+        title="暂无通知消息"
+        actionLabel="刷新"
+        onAction={handleRefresh}
+      />
+    );
+  };
 
   const renderFooter = () => {
     if (!hasData) {return null;}
@@ -225,7 +249,7 @@ const NotificationsScreen = () => {
             tintColor={theme.colors?.primary || '#2196F3'}
           />
         )}
-        ListEmptyComponent={!isLoading ? renderEmpty : null}
+        ListEmptyComponent={renderEmpty}
         ListFooterComponent={renderFooter}
         onEndReached={handleLoadMore}
         onEndReachedThreshold={0.4}
@@ -340,30 +364,6 @@ const styles = StyleSheet.create({
   time: {
     fontSize: 12,
   },
-  emptyWrap: {
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 28,
-    minHeight: 320,
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: 'rgba(33,150,243,0.14)',
-    backgroundColor: 'rgba(255,255,255,0.88)',
-    justifyContent: 'center',
-  },
-  emptyText: {
-    marginTop: 8,
-    fontSize: 14,
-    textAlign: 'center',
-  },
-  retryButton: {
-    marginTop: 10,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    backgroundColor: 'rgba(255,255,255,0.82)',
-  },
   footerWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -377,4 +377,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default NotificationsScreen;
+export default withHorizontalSafeArea(NotificationsScreen);

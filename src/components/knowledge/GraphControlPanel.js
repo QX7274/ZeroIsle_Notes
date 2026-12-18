@@ -90,6 +90,9 @@ const GraphControlPanel = ({
       <TouchableOpacity
         style={styles.expandButton}
         onPress={onToggleExpand}
+        accessibilityRole="button"
+        accessibilityLabel={expanded ? '收起控制面板' : '展开控制面板'}
+        accessibilityState={{ expanded }}
       >
         <Icon
           name={expanded ? 'keyboard-arrow-left' : 'keyboard-arrow-right'}

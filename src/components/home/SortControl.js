@@ -2,6 +2,7 @@
  * 排序控件组件
  * 提供多种排序选项，如创建时间、名称等
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState } from 'react';
 import {
   View,
@@ -27,6 +28,7 @@ const SORT_OPTIONS = [
   { id: 'size_asc', label: '文件大小↑', icon: 'storage', description: '按文件大小从小到大排序', color: '#F06292' }, // 浅粉色
   { id: 'created_asc', label: '最早创建', icon: 'schedule', description: '按创建时间从旧到新排序', color: '#8BC34A' }, // 浅绿色
   { id: 'updated_asc', label: '最早更新', icon: 'update', description: '按更新时间从旧到新排序', color: '#03A9F4' }, // 浅蓝色
+  { id: 'manual', label: '手动排序', icon: 'reorder', description: '按自定义顺序排列，可在长按菜单中上移/下移', color: '#64748B' }, // 灰蓝色
 ];
 
 // 存储键
@@ -62,7 +64,7 @@ const SortControl = ({ onSortChange, initialSortOption = 'updated_desc', compact
           realm.create('StorageItem', {
             key: SORT_PREFERENCE_KEY,
             value: sortId,
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }
@@ -87,11 +89,15 @@ const SortControl = ({ onSortChange, initialSortOption = 'updated_desc', compact
         styles.sortOption,
         {
           backgroundColor: currentSort === item.id ? `${colors.primary}15` : colors.card,
-          borderColor: currentSort === item.id ? `${colors.primary}30` : 'rgba(0,0,0,0.03)',
+          borderColor:
+            currentSort === item.id
+              ? `${colors.primary}30`
+              : colors.border || 'rgba(0,0,0,0.03)',
         },
       ]}
       onPress={() => selectSortOption(item)}
       activeOpacity={0.7}
+      testID={`sortControl.option.${item.id}`}
     >
       <View style={styles.sortOptionLeft}>
         <View style={{
@@ -168,6 +174,10 @@ const SortControl = ({ onSortChange, initialSortOption = 'updated_desc', compact
         ]}
         onPress={() => setShowSortModal(true)}
         activeOpacity={0.7}
+        accessibilityRole="button"
+        accessibilityLabel={`排序方式：${getCurrentSortLabel()}`}
+        accessibilityState={{ expanded: showSortModal }}
+        testID="sortControl.trigger"
       >
         <View style={{
           width: compact ? 30 : 28,
@@ -209,7 +219,7 @@ const SortControl = ({ onSortChange, initialSortOption = 'updated_desc', compact
       <Modal
         visible={showSortModal}
         transparent={true}
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         onRequestClose={() => setShowSortModal(false)}
       >
         <View style={[styles.modalContainer, { backgroundColor: 'rgba(0,0,0,0.5)' }]}>
@@ -232,7 +242,12 @@ const SortControl = ({ onSortChange, initialSortOption = 'updated_desc', compact
               marginBottom: 20,
             },
           ]}>
-            <View style={styles.modalHeader}>
+            <View
+              style={[
+                styles.modalHeader,
+                { borderBottomColor: colors.border || 'rgba(0,0,0,0.05)' },
+              ]}
+            >
               <Text
                 variant="heading"
                 level="h6"
@@ -242,6 +257,8 @@ const SortControl = ({ onSortChange, initialSortOption = 'updated_desc', compact
               </Text>
               <TouchableOpacity
                 onPress={() => setShowSortModal(false)}
+                accessibilityRole="button"
+                accessibilityLabel="关闭排序选择"
                 style={{
                   width: 32,
                   height: 32,
@@ -332,7 +349,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(0,0,0,0.05)',
   },
   sortOptionsList: {
     paddingHorizontal: 10,
@@ -348,7 +364,6 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     marginBottom: 4,
     borderWidth: 1,
-    borderColor: 'rgba(0,0,0,0.03)',
   },
   sortOptionLeft: {
     flexDirection: 'row',

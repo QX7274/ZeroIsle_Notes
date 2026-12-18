@@ -387,11 +387,31 @@ public class NativeInfiniteCanvasView extends View {
                     Log.d("NativeInfiniteCanvas", "手写笔绘制开始");
                     startStroke(worldPoint);
                     return true;
-                case MotionEvent.ACTION_MOVE:
+                case MotionEvent.ACTION_MOVE: {
+                    // 与 iOS coalescedTouches 对齐：把一帧内的历史采样点按各自时间/压感喂给笔迹，
+                    // 避免快速书写时退化成低采样折线。
+                    int historySize = event.getHistorySize();
+                    for (int h = 0; h < historySize; h++) {
+                        lastPressure = event.getHistoricalPressure(0, h);
+                        lastEventTimeMs = event.getHistoricalEventTime(h);
+                        lastTilt = event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, h);
+                        PointF historicalPoint = screenToWorld(
+                                event.getHistoricalX(0, h),
+                                event.getHistoricalY(0, h));
+                        continueStroke(historicalPoint);
+                    }
+                    lastPressure = event.getPressure();
+                    lastEventTimeMs = event.getEventTime();
+                    lastTilt = event.getAxisValue(MotionEvent.AXIS_TILT);
                     continueStroke(worldPoint);
                     return true;
+                }
                 case MotionEvent.ACTION_UP:
                     Log.d("NativeInfiniteCanvas", "手写笔绘制结束");
+                    endStroke();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    Log.d("NativeInfiniteCanvas", "手写笔绘制取消，收尾当前笔迹");
                     endStroke();
                     return true;
             }
@@ -2212,9 +2232,20 @@ public class NativeInfiniteCanvasView extends View {
         }
 
         try {
-            // 在视口中心位置添加文本元素
-            // 将屏幕中心点转换为世界坐标
-            PointF worldCenter = screenToWorld(getWidth() / 2f, getHeight() / 2f);
+            // NA-CANVAS-09：显式 x/y 是世界坐标（与 iOS addText 一致），
+            // 缺省才落到当前视口中心。此前无论模板下发什么坐标都固定居中，
+            // 导致模板的所有文本叠在同一位置。
+            float worldX = viewportX;
+            float worldY = viewportY;
+            if (style != null) {
+                if (style.has("x")) {
+                    worldX = (float) style.optDouble("x", viewportX);
+                }
+                if (style.has("y")) {
+                    worldY = (float) style.optDouble("y", viewportY);
+                }
+            }
+            PointF worldCenter = new PointF(worldX, worldY);
             float baseSize = style != null ? (float) style.optDouble("fontSize", 40d) : 40f;
             if (!(baseSize > 0f)) baseSize = 40f;
             float textSize = baseSize / viewportScale; // 根据缩放调整文本大小

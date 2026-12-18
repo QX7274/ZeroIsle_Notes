@@ -40,7 +40,14 @@ const TagManagement = () => {
   const fetchTagStats = async () => {
     try {
       const data = await getTagStats();
-      setTagStats(data);
+      // AUD-H-016：服务返回 {total, list}，需按 id 建索引后表格才能取到
+      // notesCount；此前整个对象直接当 map，页面恒显示 0。
+      const list = Array.isArray(data) ? data : data?.list || [];
+      const statsMap = {};
+      list.forEach(item => {
+        statsMap[item.id] = item;
+      });
+      setTagStats(statsMap);
     } catch (error) {
       console.error('获取标签统计数据失败:', error);
     }
@@ -192,13 +199,8 @@ const TagManagement = () => {
     },
     {
       title: '创建时间',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-    },
-    {
-      title: '更新时间',
-      dataIndex: 'updatedAt',
-      key: 'updatedAt',
+      dataIndex: 'created_at',
+      key: 'created_at',
     },
     {
       title: '操作',

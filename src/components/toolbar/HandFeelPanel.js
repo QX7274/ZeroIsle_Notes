@@ -13,6 +13,7 @@
  * 3) 预览用 react-native-svg 的 Path 就地画，不引入任何新依赖。
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   View,
@@ -197,7 +198,7 @@ const HandFeelPanel = forwardRef(({ visible: visibleProp = false, onClose, toolC
       testID="hand-feel-modal"
       visible={visible}
       transparent
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={handleClose}
     >
       <View style={styles.overlay}>

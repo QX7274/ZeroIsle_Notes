@@ -1,5 +1,6 @@
 from unittest import TestCase, mock
-from django.test import RequestFactory
+from django.test import TestCase as DjangoTestCase
+from rest_framework.test import APIRequestFactory, force_authenticate
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.cache import cache
 import json
@@ -18,7 +19,7 @@ from .. import views
 class DocumentConverterViewsTests(TestCase):
 
     def setUp(self):
-        self.factory = RequestFactory()
+        self.factory = APIRequestFactory()
         self.user = mock.MagicMock()
         self.user.is_authenticated = True
         self.user.id = 1
@@ -47,7 +48,7 @@ class DocumentConverterViewsTests(TestCase):
         # Create a mock file
         mock_file = SimpleUploadedFile("test.docx", b"file_content", content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         request = self.factory.post('/convert/', {'file': mock_file, 'note_id': 'note-1'})
-        request.user = self.user
+        force_authenticate(request, user=self.user)
 
         # Mock the task instance returned by .delay()
         mock_task = mock.MagicMock()
@@ -66,7 +67,7 @@ class DocumentConverterViewsTests(TestCase):
         large_content = b'a' * (views.MAX_UPLOAD_BYTES + 1)
         mock_file = SimpleUploadedFile("large.docx", large_content)
         request = self.factory.post('/convert/', {'file': mock_file, 'note_id': 'note-1'})
-        request.user = self.user
+        force_authenticate(request, user=self.user)
 
         response = views.DocumentConverterView.as_view()(request)
         self.assertEqual(response.status_code, 413) # Payload Too Large
@@ -75,7 +76,7 @@ class DocumentConverterViewsTests(TestCase):
         """Test that the view rejects files with unsupported extensions."""
         mock_file = SimpleUploadedFile("test.txt", b"content")
         request = self.factory.post('/convert/', {'file': mock_file, 'note_id': 'note-1'})
-        request.user = self.user
+        force_authenticate(request, user=self.user)
 
         response = views.DocumentConverterView.as_view()(request)
         self.assertEqual(response.status_code, 400)
@@ -88,7 +89,7 @@ class DocumentConverterViewsTests(TestCase):
 
         # 1. Owner should be able to access
         request = self.factory.get(f'/status/{task_id}/')
-        request.user = self.user
+        force_authenticate(request, user=self.user)
         response = views.conversion_status_by_id(request, task_id)
         self.assertEqual(response.status_code, 200)
 
@@ -98,7 +99,7 @@ class DocumentConverterViewsTests(TestCase):
         other_user.is_staff = False
         other_user.id = 2
         request = self.factory.get(f'/status/{task_id}/')
-        request.user = other_user
+        force_authenticate(request, user=other_user)
         response = views.conversion_status_by_id(request, task_id)
         self.assertEqual(response.status_code, 403) # Forbidden
 
@@ -110,8 +111,8 @@ class DocumentConverterViewsTests(TestCase):
 
         # 1. Generate a token as the file owner
         request_body = {'filename': filename}
-        request = self.factory.post('/download-token/', data=json.dumps(request_body), content_type='application/json')
-        request.user = self.user
+        request = self.factory.post('/download-token/', request_body, format='json')
+        force_authenticate(request, user=self.user)
         with mock.patch('django.core.files.storage.default_storage.exists', return_value=True):
             response = views.generate_download_token(request)
         self.assertEqual(response.status_code, 200)
@@ -129,8 +130,8 @@ class DocumentConverterViewsTests(TestCase):
         mock_storage_service.generate_presigned_url.return_value = "https://example.com/presigned"
 
         request_body = {'filename': filename}
-        request = self.factory.post('/download-token/', data=json.dumps(request_body), content_type='application/json')
-        request.user = self.user
+        request = self.factory.post('/download-token/', request_body, format='json')
+        force_authenticate(request, user=self.user)
 
         response = views.generate_download_token(request)
         self.assertEqual(response.status_code, 200)
@@ -158,7 +159,7 @@ class DocumentConverterViewsTests(TestCase):
         mock_storage_service.generate_presigned_url.return_value = 'https://example.com/presigned2'
 
         request = self.factory.get(f'/status/{task_id}/')
-        request.user = self.user
+        force_authenticate(request, user=self.user)
         response = views.conversion_status_by_id(request, task_id)
         self.assertEqual(response.status_code, 200)
         data = _json(response)['data']
@@ -175,8 +176,8 @@ class DocumentConverterViewsTests(TestCase):
             'note_id': 'note-1',
             'filename': 'test.docx'
         }
-        request = self.factory.post('/convert-base64/', data=json.dumps(payload), content_type='application/json')
-        request.user = self.user
+        request = self.factory.post('/convert-base64/', payload, format='json')
+        force_authenticate(request, user=self.user)
 
         mock_task = mock.MagicMock(); mock_task.id = 'b64-task-id'
         mock_task_delay.delay.return_value = mock_task
@@ -195,8 +196,8 @@ class DocumentConverterViewsTests(TestCase):
         mock_storage_service.generate_presigned_url.return_value = None
 
         request_body = {'filename': filename}
-        request = self.factory.post('/download-token/', data=json.dumps(request_body), content_type='application/json')
-        request.user = self.user
+        request = self.factory.post('/download-token/', request_body, format='json')
+        force_authenticate(request, user=self.user)
 
         response = views.generate_download_token(request)
         self.assertEqual(response.status_code, 200)

@@ -34,10 +34,15 @@ export const sendChatMessage = async (chatData) => {
 export const sendStreamChatMessage = (chatData, onMessage, onComplete, onError) => {
   try {
     // 使用原生模块的流式响应
+    // AUD-B-004：sendMessageStream 的第二个参数是 options 对象；
+    // 旧实现传三个位置参数，导致引擎恒为默认值、历史被丢弃。
     const streamController = AIAssistantModule.sendMessageStream(
       chatData.message,
-      chatData.engine || 'local',
-      chatData.history || []
+      {
+        engine: chatData.engine || 'openai',
+        model: chatData.model,
+        history: chatData.history || [],
+      }
     );
 
     // 设置回调

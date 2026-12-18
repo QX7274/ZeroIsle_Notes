@@ -3,7 +3,8 @@
  * Provides comprehensive formatting tools for markdown editing
  */
 
-import React, { useState, useCallback } from 'react';
+import { modalAnimationType } from '../../utils/motion';
+import React, { useState, useCallback, useMemo } from 'react';
 import {
   View,
   StyleSheet,
@@ -27,6 +28,7 @@ import { getActiveFormats } from '../../utils/editorUtils';
  */
 const MarkdownToolbar = ({
   onInsert,
+  onReplaceContent,
   selection = { start: 0, end: 0 },
   content = '',
   disabled = false,
@@ -44,6 +46,11 @@ const MarkdownToolbar = ({
   const [tableRows, setTableRows] = useState(3);
   const [tableCols, setTableCols] = useState(3);
   const [showHeaderOptions, setShowHeaderOptions] = useState(false);
+  // NA-EDIT-17：查找/替换条。命中次数实时显示，替换一次后按原位置继续查找。
+  const [showFindBar, setShowFindBar] = useState(false);
+  const [findText, setFindText] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [findCursor, setFindCursor] = useState(0);
 
   // Get selected text
   const getSelectedText = useCallback(() => {
@@ -176,17 +183,114 @@ const MarkdownToolbar = ({
     },
   ];
 
+  // NA-EDIT-17：统计命中次数（不区分大小写）。
+  const findMatches = useCallback((source, needle) => {
+    if (!needle) {
+      return [];
+    }
+    const haystack = source.toLowerCase();
+    const target = needle.toLowerCase();
+    const positions = [];
+    let from = 0;
+    while (from <= haystack.length) {
+      const index = haystack.indexOf(target, from);
+      if (index === -1) {
+        break;
+      }
+      positions.push(index);
+      from = index + target.length;
+    }
+    return positions;
+  }, []);
+
+  const findPositions = useMemo(
+    () => findMatches(content, findText),
+    [findMatches, content, findText],
+  );
+
+  // 定位到第 n 个命中并把选区交给编辑器（onInsert('', '') 不插入，
+  // 仅通过 selection 回调让 EnhancedMarkdownEditor 移动光标）。
+  const jumpToMatch = useCallback((index) => {
+    if (findPositions.length === 0) {
+      return;
+    }
+    const safeIndex = ((index % findPositions.length) + findPositions.length) % findPositions.length;
+    setFindCursor(safeIndex);
+    const start = findPositions[safeIndex];
+    if (typeof selection.onRequestSelection === 'function') {
+      selection.onRequestSelection({ start, end: start + findText.length });
+    }
+  }, [findPositions, findText, selection]);
+
+  // 替换整篇正文：优先使用显式的 onReplaceContent；旧调用方没有该回调时保留
+  // onInsert('', fullContent) 的兼容回退（新编辑器一律走 onReplaceContent，
+  // 否则 onInsert 的「按选区插入包裹」语义会把整篇正文重复插入到选区里）。
+  const replaceContent = useCallback((nextContent) => {
+    if (typeof onReplaceContent === 'function') {
+      onReplaceContent(nextContent);
+      return;
+    }
+    onInsert('', nextContent);
+  }, [onInsert, onReplaceContent]);
+
+  const replaceCurrent = useCallback(() => {
+    if (findPositions.length === 0) {
+      return;
+    }
+    const safeIndex = ((findCursor % findPositions.length) + findPositions.length) % findPositions.length;
+    const start = findPositions[safeIndex];
+    const nextContent =
+      content.slice(0, start) + replaceText + content.slice(start + findText.length);
+    // 用替换项长度推进光标，避免替换文本包含查找词时死循环。
+    setFindCursor(safeIndex);
+    replaceContent(nextContent);
+  }, [content, findCursor, findPositions, findText, replaceContent, replaceText]);
+
+  const replaceAll = useCallback(() => {
+    if (!findText || findPositions.length === 0) {
+      return;
+    }
+    const escaped = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // 用函数 replacer 而非字符串：替换文本里的 $&、$1 等不能被当成捕获组展开。
+    const nextContent = content.replace(
+      new RegExp(escaped, 'gi'),
+      () => replaceText,
+    );
+    setFindCursor(0);
+    replaceContent(nextContent);
+  }, [content, findPositions.length, findText, replaceContent, replaceText]);
+
+  // 用替换文本替换当前选区（无选区时等价于在光标处插入）。
+  // 编辑器优先走 onReplaceContent；旧调用方没有该回调时退回 onInsert 兼容行为。
+  const replaceSelectionWith = useCallback((replacementText) => {
+    const rawStart = Number(selection && selection.start);
+    const rawEnd = Number(selection && selection.end);
+    const start = Number.isFinite(rawStart)
+      ? Math.max(0, Math.min(content.length, rawStart))
+      : 0;
+    const end = Number.isFinite(rawEnd)
+      ? Math.max(start, Math.min(content.length, rawEnd))
+      : start;
+    const nextContent =
+      content.slice(0, start) + replacementText + content.slice(end);
+    if (typeof onReplaceContent === 'function') {
+      onReplaceContent(nextContent);
+      return;
+    }
+    onInsert(replacementText, '');
+  }, [content, onInsert, onReplaceContent, selection]);
+
   // Insert list with proper formatting
   const insertList = useCallback((prefix) => {
     const selectedText = getSelectedText();
     if (selectedText) {
       const lines = selectedText.split('\n');
       const formattedLines = lines.map(line => line.trim() ? `${prefix}${line.trim()}` : '');
-      onInsert('', formattedLines.join('\n'));
+      replaceSelectionWith(formattedLines.join('\n'));
     } else {
       onInsert(prefix, '');
     }
-  }, [getSelectedText, onInsert]);
+  }, [getSelectedText, onInsert, replaceSelectionWith]);
 
   // Insert code block
   const insertCodeBlock = useCallback(() => {
@@ -224,13 +328,13 @@ const MarkdownToolbar = ({
     }
 
     const text = linkText.trim() || '链接文本';
-    onInsert('', `[${text}](${linkUrl.trim()})`);
+    replaceSelectionWith(`[${text}](${linkUrl.trim()})`);
 
     // Reset modal state
     setLinkText('');
     setLinkUrl('');
     setShowLinkModal(false);
-  }, [linkText, linkUrl, onInsert]);
+  }, [linkText, linkUrl, replaceSelectionWith]);
 
   // Insert image
   const insertImage = useCallback(() => {
@@ -240,13 +344,13 @@ const MarkdownToolbar = ({
     }
 
     const alt = imageAlt.trim() || '图片';
-    onInsert('', `![${alt}](${imageUrl.trim()})`);
+    replaceSelectionWith(`![${alt}](${imageUrl.trim()})`);
 
     // Reset modal state
     setImageAlt('');
     setImageUrl('');
     setShowImageModal(false);
-  }, [imageAlt, imageUrl, onInsert]);
+  }, [imageAlt, imageUrl, replaceSelectionWith]);
 
   // Insert table
   const insertTable = useCallback(() => {
@@ -271,9 +375,9 @@ const MarkdownToolbar = ({
       table += `| ${dataCells.join(' | ')} |\n`;
     }
 
-    onInsert('\n', table);
+    replaceSelectionWith(`\n${table}`);
     setShowTableModal(false);
-  }, [tableRows, tableCols, onInsert]);
+  }, [tableRows, tableCols, replaceSelectionWith]);
 
   // Render toolbar button
   const renderToolbarButton = useCallback((action, index) => {
@@ -284,6 +388,9 @@ const MarkdownToolbar = ({
         style={[styles.toolbarButton, isActive && styles.activeButton, disabled && styles.disabledButton]}
         onPress={action.action}
         disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={action.title}
+        accessibilityState={{ selected: isActive, disabled }}
       >
         <Icon
           name={action.icon}
@@ -318,6 +425,9 @@ const MarkdownToolbar = ({
             style={[styles.toolbarButton, disabled && styles.disabledButton]}
             onPress={() => setShowHeaderOptions(true)}
             disabled={disabled}
+            accessibilityRole="button"
+            accessibilityLabel="选择标题级别"
+            accessibilityState={{ disabled }}
           >
             <Icon name="title" size={22} color={disabled ? colors.textSecondary : colors.text} />
           </TouchableOpacity>
@@ -336,13 +446,108 @@ const MarkdownToolbar = ({
         <View style={styles.buttonGroup}>
           {advancedActions.map(renderToolbarButton)}
         </View>
+
+        <View style={styles.divider} />
+
+        {/* NA-EDIT-17：查找/替换入口 */}
+        <View style={styles.buttonGroup}>
+          <TouchableOpacity
+            style={[styles.toolbarButton, showFindBar && styles.activeButton, disabled && styles.disabledButton]}
+            onPress={() => setShowFindBar(prev => !prev)}
+            disabled={disabled}
+            accessibilityRole="button"
+            accessibilityLabel="查找与替换"
+            testID="action.markdownToolbar.find"
+          >
+            <Icon name="search" size={22} color={showFindBar ? colors.primary : (disabled ? colors.textSecondary : colors.text)} />
+          </TouchableOpacity>
+        </View>
       </ScrollView>
+
+      {showFindBar ? (
+        <View style={styles.findBar} testID="bar.markdownToolbar.find">
+          <TextInput
+            style={styles.findInput}
+            placeholder="查找"
+            placeholderTextColor={colors.textSecondary}
+            value={findText}
+            onChangeText={text => {
+              setFindText(text);
+              setFindCursor(0);
+            }}
+            accessibilityLabel="查找内容"
+            testID="input.markdownToolbar.find"
+          />
+          <Text style={styles.findCount} testID="text.markdownToolbar.findCount">
+            {findText ? `${findPositions.length > 0 ? findCursor % findPositions.length + 1 : 0}/${findPositions.length}` : '0/0'}
+          </Text>
+          <TouchableOpacity
+            style={styles.findButton}
+            onPress={() => jumpToMatch(findCursor - 1)}
+            accessibilityRole="button"
+            accessibilityLabel="上一个命中"
+            testID="action.markdownToolbar.findPrev"
+          >
+            <Icon name="keyboard-arrow-up" size={20} color={colors.text} />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.findButton}
+            onPress={() => jumpToMatch(findCursor + 1)}
+            accessibilityRole="button"
+            accessibilityLabel="下一个命中"
+            testID="action.markdownToolbar.findNext"
+          >
+            <Icon name="keyboard-arrow-down" size={20} color={colors.text} />
+          </TouchableOpacity>
+          <TextInput
+            style={styles.findInput}
+            placeholder="替换为"
+            placeholderTextColor={colors.textSecondary}
+            value={replaceText}
+            onChangeText={setReplaceText}
+            accessibilityLabel="替换内容"
+            testID="input.markdownToolbar.replace"
+          />
+          <TouchableOpacity
+            style={styles.findButton}
+            onPress={replaceCurrent}
+            accessibilityRole="button"
+            accessibilityLabel="替换当前命中"
+            testID="action.markdownToolbar.replace"
+          >
+            <Text style={[styles.findActionText, { color: colors.primary }]}>替换</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.findButton}
+            onPress={replaceAll}
+            accessibilityRole="button"
+            accessibilityLabel="替换全部命中"
+            testID="action.markdownToolbar.replaceAll"
+          >
+            <Text style={[styles.findActionText, { color: colors.primary }]}>全部</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.findButton}
+            onPress={() => {
+              setShowFindBar(false);
+              setFindText('');
+              setReplaceText('');
+              setFindCursor(0);
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="关闭查找条"
+            testID="action.markdownToolbar.findClose"
+          >
+            <Icon name="close" size={20} color={colors.text} />
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       {/* Link Modal */}
       <Modal
         visible={showLinkModal}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setShowLinkModal(false)}
       >
         <View style={styles.modalOverlay}>
@@ -377,6 +582,9 @@ const MarkdownToolbar = ({
               <TouchableOpacity
                 style={[styles.modalButton, styles.confirmButton]}
                 onPress={insertLink}
+                accessibilityRole="button"
+                accessibilityLabel="插入链接"
+                testID="action.markdownToolbar.linkConfirm"
               >
                 <Text style={styles.confirmButtonText}>插入</Text>
               </TouchableOpacity>
@@ -389,7 +597,7 @@ const MarkdownToolbar = ({
       <Modal
         visible={showImageModal}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setShowImageModal(false)}
       >
         <View style={styles.modalOverlay}>
@@ -424,6 +632,9 @@ const MarkdownToolbar = ({
               <TouchableOpacity
                 style={[styles.modalButton, styles.confirmButton]}
                 onPress={insertImage}
+                accessibilityRole="button"
+                accessibilityLabel="插入图片"
+                testID="action.markdownToolbar.imageConfirm"
               >
                 <Text style={styles.confirmButtonText}>插入</Text>
               </TouchableOpacity>
@@ -436,7 +647,7 @@ const MarkdownToolbar = ({
       <Modal
         visible={showTableModal}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setShowTableModal(false)}
       >
         <View style={styles.modalOverlay}>
@@ -474,6 +685,9 @@ const MarkdownToolbar = ({
               <TouchableOpacity
                 style={[styles.modalButton, styles.confirmButton]}
                 onPress={insertTable}
+                accessibilityRole="button"
+                accessibilityLabel="插入表格"
+                testID="action.markdownToolbar.tableConfirm"
               >
                 <Text style={styles.confirmButtonText}>插入</Text>
               </TouchableOpacity>
@@ -486,7 +700,7 @@ const MarkdownToolbar = ({
       <Modal
         visible={showHeaderOptions}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setShowHeaderOptions(false)}
       >
         <TouchableOpacity style={styles.modalOverlay} onPress={() => setShowHeaderOptions(false)}>
@@ -520,6 +734,43 @@ const getStyles = (colors, dimensions) => StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 12,
     paddingVertical: 8,
+  },
+  // NA-EDIT-17：查找/替换条样式
+  findBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingBottom: 8,
+    gap: 6,
+  },
+  findInput: {
+    flex: 1,
+    minWidth: 80,
+    height: 34,
+    paddingHorizontal: 8,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.background,
+    color: colors.text,
+    fontSize: 13,
+  },
+  findCount: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontVariant: ['tabular-nums'],
+  },
+  findButton: {
+    minWidth: 34,
+    minHeight: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 6,
+    backgroundColor: colors.background,
+  },
+  findActionText: {
+    fontSize: 13,
+    fontWeight: '600',
   },
   buttonGroup: {
     flexDirection: 'row',

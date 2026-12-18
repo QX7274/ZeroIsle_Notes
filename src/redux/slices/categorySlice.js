@@ -402,7 +402,9 @@ const categorySlice = createSlice({
       })
       .addCase(mergeCategories.fulfilled, (state, action) => {
         state.isLoading = false;
-        state.categories = state.categories.filter(c => c.id !== action.payload.sourceId);
+        state.categories = state.categories.filter(
+          c => (c.id || c._id) !== action.payload.sourceId,
+        );
         state.successMessage = '分类合并成功';
       })
       .addCase(mergeCategories.rejected, (state, action) => {

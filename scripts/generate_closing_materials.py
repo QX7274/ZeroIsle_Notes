@@ -210,7 +210,7 @@ REPORT_SECTIONS = [
                 3. android/、ios/：移动端原生工程和桥接模块，用于增强文件处理、语音、通知、画布、PDF 等能力。
                 4. admin_system/：项目管理后台相关代码。
                 5. web/：项目网页或 Web 端相关内容。
-                6. docs/、Info/：项目说明、架构、功能、部署、优化记录等文档材料。
+                6. docs/（含 docs/archive/ 历史归档）：项目说明、架构、功能、部署、优化记录等文档材料。
                 7. e2e/、src/tests/、backend/tests/：自动化测试、接口测试和基础测试文件。
                 8. scripts/：环境检查、部署辅助和材料生成等脚本。
 
@@ -334,7 +334,7 @@ TREE_MD = clean(
     - `ios/`：iOS 原生工程
     - `admin_system/`：管理后台相关代码
     - `web/`：Web 相关代码
-    - `Info/`、`docs/`：项目文档
+    - `docs/`（含 `docs/archive/`）：项目文档
     - `scripts/`：辅助脚本
 
     ## 2. 前端目录说明
@@ -431,7 +431,6 @@ ROOT_DIRS = [
     "android",
     "ios",
     "web",
-    "Info",
     "docs",
     "admin_system",
     "electron",

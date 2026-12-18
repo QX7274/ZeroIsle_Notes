@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Table, Card, Button, Space, Input, Modal, Form, message, Typography, Popconfirm, Tag, Select, Avatar } from 'antd';
 import { PlusOutlined, EditOutlined, DeleteOutlined, ExclamationCircleOutlined, UserOutlined, LockOutlined } from '@ant-design/icons';
-import { getAdmins, createAdmin, updateAdmin, deleteAdmin, getRoles } from '../../services/settingsService';
+import { getAdmins, createAdmin, updateAdmin, deleteAdmin, getRoles, resetAdminPassword } from '../../services/settingsService';
 
 const {Title} = Typography;
 const { confirm } = Modal;
@@ -16,7 +16,6 @@ const AdminManagement = () => {
   const [modalTitle, setModalTitle] = useState('');
   const [editingAdmin, setEditingAdmin] = useState(null);
   const [form] = Form.useForm();
-  const [passwordForm] = Form.useForm();
   const [searchText, setSearchText] = useState('');
   
   // 获取管理员列表
@@ -24,7 +23,9 @@ const AdminManagement = () => {
     try {
       setLoading(true);
       const data = await getAdmins();
-      setAdmins(data);
+      // AUD-H-008：getAdmins 返回 {data,total}，此前直接把整个对象
+      // 交给 setAdmins，Table 的 dataSource 不是数组，列表恒为空。
+      setAdmins(Array.isArray(data) ? data : data.data || []);
     } catch (error) {
       console.error('获取管理员列表失败:', error);
       message.error('获取管理员列表失败，请稍后重试');
@@ -32,12 +33,14 @@ const AdminManagement = () => {
       setLoading(false);
     }
   };
-  
+
   // 获取角色列表
   const fetchRoles = async () => {
     try {
       const data = await getRoles();
-      setRoles(data);
+      // AUD-H-008：后端返回 {count,results,can_customize,note}；
+      // 此前 setRoles(data) 得到的是对象，roles.map 直接抛错。
+      setRoles(Array.isArray(data) ? data : data.results || []);
     } catch (error) {
       console.error('获取角色列表失败:', error);
       message.error('获取角色列表失败，请稍后重试');
@@ -61,11 +64,12 @@ const AdminManagement = () => {
   const showEditModal = (admin) => {
     setModalTitle('编辑管理员');
     setEditingAdmin(admin);
+    form.resetFields();
     form.setFieldsValue({
       username: admin.username,
       email: admin.email,
-      roleId: admin.roleId,
-      isActive: admin.isActive,
+      role: admin.role,
+      status: admin.status,
     });
     setModalVisible(true);
   };
@@ -73,7 +77,6 @@ const AdminManagement = () => {
   // 打开重置密码模态框
   const showPasswordModal = (admin) => {
     setEditingAdmin(admin);
-    passwordForm.resetFields();
     setPasswordModalVisible(true);
   };
   
@@ -81,43 +84,71 @@ const AdminManagement = () => {
   const handleModalOk = async () => {
     try {
       const values = await form.validateFields();
-      
+
       if (editingAdmin) {
-        // 更新管理员
-        await updateAdmin(editingAdmin.id, values);
+        // AUD-H-008：后端 update 只认 email / role / status，
+        // 之前发送的 roleId / isActive 全被静默忽略，保存等于没改。
+        await updateAdmin(editingAdmin.id, {
+          email: values.email,
+          role: values.role,
+          status: values.status,
+        });
         message.success('更新管理员成功');
       } else {
-        // 创建管理员
-        await createAdmin(values);
+        // 后端「新增管理员」= 把已有用户提升为管理员，只接受 username / role。
+        await createAdmin({
+          username: values.username,
+          role: values.role,
+        });
         message.success('创建管理员成功');
       }
-      
+
       setModalVisible(false);
       fetchAdmins();
     } catch (error) {
       console.error('保存管理员失败:', error);
-      message.error('保存管理员失败，请稍后重试');
+      message.error(
+        error?.response?.data?.error ||
+          error?.response?.data?.message ||
+          '保存管理员失败，请稍后重试'
+      );
     }
   };
-  
+
   // 处理重置密码
   const handlePasswordOk = async () => {
     try {
-      const values = await passwordForm.validateFields();
-      
-      // 确认两次密码输入一致
-      if (values.password !== values.confirmPassword) {
-        message.error('两次输入的密码不一致');
-        return;
-      }
-      
-      // 更新管理员密码
-      await updateAdmin(editingAdmin.id, { password: values.password });
-      message.success('重置密码成功');
+      // AUD-H-009：此前 updateAdmin({password}) 后端不处理 password，
+      // 提示成功但密码未变。现调用 reset_password 动作并展示生成的新密码。
+      const result = await resetAdminPassword(editingAdmin.id);
       setPasswordModalVisible(false);
+      if (result?.new_password) {
+        Modal.success({
+          title: '密码已重置',
+          content: (
+            <div>
+              <p>
+                管理员 <strong>{editingAdmin.username}</strong> 的新密码：
+              </p>
+              <p>
+                <Typography.Text copyable code>
+                  {result.new_password}
+                </Typography.Text>
+              </p>
+              <p>请立即复制并通过安全渠道转交给对方，关闭后将无法再次查看。</p>
+            </div>
+          ),
+        });
+      } else {
+        message.success(result?.message || '密码已重置');
+      }
     } catch (error) {
       console.error('重置密码失败:', error);
-      message.error('重置密码失败，请稍后重试');
+      message.error(
+        error?.response?.data?.error ||
+          error?.response?.data?.message ||
+          '重置密码失败，请稍后重试'
+      );
     }
   };
   
@@ -155,22 +186,24 @@ const AdminManagement = () => {
       title: '角色',
       dataIndex: 'role',
       key: 'role',
-      render: (role) => role?.name || '-',
+      // AUD-H-008：后端 role 是字符串（superadmin/admin），不是 {name} 对象。
+      render: (role) =>
+        role === 'superadmin' ? '超级管理员' : role === 'admin' ? '管理员' : '-',
     },
     {
       title: '状态',
-      dataIndex: 'isActive',
-      key: 'isActive',
-      render: (isActive) => (
-        <Tag color={isActive ? 'green' : 'red'}>
-          {isActive ? '活跃' : '禁用'}
+      dataIndex: 'status',
+      key: 'status',
+      render: (status) => (
+        <Tag color={status === 'active' ? 'green' : 'red'}>
+          {status === 'active' ? '活跃' : '禁用'}
         </Tag>
       ),
     },
     {
       title: '最后登录时间',
-      dataIndex: 'lastLoginTime',
-      key: 'lastLoginTime',
+      dataIndex: 'lastLogin',
+      key: 'lastLogin',
       render: (time) => time || '-',
     },
     {
@@ -267,30 +300,23 @@ const AdminManagement = () => {
             name="username"
             label="用户名"
             rules={[{ required: true, message: '请输入用户名' }]}
+            extra={editingAdmin ? undefined : '管理员必须是已存在的用户，此处填写其用户名'}
           >
-            <Input placeholder="请输入用户名" />
+            <Input placeholder="请输入用户名" disabled={Boolean(editingAdmin)} />
           </Form.Item>
-          <Form.Item
-            name="email"
-            label="邮箱"
-            rules={[
-              { required: true, message: '请输入邮箱' },
-              { type: 'email', message: '请输入有效的邮箱地址' },
-            ]}
-          >
-            <Input placeholder="请输入邮箱" />
-          </Form.Item>
-          {!editingAdmin && (
+          {/* AUD-H-008：后端 create 只接受 username/role（提升已有用户），
+              邮箱与密码字段在新增时不参与，隐藏以免误导。 */}
+          {editingAdmin && (
             <Form.Item
-              name="password"
-              label="密码"
-              rules={[{ required: true, message: '请输入密码' }]}
+              name="email"
+              label="邮箱"
+              rules={[{ type: 'email', message: '请输入有效的邮箱地址' }]}
             >
-              <Input.Password placeholder="请输入密码" />
+              <Input placeholder="请输入邮箱" />
             </Form.Item>
           )}
           <Form.Item
-            name="roleId"
+            name="role"
             label="角色"
             rules={[{ required: true, message: '请选择角色' }]}
           >
@@ -302,21 +328,22 @@ const AdminManagement = () => {
               ))}
             </Select>
           </Form.Item>
-          <Form.Item
-            name="isActive"
-            label="状态"
-            valuePropName="checked"
-            initialValue={true}
-          >
-            <Select>
-              <Option value={true}>活跃</Option>
-              <Option value={false}>禁用</Option>
-            </Select>
-          </Form.Item>
+          {editingAdmin && (
+            <Form.Item
+              name="status"
+              label="状态"
+              rules={[{ required: true, message: '请选择状态' }]}
+            >
+              <Select>
+                <Option value="active">活跃</Option>
+                <Option value="inactive">禁用</Option>
+              </Select>
+            </Form.Item>
+          )}
         </Form>
       </Modal>
       
-      {/* 重置密码模态框 */}
+      {/* 重置密码模态框：后端生成随机密码，无需手动输入 */}
       <Modal
         title="重置密码"
         open={passwordModalVisible}
@@ -324,25 +351,10 @@ const AdminManagement = () => {
         onCancel={() => setPasswordModalVisible(false)}
         destroyOnClose
       >
-        <Form
-          form={passwordForm}
-          layout="vertical"
-        >
-          <Form.Item
-            name="password"
-            label="新密码"
-            rules={[{ required: true, message: '请输入新密码' }]}
-          >
-            <Input.Password placeholder="请输入新密码" />
-          </Form.Item>
-          <Form.Item
-            name="confirmPassword"
-            label="确认密码"
-            rules={[{ required: true, message: '请确认新密码' }]}
-          >
-            <Input.Password placeholder="请确认新密码" />
-          </Form.Item>
-        </Form>
+        <p>
+          系统将为管理员 <strong>{editingAdmin?.username}</strong>{' '}
+          生成一个 12 位随机密码，重置后需将新密码转交对方。
+        </p>
       </Modal>
     </div>
   );

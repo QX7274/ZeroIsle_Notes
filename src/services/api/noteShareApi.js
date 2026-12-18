@@ -56,6 +56,42 @@ export const getNoteShares = (noteId) => {
 };
 
 /**
+ * 匿名按分享码获取分享（公开查看页/客户端只读预览）。
+ * GET /notes/shares/by_code/?code=<shareCode>
+ *
+ * 返回二选一：
+ * - 可直接访问：分享字段 + `note_detail: {id,title,content,note_type,updated_at}`
+ * - 需要密码：`{share, requires_password: true}`（不含正文）
+ */
+export const getShareByCode = (code, { signal } = {}) => {
+  if (!code) {
+    return Promise.reject(new Error('缺少分享码'));
+  }
+  return apiClient.get('/notes/shares/by_code/', {
+    params: { code: String(code) },
+    signal,
+  });
+};
+
+/**
+ * 匿名校验分享密码，成功后返回完整分享与 `note_detail`。
+ * POST /notes/shares/<shareId>/verify_password/
+ */
+export const verifySharePassword = (shareId, password, { signal } = {}) => {
+  if (!shareId) {
+    return Promise.reject(new Error('缺少分享ID'));
+  }
+  if (!password) {
+    return Promise.reject(new Error('缺少访问密码'));
+  }
+  return apiClient.post(
+    `/notes/shares/${shareId}/verify_password/`,
+    { password: String(password) },
+    { signal },
+  );
+};
+
+/**
  * 创建笔记分享
  * POST /notes/shares/
  * @param {Object} shareData

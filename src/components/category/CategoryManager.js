@@ -15,14 +15,19 @@ import CategoryList from './CategoryList';
 import CategoryTree from './CategoryTree';
 import CategoryEditor from './CategoryEditor';
 import CategoryStatistics from './CategoryStatistics';
+import MergeCategoryModal from './MergeCategoryModal';
+import MoveNotesModal from './MoveNotesModal';
 
 // 导入Redux相关
 import {
   fetchCategories,
   fetchCategoryTree,
+  fetchCategoryNotes,
   createCategory,
   updateCategory,
   deleteCategory,
+  mergeCategories,
+  moveNotesToCategory,
   setCurrentCategory,
   selectCategories,
   selectCategoryTree,
@@ -65,6 +70,8 @@ const CategoryManager = ({ onCategorySelect, viewMode: initialViewMode = 'list' 
   const [editingCategory, setEditingCategory] = useState(null);
   const [showStatistics, setShowStatistics] = useState(false);
   const [statistics, setStatistics] = useState(null);
+  const [showMerge, setShowMerge] = useState(false);
+  const [showMoveNotes, setShowMoveNotes] = useState(false);
 
   // 加载分类列表
   const loadCategories = useCallback(() => {
@@ -182,6 +189,38 @@ const CategoryManager = ({ onCategorySelect, viewMode: initialViewMode = 'list' 
     setViewMode(viewMode === 'list' ? 'tree' : 'list');
   };
 
+  // 合并分类（NA-ORG-17）：后端会迁移笔记/子分类并软删除源分类。
+  const handleMergeCategories = async ({sourceId, targetId}) => {
+    try {
+      await dispatch(mergeCategories({sourceId, targetId})).unwrap();
+      setShowMerge(false);
+      handleRefresh();
+    } catch (mergeError) {
+      // 错误已由 slice 写入 error，统一由上方 effect 弹出 Toast。
+      setShowMerge(false);
+    }
+  };
+
+  // 移动笔记（NA-ORG-17）：先读源分类下笔记，再调用 move_notes。
+  const handleLoadCategoryNotes = async sourceId => {
+    const result = await dispatch(fetchCategoryNotes({id: sourceId})).unwrap();
+    const payload = result?.notes ?? result;
+    if (Array.isArray(payload)) {
+      return payload;
+    }
+    return Array.isArray(payload?.results) ? payload.results : [];
+  };
+
+  const handleMoveNotes = async ({targetId, noteIds}) => {
+    try {
+      await dispatch(moveNotesToCategory({categoryId: targetId, noteIds})).unwrap();
+      setShowMoveNotes(false);
+      handleRefresh();
+    } catch (moveError) {
+      setShowMoveNotes(false);
+    }
+  };
+
   // 计算统计数据
   const calculateStatistics = () => {
     // 确保 categories 是数组
@@ -225,8 +264,71 @@ const CategoryManager = ({ onCategorySelect, viewMode: initialViewMode = 'list' 
   // 渲染顶部工具栏
   const renderToolbar = () => (
     <View style={styles.toolbar}>
+      {/* 新建分类（NA-ORG-03）：此前 handleCreateCategory 存在但没有任何入口 */}
+      <TouchableOpacity
+        style={styles.toolbarButton}
+        onPress={handleCreateCategory}
+        accessibilityRole="button"
+        accessibilityLabel="新建分类"
+        testID="action.category.create"
+      >
+        <Icon name="add" size={22} color={colors.primary} />
+      </TouchableOpacity>
+
+      {/* 合并分类（NA-ORG-17）：至少需要两个分类 */}
+      <TouchableOpacity
+        style={styles.toolbarButton}
+        onPress={() => setShowMerge(true)}
+        disabled={!Array.isArray(categories) || categories.length < 2}
+        accessibilityRole="button"
+        accessibilityLabel="合并分类"
+        accessibilityState={{
+          disabled: !Array.isArray(categories) || categories.length < 2,
+        }}
+        testID="action.category.merge"
+      >
+        <Icon
+          name="merge-type"
+          size={20}
+          color={
+            !Array.isArray(categories) || categories.length < 2
+              ? colors.textSecondary
+              : colors.primary
+          }
+        />
+      </TouchableOpacity>
+
+      {/* 移动笔记（NA-ORG-17） */}
+      <TouchableOpacity
+        style={styles.toolbarButton}
+        onPress={() => setShowMoveNotes(true)}
+        disabled={!Array.isArray(categories) || categories.length === 0}
+        accessibilityRole="button"
+        accessibilityLabel="移动笔记"
+        accessibilityState={{
+          disabled: !Array.isArray(categories) || categories.length === 0,
+        }}
+        testID="action.category.moveNotes"
+      >
+        <Icon
+          name="drive-file-move"
+          size={20}
+          color={
+            !Array.isArray(categories) || categories.length === 0
+              ? colors.textSecondary
+              : colors.primary
+          }
+        />
+      </TouchableOpacity>
+
       {/* 视图切换按钮 */}
-      <TouchableOpacity style={styles.toolbarButton} onPress={toggleViewMode}>
+      <TouchableOpacity
+        style={styles.toolbarButton}
+        onPress={toggleViewMode}
+        accessibilityRole="button"
+        accessibilityLabel={viewMode === 'list' ? '切换到树形视图' : '切换到列表视图'}
+        testID="action.category.toggleView"
+      >
         <Icon
           name={viewMode === 'list' ? 'view-list' : 'account-tree'}
           size={20}
@@ -238,12 +340,21 @@ const CategoryManager = ({ onCategorySelect, viewMode: initialViewMode = 'list' 
       <TouchableOpacity
         style={styles.toolbarButton}
         onPress={calculateStatistics}
+        accessibilityRole="button"
+        accessibilityLabel="查看分类统计"
+        testID="action.category.statistics"
       >
         <Icon name="bar-chart" size={20} color={colors.textSecondary} />
       </TouchableOpacity>
 
       {/* 刷新按钮 */}
-      <TouchableOpacity style={styles.toolbarButton} onPress={handleRefresh}>
+      <TouchableOpacity
+        style={styles.toolbarButton}
+        onPress={handleRefresh}
+        accessibilityRole="button"
+        accessibilityLabel="刷新分类"
+        testID="action.category.refresh"
+      >
         <Icon name="refresh" size={20} color={colors.textSecondary} />
       </TouchableOpacity>
     </View>
@@ -301,12 +412,34 @@ const CategoryManager = ({ onCategorySelect, viewMode: initialViewMode = 'list' 
         onCancel={() => setShowEditor(false)}
       />
 
+      {/* 合并分类 */}
+      <MergeCategoryModal
+        visible={showMerge}
+        categories={categories}
+        busy={isLoading}
+        onCancel={() => setShowMerge(false)}
+        onConfirm={handleMergeCategories}
+      />
+
+      {/* 移动笔记 */}
+      <MoveNotesModal
+        visible={showMoveNotes}
+        categories={categories}
+        busy={isLoading}
+        onCancel={() => setShowMoveNotes(false)}
+        onLoadNotes={handleLoadCategoryNotes}
+        onConfirm={handleMoveNotes}
+      />
+
       {/* 统计信息 */}
       {showStatistics && statistics && (
         <View style={styles.statisticsContainer}>
           <TouchableOpacity
             style={styles.closeStatisticsButton}
             onPress={() => setShowStatistics(false)}
+            accessibilityRole="button"
+            accessibilityLabel="关闭分类统计"
+            testID="action.category.closeStatistics"
           >
             <Icon name="close" size={24} color={colors.text} />
           </TouchableOpacity>

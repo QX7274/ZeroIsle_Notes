@@ -367,4 +367,52 @@ describe('AllInOneToolbar 工具栏接线', () => {
     const { getByTestId } = renderToolbar();
     expect(getByTestId('toolbar.overflowHint')).toBeTruthy();
   });
+
+  it('粗细弹窗提供快捷预设并立即下发 size/strokeWidth', () => {
+    const { getByTestId, onToolConfigChange } = renderToolbar();
+
+    act(() => {
+      fireEvent.press(getByTestId('action.toolbar.strokeWidth'));
+    });
+    const mediumPreset = getByTestId('action.toolbar.strokeWidthPreset.5');
+    act(() => {
+      fireEvent.press(mediumPreset);
+    });
+
+    const payload = lastPayload(onToolConfigChange);
+    expect(payload).not.toBeNull();
+    expect(payload.size).toBe(5);
+    expect(payload.strokeWidth).toBe(5);
+    expect(
+      getByTestId('action.toolbar.strokeWidthPreset.5').props.accessibilityState
+        .selected,
+    ).toBe(true);
+  });
+
+  it('添加文本时选颜色，关闭颜色选择器后自动回到文本弹窗并保留输入', () => {
+    const {
+      getByLabelText,
+      getByPlaceholderText,
+      getByTestId,
+      queryByTestId,
+      queryByPlaceholderText,
+    } = renderToolbar();
+
+    act(() => {
+      fireEvent.press(getByLabelText('文本工具'));
+    });
+    const input = getByPlaceholderText('输入文本内容...');
+    fireEvent.changeText(input, '手写旁注');
+
+    act(() => {
+      fireEvent.press(getByLabelText('选择文本颜色'));
+    });
+    expect(queryByTestId('action.colorPicker.confirm')).toBeTruthy();
+    expect(queryByPlaceholderText('输入文本内容...')).toBeNull();
+
+    act(() => {
+      fireEvent.press(getByTestId('action.colorPicker.confirm'));
+    });
+    expect(getByPlaceholderText('输入文本内容...').props.value).toBe('手写旁注');
+  });
 });

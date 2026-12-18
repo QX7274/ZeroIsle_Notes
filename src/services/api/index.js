@@ -19,7 +19,6 @@ import userApi from './userApi';
 import annotationApi from './annotationApi';
 import drawingPathApi from './drawingPathApi';
 import tagApi from './tagApi';
-import fileApi from './fileApi';
 import categoryApi from './categoryApi';
 import apiClient from './apiClient';
 import knowledgeBaseApi from './knowledgeBaseApi';
@@ -42,7 +41,6 @@ export {
   annotationApi,
   drawingPathApi,
   tagApi,
-  fileApi,
   categoryApi,
 };
 
@@ -64,7 +62,6 @@ export default {
   annotation: annotationApi,
   drawingPath: drawingPathApi,
   tag: tagApi,
-  file: fileApi,
   category: categoryApi,
   apiWrapper,
 };

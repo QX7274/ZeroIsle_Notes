@@ -4,7 +4,7 @@
 
 import logging
 from django.utils import timezone
-from datetime import timedelta
+from datetime import datetime, timedelta
 from mongoengine.queryset.visitor import Q
 from reminder.mongodb_models import Reminder, ReminderNotification
 import uuid
@@ -196,7 +196,100 @@ class ReminderService:
             logger.error(f"删除提醒失败: {e}")
             raise
 
-    @classmethod
+    def _get_or_create_exception(self, reminder, target_date):
+        """查找或创建给定日期的例外记录（按天匹配）。"""
+        from reminder.mongodb_models import ReminderException
+
+        for exception in reminder.exceptions:
+            if exception.original_occurrence_date.date() == target_date.date():
+                return exception
+
+        new_exception = ReminderException(original_occurrence_date=target_date)
+        reminder.exceptions.append(new_exception)
+        return new_exception
+
+    def _resolve_reminder(self, user, reminder_id):
+        reminder_uuid = uuid.UUID(str(reminder_id))
+        return Reminder.objects.get(id=reminder_uuid, user=user)
+
+    def complete_reminder(self, user, reminder_id, scope='this_instance', completion_date=None, request=None):
+        """
+        完成提醒（供 reminder/views/actions.py 调用）。
+
+        与 complete_occurrence 的区别：本方法承接 HTTP action 的 scope 语义
+        （this_instance 仅处理重复提醒的单个实例；否则整条完成），
+        并在写库后重排通知（AUD-D-002）。
+        """
+        from common.services.audit_service import AuditService
+
+        reminder = self._resolve_reminder(user, reminder_id)
+        action_details = {'scope': scope}
+
+        if reminder.frequency != 'once' and scope == 'this_instance':
+            if not completion_date:
+                raise ValueError('对于重复提醒的单次操作，必须提供 original_occurrence_date')
+            action_details['completion_date'] = completion_date.isoformat()
+            exception = self._get_or_create_exception(reminder, completion_date)
+            exception.status = 'completed'
+            exception.new_due_date = None
+        else:
+            reminder.is_completed = True
+            reminder.completed_at = datetime.now()
+
+        reminder.save()
+        # 被完成实例的 pending 通知必须撤销，并为下一个未例外实例重建
+        self.update_notifications(reminder)
+        AuditService.log_action(user, 'reminder_completed', reminder, details=action_details, request=request)
+        return reminder
+
+    def cancel_reminder(self, user, reminder_id, scope='this_instance', cancellation_date=None, request=None):
+        """
+        取消提醒（供 reminder/views/actions.py 调用）。
+
+        this_instance 仅对重复提醒生效，记录 cancelled 例外并重排通知；
+        否则关闭整条提醒并撤销 pending 通知（AUD-D-002）。
+        """
+        from common.services.audit_service import AuditService
+
+        reminder = self._resolve_reminder(user, reminder_id)
+        action_details = {'scope': scope, 'reason': 'user_cancelled'}
+
+        if reminder.frequency != 'once' and scope == 'this_instance':
+            if not cancellation_date:
+                raise ValueError('对于重复提醒的单次操作，必须提供 original_occurrence_date')
+            action_details['cancellation_date'] = cancellation_date.isoformat()
+            exception = self._get_or_create_exception(reminder, cancellation_date)
+            exception.status = 'cancelled'
+        else:
+            reminder.is_enabled = False
+
+        reminder.save()
+        self.update_notifications(reminder)
+        AuditService.log_action(user, 'reminder_cancelled', reminder, details=action_details, request=request)
+        return reminder
+
+    def delay_reminder(self, user, reminder_id, new_due_date, scope='this_instance', original_due_date=None, request=None):
+        """延期提醒（供 reminder/views/actions.py 调用）。"""
+        from common.services.audit_service import AuditService
+
+        reminder = self._resolve_reminder(user, reminder_id)
+        action_details = {'scope': scope, 'new_due_date': new_due_date.isoformat()}
+
+        if reminder.frequency != 'once' and scope == 'this_instance':
+            if not original_due_date:
+                raise ValueError('对于重复提醒的延期操作，必须提供 original_occurrence_date')
+            action_details['original_due_date'] = original_due_date.isoformat()
+            exception = self._get_or_create_exception(reminder, original_due_date)
+            exception.status = 'rescheduled'
+            exception.new_due_date = new_due_date
+        else:
+            reminder.due_date = new_due_date
+
+        reminder.save()
+        self.update_notifications(reminder)
+        AuditService.log_action(user, 'reminder_delayed', reminder, details=action_details, request=request)
+        return reminder
+
     @classmethod
     def get_occurrences(cls, user, start_date, end_date):
         """
@@ -305,8 +398,8 @@ class ReminderService:
             ReminderNotification: 创建的通知
         """
         try:
-            # 获取下一次提醒时间
-            next_time = reminder.get_next_occurrence()
+            # 获取下一次提醒时间（跳过已取消/已完成的实例，见 AUD-D-002）
+            next_time = reminder.get_next_unexcepted_occurrence()
             if not next_time:
                 return None
 

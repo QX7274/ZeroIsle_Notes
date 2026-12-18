@@ -13,6 +13,7 @@ import { useTheme } from '../../context/ThemeContext';
 import { Text } from '../common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import * as Haptics from '../../utils/haptics';
+import { getReduceMotionEnabled } from '../../utils/motion';
 
 const { width } = Dimensions.get('window');
 
@@ -25,6 +26,12 @@ const FloatingActionMenu = ({ onCreateDiary, onCreateThought, onCreateActivity }
     const toValue = isOpen ? 0 : 1;
 
     Haptics.mediumFeedback();
+
+    if (getReduceMotionEnabled()) {
+      animation.setValue(toValue);
+      setIsOpen(!isOpen);
+      return;
+    }
 
     Animated.spring(animation, {
       toValue,
@@ -135,6 +142,8 @@ const FloatingActionMenu = ({ onCreateDiary, onCreateThought, onCreateActivity }
                 ]}
                 onPress={item.action}
                 activeOpacity={0.8}
+                accessibilityRole="button"
+                accessibilityLabel={item.title}
               >
                 <Icon name={item.icon} size={24} color="#fff" />
               </TouchableOpacity>
@@ -162,6 +171,9 @@ const FloatingActionMenu = ({ onCreateDiary, onCreateThought, onCreateActivity }
             style={styles.mainButtonTouchable}
             onPress={toggleMenu}
             activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={isOpen ? '关闭快速操作菜单' : '打开快速操作菜单'}
+            accessibilityState={{ expanded: isOpen }}
           >
             <Icon name="add" size={28} color="#fff" />
           </TouchableOpacity>

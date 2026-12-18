@@ -11,10 +11,11 @@ from users.mongodb_models import User
 
 
 class FakeNote:
-    def __init__(self, note_id, title, content):
+    def __init__(self, note_id, title, content, search_text=''):
         self.id = note_id
         self.title = title
         self.content = content
+        self.search_text = search_text
         self.tags = []
 
 
@@ -60,6 +61,16 @@ class IndexerServiceTests(TestCase):
         self.assertEqual(index.title, 'New title')
         self.assertEqual(index.content, 'New body')
         self.assertEqual(bytes(index.vector), pickle.dumps('vector-2'))
+
+    def test_note_index_includes_search_text(self):
+        """NA-SEARCH-12：分页文本/PDF 批注/附件名聚合文本参与索引与向量生成。"""
+        note = FakeNote('note-2', '手写', '正文', '手写识别文本\n批注关键词\n附件名.pdf')
+        index = self.indexer.index_object(note, index_type='note', user=self.user)
+
+        self.assertEqual(index.content, '正文\n手写识别文本\n批注关键词\n附件名.pdf')
+        self.vector_service.generate_vector.assert_called_once_with(
+            '手写', '正文\n手写识别文本\n批注关键词\n附件名.pdf'
+        )
 
     def test_remove_index(self):
         note = FakeNote('note-1', 'Title', 'Body')

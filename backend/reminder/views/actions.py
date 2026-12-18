@@ -19,7 +19,14 @@ class ReminderActionView(viewsets.ViewSet):
     service = ReminderService()
 
     def _get_date_param(self, request, param_name):
+        # 兼容期：客户端历史上把取消/完成实例的日期写成 cancellation_date，
+        # 服务端读取的是 original_occurrence_date（AUD-D-001）。两字段都接受。
+        fallback_name = {
+            'original_occurrence_date': 'cancellation_date',
+        }.get(param_name)
         date_str = request.data.get(param_name)
+        if not date_str and fallback_name:
+            date_str = request.data.get(fallback_name)
         if not date_str: return None
         try:
             return parse_datetime(date_str)

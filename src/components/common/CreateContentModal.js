@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
@@ -15,14 +16,17 @@ import DocumentPicker from 'react-native-document-picker';
 import { API_ENDPOINTS } from '../../config/api';
 import { API_URL, API_VERSION } from '../../config';
 import ProcessingProgressModal from './ProcessingProgressModal';
+import { showToast } from './ToastHelper';
 
 /**
  * 创建内容弹窗组件
  *
  * @param {boolean} visible - 是否显示弹窗
  * @param {function} onClose - 关闭弹窗的回调函数
- * @param {function} onCreateNote - 创建笔记的回调函数
+ * @param {function} onCreateNote - 创建分页手写笔记的回调函数
+ * @param {function} onCreateTextNote - 创建空白文本/Markdown 笔记的回调函数
  * @param {function} onImportMarkdown - 导入Markdown的回调函数
+ * @param {function} onImportMarkdownFolder - 递归导入文件夹的回调函数
  * @param {function} onImportPDF - 导入PDF的回调函数
  * @param {function} onImportWord - 导入Word的回调函数
  * @param {function} onCreateCanvas - 创建无限画布的回调函数
@@ -34,9 +38,11 @@ const CreateContentModal = ({
   visible,
   onClose,
   onCreateNote,
+  onCreateTextNote,
   onCreateCardNote,
   onCreateFromTemplate,
   onImportMarkdown,
+  onImportMarkdownFolder,
   onImportPDF,
   onImportWord,
   onCreateCanvas,
@@ -95,7 +101,7 @@ const CreateContentModal = ({
           stopPolling();
           resetProcessingState();
           if (task?.status === 'completed' && onFileSelected) {
-            Alert.alert('成功', '文件处理完成');
+            showToast.success('文件处理完成');
             onFileSelected(task.result);
           } else {
             Alert.alert('失败', `文件处理失败: ${task?.error || '未知错误'}`);
@@ -240,6 +246,16 @@ const CreateContentModal = ({
     }
   };
 
+  // 递归导入文件夹（NA-DATA-12）：原生选择目录并复制 Markdown/TXT。
+  const handleImportMarkdownFolder = () => {
+    onClose();
+    if (onImportMarkdownFolder) {
+      onImportMarkdownFolder();
+    } else {
+      Alert.alert('暂不可用', '当前安装不支持文件夹导入，请更新应用后重试。');
+    }
+  };
+
   // 导入Markdown (txt/md/markdown)
   const handleImportMarkdown = async () => {
     if (onImportMarkdown) {
@@ -365,7 +381,7 @@ const CreateContentModal = ({
       <Modal
         visible={visible}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={onClose}
       >
         <TouchableOpacity
@@ -386,6 +402,27 @@ const CreateContentModal = ({
               创建内容
             </Text>
 
+            {/* 新建空白文本笔记（NA-HOME-02） */}
+            <TouchableOpacity
+              style={styles.optionItem}
+              onPress={() => {
+                onClose();
+                if (onCreateTextNote) {onCreateTextNote();}
+              }}
+              testID="action.createContent.textNote"
+            >
+              <View style={[styles.optionIcon, { backgroundColor: '#E8EAF6' }]}>
+                <MaterialIcon name="edit" size={24} color="#3949AB" />
+              </View>
+              <Text
+                variant="body"
+                size="medium"
+                style={styles.optionText}
+              >
+                文本笔记
+              </Text>
+            </TouchableOpacity>
+
             {/* 新建笔记 */}
             <TouchableOpacity
               style={styles.optionItem}
@@ -403,7 +440,7 @@ const CreateContentModal = ({
                 size="medium"
                 style={styles.optionText}
               >
-                新建笔记
+                分页手写笔记
               </Text>
             </TouchableOpacity>
 
@@ -464,6 +501,24 @@ const CreateContentModal = ({
                 style={styles.optionText}
               >
                 导入Markdown(txt)
+              </Text>
+            </TouchableOpacity>
+
+            {/* 导入文件夹（NA-DATA-12） */}
+            <TouchableOpacity
+              style={styles.optionItem}
+              onPress={handleImportMarkdownFolder}
+              testID="action.createContent.importMarkdownFolder"
+            >
+              <View style={[styles.optionIcon, { backgroundColor: '#E0F2F1' }]}>
+                <MaterialIcon name="folder-open" size={24} color="#00796B" />
+              </View>
+              <Text
+                variant="body"
+                size="medium"
+                style={styles.optionText}
+              >
+                导入文件夹(md/txt)
               </Text>
             </TouchableOpacity>
 

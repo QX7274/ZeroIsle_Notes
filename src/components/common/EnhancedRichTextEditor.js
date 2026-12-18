@@ -1,6 +1,7 @@
 /**
  * 增强版富文本编辑器组件
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useState, useRef, useEffect } from 'react';
 import {
   View,
@@ -22,6 +23,7 @@ import Icon from 'react-native-vector-icons/MaterialIcons';
 import { launchImageLibrary, launchCamera } from 'react-native-image-picker';
 import { useTheme } from '../../context/ThemeContext';
 import { uploadImage } from '../../redux/slices/notesSlice';
+import notesApi from '../../services/api/notesApi';
 import MarkdownPreview from './MarkdownPreview';
 
 /**
@@ -227,7 +229,7 @@ const EnhancedRichTextEditor = ({
 
       // 如果没有网络连接，则保存本地图片路径
       if (!isOnline) {
-        insertImage(asset.uri);
+        insertOfflineImage(asset);
         showToast && showToast('离线模式：图片将在联网后上传');
         return;
       }
@@ -335,6 +337,25 @@ const EnhancedRichTextEditor = ({
     }
   }, [content, handleContentChange, onImageUpload, selection, showToast]);
 
+  // 离线/上传失败：插入本地图片并入队文件本体（NA-DATA-01）。
+  const insertOfflineImage = useCallback(asset => {
+    if (!asset?.uri) {
+      return;
+    }
+    insertImage(asset.uri);
+    if (!noteId) {
+      return;
+    }
+    notesApi
+      .queueAttachmentUpload(noteId, {
+        uri: asset.uri,
+        name: asset.fileName || `image_${Date.now()}.jpg`,
+        type: asset.type || 'image/jpeg',
+        replaceUri: asset.uri,
+      })
+      .catch(error => console.warn('离线图片入队失败:', error));
+  }, [insertImage, noteId]);
+
   // 插入表格
   const insertTable = () => {
     try {
@@ -423,7 +444,7 @@ const EnhancedRichTextEditor = ({
     <Modal
       visible={showTableModal}
       transparent
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       onRequestClose={() => setShowTableModal(false)}
     >
       <View style={styles.modalOverlay}>
@@ -477,7 +498,7 @@ const EnhancedRichTextEditor = ({
     <Modal
       visible={showLinkModal}
       transparent
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       onRequestClose={() => setShowLinkModal(false)}
     >
       <View style={styles.modalOverlay}>
@@ -536,6 +557,9 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={[styles.toolbarButton, isBold && styles.activeButton]}
               onPress={() => applyFormat('bold')}
+              accessibilityRole="button"
+              accessibilityLabel="粗体"
+              accessibilityState={{ selected: isBold }}
             >
               <Icon name="format-bold" size={20} color={isBold ? colors.primary : colors.text} />
             </TouchableOpacity>
@@ -543,6 +567,9 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={[styles.toolbarButton, isItalic && styles.activeButton]}
               onPress={() => applyFormat('italic')}
+              accessibilityRole="button"
+              accessibilityLabel="斜体"
+              accessibilityState={{ selected: isItalic }}
             >
               <Icon name="format-italic" size={20} color={isItalic ? colors.primary : colors.text} />
             </TouchableOpacity>
@@ -550,6 +577,9 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={[styles.toolbarButton, isUnderline && styles.activeButton]}
               onPress={() => applyFormat('underline')}
+              accessibilityRole="button"
+              accessibilityLabel="下划线"
+              accessibilityState={{ selected: isUnderline }}
             >
               <Icon name="format-underlined" size={20} color={isUnderline ? colors.primary : colors.text} />
             </TouchableOpacity>
@@ -559,6 +589,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('h1')}
+              accessibilityRole="button"
+              accessibilityLabel="一级标题"
             >
               <Text style={styles.headingText}>H1</Text>
             </TouchableOpacity>
@@ -566,6 +598,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('h2')}
+              accessibilityRole="button"
+              accessibilityLabel="二级标题"
             >
               <Text style={styles.headingText}>H2</Text>
             </TouchableOpacity>
@@ -573,6 +607,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('h3')}
+              accessibilityRole="button"
+              accessibilityLabel="三级标题"
             >
               <Text style={styles.headingText}>H3</Text>
             </TouchableOpacity>
@@ -582,6 +618,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('list')}
+              accessibilityRole="button"
+              accessibilityLabel="无序列表"
             >
               <Icon name="format-list-bulleted" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -589,6 +627,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('checkbox')}
+              accessibilityRole="button"
+              accessibilityLabel="复选框"
             >
               <Icon name="check-box" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -596,6 +636,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('quote')}
+              accessibilityRole="button"
+              accessibilityLabel="引用"
             >
               <Icon name="format-quote" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -603,6 +645,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('code')}
+              accessibilityRole="button"
+              accessibilityLabel="代码块"
             >
               <Icon name="code" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -610,6 +654,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => setShowTableModal(true)}
+              accessibilityRole="button"
+              accessibilityLabel="插入表格"
             >
               <Icon name="grid-on" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -617,6 +663,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => setShowLinkModal(true)}
+              accessibilityRole="button"
+              accessibilityLabel="插入链接"
             >
               <Icon name="link" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -624,6 +672,8 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={handleImageOptions}
+              accessibilityRole="button"
+              accessibilityLabel="插入图片"
             >
               <Icon name="image" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -633,6 +683,9 @@ const EnhancedRichTextEditor = ({
             <TouchableOpacity
               style={[styles.toolbarButton, showPreview && styles.activeButton]}
               onPress={() => setShowPreview(!showPreview)}
+              accessibilityRole="button"
+              accessibilityLabel="切换预览"
+              accessibilityState={{  selected: showPreview }}
             >
               <Icon name="visibility" size={20} color={showPreview ? colors.primary : colors.text} />
             </TouchableOpacity>

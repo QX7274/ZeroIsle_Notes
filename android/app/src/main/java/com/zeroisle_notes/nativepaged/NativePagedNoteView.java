@@ -801,31 +801,29 @@ public class NativePagedNoteView extends ScrollView {
             canvas.drawLine(0, bottomMargin, width, bottomMargin, paint);
         }
 
+        /** 把 MotionEvent 原始坐标映射到当前页的局部坐标（考虑父容器缩放）。 */
+        private float[] mapToPageCoordinates(float rawX, float rawY) {
+            float pivotX = NativePagedNoteView.this.pagesContainer.getMeasuredWidth() / 2.0f;
+            float pivotY = 0;
+            float containerX = getLeft() + rawX;
+            float containerY = getTop() + rawY;
+            float unscaledContainerX = pivotX + (containerX - pivotX) / parentScaleFactor;
+            float unscaledContainerY = pivotY + (containerY - pivotY) / parentScaleFactor;
+            return new float[]{unscaledContainerX - getLeft(), unscaledContainerY - getTop()};
+        }
+
         @Override
         public boolean onTouchEvent(MotionEvent event) {
-            // 获取原始触摸坐标
             float rawX = event.getX();
             float rawY = event.getY();
             float pressure = event.getPressure();
             // AXIS_TILT 弧度：0=笔杆垂直屏幕，PI/2=完全侧躺（契约 4.2 tiltEnabled）
             float tilt = event.getAxisValue(MotionEvent.AXIS_TILT);
-
-            // ✅ 修正坐标：考虑缩放中心点的完整逆变换
-            // 获取父容器的缩放中心点（水平居中，垂直从顶部）
             float pivotX = NativePagedNoteView.this.pagesContainer.getMeasuredWidth() / 2.0f;
             float pivotY = 0;
-
-            // 计算触摸点在父容器坐标系中的位置
-            float containerX = getLeft() + rawX;
-            float containerY = getTop() + rawY;
-
-            // 应用逆缩放变换（考虑缩放中心点）
-            float unscaledContainerX = pivotX + (containerX - pivotX) / parentScaleFactor;
-            float unscaledContainerY = pivotY + (containerY - pivotY) / parentScaleFactor;
-
-            // 转换回 PageView 的局部坐标
-            float x = unscaledContainerX - getLeft();
-            float y = unscaledContainerY - getTop();
+            float[] mapped = mapToPageCoordinates(rawX, rawY);
+            float x = mapped[0];
+            float y = mapped[1];
 
             if (event.getAction() == MotionEvent.ACTION_DOWN) {
                 currentTouchType = TouchTypeDetectionModule.detectTouchTypeFromMotionEvent(event, 0);
@@ -853,10 +851,31 @@ public class NativePagedNoteView extends ScrollView {
                         }
                         startStroke(x, y, pressure, event.getEventTime(), tilt);
                         return true;
-                    case MotionEvent.ACTION_MOVE:
+                    case MotionEvent.ACTION_MOVE: {
+                        // 与 iOS coalescedTouches 对齐：把一帧内的历史采样点全部喂给笔迹，
+                        // 避免 240Hz 手写笔在 Android 上被降采样成折线。
+                        int historySize = event.getHistorySize();
+                        for (int h = 0; h < historySize; h++) {
+                            float[] historical = mapToPageCoordinates(
+                                    event.getHistoricalX(0, h),
+                                    event.getHistoricalY(0, h));
+                            continueStroke(
+                                    historical[0],
+                                    historical[1],
+                                    event.getHistoricalPressure(0, h),
+                                    event.getHistoricalEventTime(h),
+                                    event.getHistoricalAxisValue(MotionEvent.AXIS_TILT, 0, h));
+                        }
                         continueStroke(x, y, pressure, event.getEventTime(), tilt);
                         return true;
+                    }
                     case MotionEvent.ACTION_UP:
+                        endStroke();
+                        getParent().requestDisallowInterceptTouchEvent(false);
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        // 系统/父容器取消（如手势接管、系统栏弹出）时必须收尾当前笔迹，
+                        // 否则 currentPath 会悬空到下一次落笔。
                         endStroke();
                         getParent().requestDisallowInterceptTouchEvent(false);
                         return true;

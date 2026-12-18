@@ -16,6 +16,7 @@ import {Card,
   Badge,
   Statistic,
   Table,
+  Modal,
   Empty} from 'antd';
 import {useParams,
   useNavigate} from 'react-router-dom';
@@ -34,7 +35,8 @@ import {UserOutlined,
 import {getNoteDetail,
   deleteNote,
   updateNoteStatus,
-  getNoteVersions} from '../../services/noteService';
+  getNoteVersions,
+  restoreNoteVersion} from '../../services/noteService';
 import {PageHeader} from '../../components/common';
 
 const { Title, Text, Paragraph } = Typography;
@@ -48,6 +50,8 @@ const NoteDetail = () => {
   const [loading, setLoading] = useState(true);
   const [versionsLoading, setVersionsLoading] = useState(false);
   const [activeTab, setActiveTab] = useState('1');
+  const [versionPreview, setVersionPreview] = useState(null);
+  const [restoringVersionId, setRestoringVersionId] = useState(null);
 
   // 获取笔记详情
   const fetchNoteDetail = async () => {
@@ -118,19 +122,50 @@ const NoteDetail = () => {
     }
   };
 
+  // 查看历史版本内容（NA-STACK-01）
+  const handleViewVersion = (record) => {
+    setVersionPreview(record);
+  };
+
+  // 恢复历史版本（NA-STACK-01）
+  const handleRestoreVersion = (record) => {
+    Modal.confirm({
+      title: `恢复到版本 ${record.version}？`,
+      content: '当前正文会被该版本覆盖；历史版本仍保留，可再次回退。',
+      okText: '恢复',
+      cancelText: '取消',
+      onOk: async () => {
+        setRestoringVersionId(record.id);
+        try {
+          await restoreNoteVersion(id, record.id);
+          message.success(`已恢复到版本 ${record.version}`);
+          await Promise.all([fetchNoteDetail(), fetchNoteVersions()]);
+        } catch (error) {
+          console.error('恢复笔记版本失败:', error);
+          message.error('恢复版本失败，请稍后重试');
+        } finally {
+          setRestoringVersionId(null);
+        }
+      },
+    });
+  };
+
   // 处理下载笔记
+  //
+  // AUD-H-015：后端详情字段是 tags_list / created_at / updated_at，
+  // 原实现读 tags / createdAt / updatedAt，标签和时间恒为空。
   const handleDownload = () => {
     if (!note) return;
 
     try {
-      // 创建笔记内容
+      const tags = note.tags_list || [];
       let content = `# ${note.title}\n\n`;
       content += `作者: ${note.username || "-"}\n`;
       content += `分类: ${note.category_name || '无分类'}\n`;
-      content += `标签: ${note.tags?.map(tag => tag.name).join(', ') || '无标签'}\n`;
-      content += `创建时间: ${note.createdAt}\n`;
-      content += `更新时间: ${note.updatedAt}\n\n`;
-      content += `${note.content}\n`;
+      content += `标签: ${tags.map(tag => tag.name).join(', ') || '无标签'}\n`;
+      content += `创建时间: ${note.created_at || ''}\n`;
+      content += `更新时间: ${note.updated_at || ''}\n\n`;
+      content += `${note.content || ''}\n`;
 
       // 创建Blob对象
       const blob = new Blob([content], { type: 'text/plain;charset=utf-8;' });
@@ -309,8 +344,8 @@ const NoteDetail = () => {
                     {note.category_name || '无分类'}
                   </Descriptions.Item>
                   <Descriptions.Item label={<><TagOutlined /> 标签</>} span={2}>
-                    {note.tags?.length > 0 ? (
-                      note.tags.map(tag => (
+                    {note.tags_list?.length > 0 ? (
+                      note.tags_list.map(tag => (
                         <Tag color={tag.color || 'blue'} key={tag.id}>
                           {tag.name}
                         </Tag>
@@ -320,10 +355,10 @@ const NoteDetail = () => {
                     )}
                   </Descriptions.Item>
                   <Descriptions.Item label={<><CalendarOutlined /> 创建时间</>}>
-                    {note.createdAt}
+                    {note.created_at}
                   </Descriptions.Item>
                   <Descriptions.Item label={<><CalendarOutlined /> 更新时间</>}>
-                    {note.updatedAt}
+                    {note.updated_at}
                   </Descriptions.Item>
                 </Descriptions>
               </Col>
@@ -398,8 +433,22 @@ const NoteDetail = () => {
                     key: 'action',
                     render: (_, record) => (
                       <Space>
-                        <Button type="link" size="small">查看此版本</Button>
-                        <Button type="link" size="small">恢复此版本</Button>
+                        <Button
+                          type="link"
+                          size="small"
+                          onClick={() => handleViewVersion(record)}
+                        >
+                          查看此版本
+                        </Button>
+                        <Button
+                          type="link"
+                          size="small"
+                          disabled={record.is_current || restoringVersionId === record.id}
+                          loading={restoringVersionId === record.id}
+                          onClick={() => handleRestoreVersion(record)}
+                        >
+                          {record.is_current ? '当前版本' : '恢复此版本'}
+                        </Button>
                       </Space>
                     ),
                   },
@@ -412,6 +461,38 @@ const NoteDetail = () => {
           </Card>
         </TabPane>
       </Tabs>
+
+      <Modal
+        open={Boolean(versionPreview)}
+        title={versionPreview ? `版本 ${versionPreview.version}` : '版本详情'}
+        footer={null}
+        width={720}
+        onCancel={() => setVersionPreview(null)}
+      >
+        {versionPreview && (
+          <>
+            <Descriptions column={1} size="small">
+              <Descriptions.Item label="版本说明">
+                {versionPreview.description || '-'}
+              </Descriptions.Item>
+              <Descriptions.Item label="创建时间">
+                {versionPreview.createdAt || '-'}
+              </Descriptions.Item>
+            </Descriptions>
+            <Divider orientation="left">版本内容</Divider>
+            <Paragraph
+              style={{
+                whiteSpace: 'pre-wrap',
+                maxHeight: 420,
+                overflow: 'auto',
+                marginBottom: 0,
+              }}
+            >
+              {versionPreview.content || '（空）'}
+            </Paragraph>
+          </>
+        )}
+      </Modal>
     </div>
   );
 };

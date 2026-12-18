@@ -24,6 +24,8 @@ import { Text } from 'react-native';
  * @param {Function} onStopVoice - 停止语音输入回调
  * @param {boolean} isRecording - 是否正在录音
  * @param {Function} onCancel - 取消回调
+ * @param {string} value - 受控输入值（语音识别结果由屏幕写入）
+ * @param {Function} onChangeText - 受控输入变更回调
  */
 const ChatInput = ({
   onSend,
@@ -33,13 +35,25 @@ const ChatInput = ({
   onStopVoice,
   isRecording = false,
   onCancel,
+  value,
+  onChangeText,
 }) => {
   const { theme } = useTheme();
   const { colors, dimensions } = theme;
 
   // 本地状态
-  const [message, setMessage] = useState('');
+  const [internalMessage, setInternalMessage] = useState('');
   const [isKeyboardVisible, setKeyboardVisible] = useState(false);
+  // 受控模式：语音识别/翻译等外部结果可以直接写入输入框（AUD-B-005）。
+  const isControlled = value !== undefined;
+  const message = isControlled ? value || '' : internalMessage;
+  const setMessage = next => {
+    if (isControlled) {
+      onChangeText && onChangeText(next);
+    } else {
+      setInternalMessage(next);
+    }
+  };
 
   // 输入框引用
   const inputRef = useRef(null);

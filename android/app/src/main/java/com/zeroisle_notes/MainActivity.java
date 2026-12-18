@@ -20,6 +20,14 @@ public class MainActivity extends ReactActivity {
     protected void onCreate(Bundle savedInstanceState) {
         Log.i(TAG, "onCreate: savedInstanceState=" + (savedInstanceState != null));
         super.onCreate(null);
+        // NA-EXT-07：JS 恢复设置前先按本地开关恢复 FLAG_SECURE，避免冷启动截屏窗口。
+        ScreenSecurityModule.applyScreenshotProtection(this);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        ScreenSecurityModule.applyScreenshotProtection(this);
     }
 
     @Override

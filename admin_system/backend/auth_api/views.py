@@ -1,3 +1,5 @@
+import logging
+
 from rest_framework import status, viewsets
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -18,6 +20,8 @@ from .serializers import (
 # 登录节流设置
 LOGIN_ATTEMPT_LIMIT = 5
 LOGIN_ATTEMPT_TIMEFRAME_MINUTES = 15
+
+logger = logging.getLogger(__name__)
 
 class LoginView(APIView):
     """管理员登录视图"""
@@ -111,24 +115,29 @@ class LoginView(APIView):
         return ip
 
 class LogoutView(APIView):
-    """管理员登出视图"""
+    """管理员登出视图。
+
+    AUD-H-012：此前无条件调用 RefreshToken(refresh).blacklist()，但本项目的
+    INSTALLED_APPS 没有 rest_framework_simplejwt.token_blacklist，
+    因此每一次登出都在「成功清掉本地 token 之后」返回 400，前端控制台永远报错。
+    登出的本质是客户端丢弃 token；服务端黑名单只是可选增强，
+    不应因为未启用该增强而宣称登出失败。
+    """
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        try:
-            refresh_token = request.data.get('refresh')
-            token = RefreshToken(refresh_token)
-            token.blacklist()
+        refresh_token = request.data.get('refresh')
+        if refresh_token:
+            try:
+                RefreshToken(refresh_token).blacklist()
+            except Exception as e:  # noqa: BLE001
+                # 黑名单未启用 / token 已失效都不影响登出结果，只记录。
+                logger.info('登出时跳过 token 黑名单：%s', e)
 
-            return Response({
-                'status': 'success',
-                'message': '登出成功'
-            }, status=status.HTTP_200_OK)
-        except Exception as e:
-            return Response({
-                'status': 'error',
-                'message': f'登出失败: {str(e)}'
-            }, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            'status': 'success',
+            'message': '登出成功'
+        }, status=status.HTTP_200_OK)
 
 class CheckAuthView(APIView):
     """检查认证状态视图"""

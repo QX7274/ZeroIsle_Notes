@@ -110,4 +110,40 @@ describe('noteShareApi 端点契约', () => {
       params: {page: 2, page_size: 10},
     });
   });
+
+  test('getShareByCode 匿名走 by_code，code 作为 query 参数', async () => {
+    await noteShareApi.getShareByCode('AbC123');
+    expect(api.get).toHaveBeenCalledWith('/notes/shares/by_code/', {
+      params: {code: 'AbC123'},
+      signal: undefined,
+    });
+  });
+
+  test('getShareByCode 缺 code 时 reject，不发请求', async () => {
+    await expect(noteShareApi.getShareByCode('')).rejects.toThrow(/分享码/);
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
+  test('getShareByCode 透传 AbortSignal', async () => {
+    const controller = new AbortController();
+    await noteShareApi.getShareByCode('AbC123', {signal: controller.signal});
+    expect(api.get.mock.calls[0][1].signal).toBe(controller.signal);
+  });
+
+  test('verifySharePassword 用 POST body.password 调 verify_password', async () => {
+    await noteShareApi.verifySharePassword('share-6', 'share-test-password');
+    expect(api.post).toHaveBeenCalledWith(
+      '/notes/shares/share-6/verify_password/',
+      {password: 'share-test-password'},
+      {signal: undefined},
+    );
+  });
+
+  test('verifySharePassword 缺 id/password 时 reject', async () => {
+    await expect(noteShareApi.verifySharePassword('', 'x')).rejects.toThrow(/分享ID/);
+    await expect(noteShareApi.verifySharePassword('share-6', '')).rejects.toThrow(
+      /访问密码/,
+    );
+    expect(api.post).not.toHaveBeenCalled();
+  });
 });

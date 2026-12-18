@@ -59,6 +59,62 @@ class NoteUplinkCreateTestCase(TestCase):
         self.assertIn(resp.status_code, (status.HTTP_200_OK, status.HTTP_201_CREATED))
         self.assertTrue(Note.objects.filter(user=self.mongo_user, title='无 id 笔记').count() == 1)
 
+    def test_create_persists_type_archive_pin_and_attachments(self):
+        """笔记类型/归档/置顶/附件必须真正落库并在详情中回显。"""
+        resp = self.client.post(
+            '/api/v1/notes/notes/',
+            {
+                'title': '分页笔记',
+                'content': '',
+                'type': 'paged_note',
+                'is_archived': True,
+                'is_pinned': True,
+                'attachments': [
+                    {'_id': 'att-1', 'name': '附件.pdf', 'type': 'pdf', 'size': 12},
+                ],
+            },
+            format='json',
+        )
+        self.assertEqual(resp.status_code, status.HTTP_201_CREATED)
+        note = Note.objects.get(user=self.mongo_user, title='分页笔记')
+        self.assertEqual(note.note_type, 'paged_note')
+        self.assertTrue(note.is_archived)
+        self.assertTrue(note.is_pinned)
+        self.assertEqual(note.attachments[0]['name'], '附件.pdf')
+        self.assertEqual(resp.data['type'], 'paged_note')
+        self.assertTrue(resp.data['is_archived'])
+        self.assertTrue(resp.data['is_pinned'])
+        self.assertEqual(resp.data['attachments'][0]['_id'], 'att-1')
+
+    def test_update_persists_type_and_archive(self):
+        note_id = uuid.uuid4()
+        Note.objects.create(
+            id=note_id,
+            user=self.mongo_user,
+            title='旧类型',
+            content='原文',
+            note_type='text',
+        )
+
+        resp = self.client.put(
+            f'/api/v1/notes/notes/{note_id}/',
+            {
+                'title': '旧类型',
+                'content': '新正文',
+                'type': 'canvas',
+                'is_archived': True,
+            },
+            format='json',
+        )
+
+        self.assertEqual(resp.status_code, status.HTTP_200_OK)
+        note = Note.objects.get(id=note_id)
+        self.assertEqual(note.note_type, 'canvas')
+        self.assertTrue(note.is_archived)
+        self.assertFalse(note.is_pinned)
+        self.assertEqual(resp.data['type'], 'canvas')
+        self.assertTrue(resp.data['is_archived'])
+
 
     def test_update_without_tags_keeps_existing_tags(self):
         """上行 payload 不带 tags 时，更新正文不能把服务端标签清空。"""

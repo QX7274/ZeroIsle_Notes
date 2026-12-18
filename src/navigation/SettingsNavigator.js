@@ -4,6 +4,7 @@
 import React from 'react';
 import { createStackNavigator } from '@react-navigation/stack';
 import { useTheme } from '../context/ThemeContext';
+import { useReduceMotion } from '../hooks/useReduceMotion';
 
 // 导入个人中心相关页面
 import ProfileSettings from '../screens/settings/ProfileSettings';
@@ -15,12 +16,18 @@ import BindQQ from '../screens/settings/BindQQ';
 import ThemeSettingsScreen from '../screens/settings/ThemeSettingsScreen';
 import FontSettings from '../screens/settings/FontSettings';
 import OfflineDataScreen from '../screens/settings/OfflineDataScreen';
-// 备份与恢复功能已移除
+// NA-DATA-06：本地备份中心（列表/立即备份/恢复/删除）
+import BackupCenterScreen from '../screens/settings/BackupCenterScreen';
 import NotificationSettingsScreen from '../screens/settings/NotificationSettingsScreen';
 import AboutScreen from '../screens/settings/AboutScreen';
 import HelpScreen from '../screens/settings/HelpScreen';
+import TermsOfServiceScreen from '../screens/settings/TermsOfServiceScreen';
 import AIAssistantSettingsScreen from '../screens/settings/AIAssistantSettingsScreen';
 import SyncSettingsScreen from '../screens/settings/SyncSettingsScreen';
+// NA-EXT-07：应用锁/生物识别设置。
+import SecuritySettingsScreen from '../screens/settings/SecuritySettingsScreen';
+// NA-EXT-06：笔记加密与恢复码设置。
+import NoteEncryptionScreen from '../screens/settings/NoteEncryptionScreen';
 import { ThemeCustomizationScreen } from '../screens/theme';
 
 // 导入功能中心相关导航器和屏幕
@@ -42,10 +49,13 @@ const Stack = createStackNavigator();
  */
 const ProfileNavigator = () => {
   const { colors } = useTheme();
+  const { isReduceMotionEnabled } = useReduceMotion();
 
   return (
     <Stack.Navigator
       screenOptions={{
+        // NA-UX-22：系统减弱动态时关闭页面切换动画。
+        animation: isReduceMotionEnabled ? 'none' : 'default',
         headerStyle: {
           backgroundColor: colors.card,
           elevation: 0,
@@ -129,7 +139,12 @@ const ProfileNavigator = () => {
         initialParams={{ hideTabBar: true }}
         options={{ title: '数据同步', headerShown: false }}
       />
-      {/* 备份与恢复功能已移除 */}
+      <Stack.Screen
+        name="BackupCenter"
+        component={BackupCenterScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '本地备份', headerShown: false }}
+      />
       <Stack.Screen
         name="NotificationSettings"
         component={NotificationSettingsScreen}
@@ -137,10 +152,29 @@ const ProfileNavigator = () => {
         options={{ title: '通知设置', headerShown: false }}
       />
       <Stack.Screen
+        name="SecuritySettings"
+        component={SecuritySettingsScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '安全与隐私', headerShown: false }}
+      />
+      <Stack.Screen
+        name="NoteEncryption"
+        component={NoteEncryptionScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '笔记加密', headerShown: false }}
+      />
+      <Stack.Screen
         name="About"
         component={AboutScreen}
         initialParams={{ hideTabBar: true }}
         options={{ title: '关于', headerShown: false }}
+      />
+      {/* AUD-G-013：协议/隐私入口必须有可达的本地页面，不能只弹「未上线」 */}
+      <Stack.Screen
+        name="TermsOfService"
+        component={TermsOfServiceScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '服务条款与隐私政策', headerShown: false }}
       />
       <Stack.Screen
         name="Help"

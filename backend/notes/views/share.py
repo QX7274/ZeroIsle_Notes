@@ -14,6 +14,7 @@ from django.utils import timezone
 from notes.mongodb_models import NoteShare, Note
 from notes.serializers import NoteShareSerializer
 from notes.services.share_service import ShareService
+from common.mongo_user import get_mongo_user, mongo_user_required_response
 from common.permissions import IsOwnerOrReadOnly
 import logging
 
@@ -27,6 +28,34 @@ def _iso(value):
         return value.isoformat()
     except AttributeError:
         return str(value)
+
+
+def _shared_note_payload(share):
+    """公开访问时随分享返回只读笔记内容。
+
+    列表/创建等所有者接口不返回正文（序列化器保持轻量）；只有 `by_code` 与
+    `verify_password` 在通过密码/过期/次数校验后才调用这里。
+    """
+    note = share.note
+    if note is None:
+        return None
+    return {
+        'id': str(note.id),
+        'title': note.title,
+        'content': note.content or '',
+        'note_type': note.note_type or 'text',
+        'updated_at': _iso(note.updated_at),
+    }
+
+
+def _shared_note_error(share):
+    """返回不可公开查看的错误文案；可查看返回 None。"""
+    note = share.note
+    if note is None or getattr(note, 'is_deleted', False):
+        return '笔记已删除'
+    if getattr(note, 'is_encrypted', False):
+        return '加密笔记暂不支持公开查看'
+    return None
 
 
 class NoteShareViewSet(viewsets.ViewSet):
@@ -50,7 +79,9 @@ class NoteShareViewSet(viewsets.ViewSet):
 
     def list(self, request):
         """获取分享列表（修复查询语法）"""
-        user = request.user
+        user = get_mongo_user(request)
+        if user is None:
+            return mongo_user_required_response()
         note_id = request.query_params.get('note_id')
 
         if note_id:
@@ -72,7 +103,7 @@ class NoteShareViewSet(viewsets.ViewSet):
     def retrieve(self, request, pk=None):
         """获取单个分享详情"""
         try:
-            share = NoteShare.objects.get(id=pk, user=request.user)
+            share = NoteShare.objects.get(id=pk, user=get_mongo_user(request))
             serializer = NoteShareSerializer(share)
             return Response(serializer.data)
         except NoteShare.DoesNotExist:
@@ -92,7 +123,7 @@ class NoteShareViewSet(viewsets.ViewSet):
             )
 
         try:
-            note = Note.objects.get(id=note_id, user=request.user)
+            note = Note.objects.get(id=note_id, user=get_mongo_user(request))
         except Note.DoesNotExist:
             return Response(
                 {"detail": "笔记不存在或无权访问"},
@@ -103,7 +134,7 @@ class NoteShareViewSet(viewsets.ViewSet):
         try:
             share = ShareService.create_share(
                 note=note,
-                user=request.user,
+                user=get_mongo_user(request),
                 share_type=request.data.get('share_type', 'link'),
                 share_to=request.data.get('share_to'),
                 password=request.data.get('password'),
@@ -128,7 +159,7 @@ class NoteShareViewSet(viewsets.ViewSet):
     def update(self, request, pk=None):
         """更新分享（使用ShareService）"""
         try:
-            share = NoteShare.objects.get(id=pk, user=request.user)
+            share = NoteShare.objects.get(id=pk, user=get_mongo_user(request))
 
             # 使用ShareService更新
             password = request.data.get('password') if 'password' in request.data else None
@@ -160,7 +191,7 @@ class NoteShareViewSet(viewsets.ViewSet):
     def destroy(self, request, pk=None):
         """删除分享（软删除）"""
         try:
-            share = NoteShare.objects.get(id=pk, user=request.user)
+            share = NoteShare.objects.get(id=pk, user=get_mongo_user(request))
             ShareService.revoke_share(share)
             return Response(status=status.HTTP_204_NO_CONTENT)
         except NoteShare.DoesNotExist:
@@ -179,7 +210,7 @@ class NoteShareViewSet(viewsets.ViewSet):
     def revoke(self, request, pk=None):
         """撤销分享（使用ShareService）"""
         try:
-            share = NoteShare.objects.get(id=pk, user=request.user)
+            share = NoteShare.objects.get(id=pk, user=get_mongo_user(request))
             ShareService.revoke_share(share)
             return Response({'message': '分享已撤销'})
         except NoteShare.DoesNotExist:
@@ -197,8 +228,11 @@ class NoteShareViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get'])
     def shared_with_me(self, request):
         """获取与我分享的笔记（使用ShareService）"""
+        user = get_mongo_user(request)
+        if user is None:
+            return mongo_user_required_response()
         try:
-            shares = ShareService.get_shares_to_user(request.user, active_only=True)
+            shares = ShareService.get_shares_to_user(user, active_only=True)
             serializer = NoteShareSerializer(shares, many=True)
             return Response(serializer.data)
         except Exception as e:
@@ -211,8 +245,11 @@ class NoteShareViewSet(viewsets.ViewSet):
     @action(detail=False, methods=['get'])
     def my_shares(self, request):
         """获取我分享的笔记（使用ShareService）"""
+        user = get_mongo_user(request)
+        if user is None:
+            return mongo_user_required_response()
         try:
-            shares = ShareService.get_user_shares(request.user, active_only=True)
+            shares = ShareService.get_user_shares(user, active_only=True)
             serializer = NoteShareSerializer(shares, many=True)
             return Response(serializer.data)
         except Exception as e:
@@ -259,6 +296,14 @@ class NoteShareViewSet(viewsets.ViewSet):
                         status=status.HTTP_400_BAD_REQUEST
                     )
 
+            # 笔记被删除/加密时不暴露任何正文
+            note_error = _shared_note_error(share)
+            if note_error:
+                return Response(
+                    {'error': note_error},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
             # 记录访问（包含审计日志）
             request_meta = request.META if hasattr(request, 'META') else None
             if not ShareService.record_share_access(share, request_meta):
@@ -267,9 +312,11 @@ class NoteShareViewSet(viewsets.ViewSet):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
-            # 返回完整信息
+            # 返回分享设置 + 只读笔记正文（公开查看页/客户端消费）
             serializer = NoteShareSerializer(share)
-            return Response(serializer.data)
+            data = dict(serializer.data)
+            data['note_detail'] = _shared_note_payload(share)
+            return Response(data)
         except Exception as e:
             logger.error(f"获取分享失败: {str(e)}")
             return Response(
@@ -299,6 +346,14 @@ class NoteShareViewSet(viewsets.ViewSet):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
+            # 笔记被删除/加密时不暴露任何正文
+            note_error = _shared_note_error(share)
+            if note_error:
+                return Response(
+                    {'error': note_error},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+
             # 记录访问（包含审计日志）
             request_meta = request.META if hasattr(request, 'META') else None
             if not ShareService.record_share_access(share, request_meta):
@@ -307,9 +362,11 @@ class NoteShareViewSet(viewsets.ViewSet):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
-            # 返回完整信息
+            # 返回分享设置 + 只读笔记正文（公开查看页/客户端消费）
             serializer = NoteShareSerializer(share)
-            return Response(serializer.data)
+            data = dict(serializer.data)
+            data['note_detail'] = _shared_note_payload(share)
+            return Response(data)
         except NoteShare.DoesNotExist:
             return Response(
                 {'error': '分享不存在或已失效'},
@@ -326,7 +383,7 @@ class NoteShareViewSet(viewsets.ViewSet):
     def stats(self, request, pk=None):
         """分享访问统计（真实 view_count / access_logs）。"""
         try:
-            share = NoteShare.objects.get(id=pk, user=request.user)
+            share = NoteShare.objects.get(id=pk, user=get_mongo_user(request))
         except NoteShare.DoesNotExist:
             return Response(
                 {"detail": "分享不存在或无权访问"},
@@ -344,7 +401,7 @@ class NoteShareViewSet(viewsets.ViewSet):
     def access_logs(self, request, pk=None):
         """分享访问日志（按时间倒序分页）。"""
         try:
-            share = NoteShare.objects.get(id=pk, user=request.user)
+            share = NoteShare.objects.get(id=pk, user=get_mongo_user(request))
         except NoteShare.DoesNotExist:
             return Response(
                 {"detail": "分享不存在或无权访问"},
@@ -370,7 +427,7 @@ class NoteShareViewSet(viewsets.ViewSet):
     def reset_link(self, request, pk=None):
         """重置链接分享的分享码。"""
         try:
-            share = NoteShare.objects.get(id=pk, user=request.user)
+            share = NoteShare.objects.get(id=pk, user=get_mongo_user(request))
         except NoteShare.DoesNotExist:
             return Response(
                 {"detail": "分享不存在或无权访问"},

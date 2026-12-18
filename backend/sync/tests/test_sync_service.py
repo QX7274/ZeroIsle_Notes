@@ -167,22 +167,42 @@ class SyncServiceTests(unittest.TestCase):
         self.assertEqual(details[0]['resolution'], 'client_wins')
 
     def test_sync_deleted_docs(self):
-        """Test that documents marked for deletion are removed."""
+        """删除操作必须与 DRF DELETE 一致：软删除（保留回收站数据）。"""
         doc_id_to_delete = uuid.uuid4()
         deleted_docs = [{'_id': str(doc_id_to_delete), '_operation': 'delete'}]
 
-        self._set_bulk_result(deleted=1)
+        self._set_bulk_result(modified=1, matched=1)
 
         result = SyncService.sync_notes('test_user', deleted_docs)
 
         self.assertTrue(result['success'])
         self.assertEqual(result['data']['deleted'], 1)
+        self.assertEqual(result['data']['updated'], 0)
         self.mock_collection.bulk_write.assert_called_once()
         operations = self.mock_collection.bulk_write.call_args[0][0]
         self.assertEqual(len(operations), 1)
+        self.assertEqual(operations[0].__class__.__name__, 'UpdateOne')
+        self.assertEqual(operations[0]._filter, {'_id': doc_id_to_delete, 'user': 'test_user'})
+        set_fields = operations[0]._doc['$set']
+        self.assertTrue(set_fields['is_deleted'])
+        self.assertIsNotNone(set_fields['deleted_at'])
+        self.assertEqual(result['data']['details'][0]['status'], 'deleted')
+
+    def test_sync_permanent_delete_docs(self):
+        """回收站「彻底删除」是唯一允许硬删的同步操作。"""
+        doc_id_to_delete = uuid.uuid4()
+        docs = [{'_id': str(doc_id_to_delete), '_operation': 'permanent_delete'}]
+
+        self._set_bulk_result(deleted=1)
+
+        result = SyncService.sync_notes('test_user', docs)
+
+        self.assertTrue(result['success'])
+        self.assertEqual(result['data']['deleted'], 1)
+        operations = self.mock_collection.bulk_write.call_args[0][0]
         self.assertEqual(operations[0].__class__.__name__, 'DeleteOne')
         self.assertEqual(operations[0]._filter, {'_id': doc_id_to_delete, 'user': 'test_user'})
-        self.assertEqual(result['data']['details'][0]['status'], 'deleted')
+        self.assertEqual(result['data']['details'][0]['status'], 'permanently_deleted')
 
 
 if __name__ == '__main__':

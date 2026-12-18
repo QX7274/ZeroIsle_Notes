@@ -7,6 +7,19 @@ import React, { useState } from 'react';
 import { TouchableOpacity, Text, StyleSheet, ActivityIndicator, Alert } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { withPreviewMetadata, assignNoteWithPreviewMetadata } from '../../models/utils/notePreview';
+import { toRealmDate } from '../../utils/dateUtils';
+import { buildCanvasRecord } from '../../services/canvas/canvasRecord';
+
+// 按需加载 ToastHelper：SaveButton 会被多个单测直接 require，
+// 静态引入会在测试环境提前拉起 Redux store。
+const notifySaveSuccess = () => {
+  try {
+    const { showToast } = require('./ToastHelper');
+    showToast.success('内容已保存到本地');
+  } catch (e) {
+    console.warn('显示保存成功提示失败:', e);
+  }
+};
 
 const SaveButton = ({
   onSave,
@@ -28,11 +41,17 @@ const SaveButton = ({
       setIsSaving(true);
 
       // 执行保存操作
-      await onSave();
+      const result = await onSave();
 
-      // 显示成功提示
+      // 回调返回 {success:false} 也必须按失败处理（NA-CARD-02）：
+      // 旧实现只看是否抛错，调用方「返回失败对象」时仍会提示保存成功。
+      if (result && result.success === false) {
+        throw new Error(result.error || '保存失败');
+      }
+
+      // 显示成功提示（非阻塞 Toast，避免每次保存都弹模态框）
       if (showSuccessToast) {
-        Alert.alert('保存成功', '内容已保存到本地', [{ text: '确定' }]);
+        notifySaveSuccess();
       }
 
     } catch (error) {
@@ -67,6 +86,11 @@ const SaveButton = ({
       onPress={handleSave}
       disabled={isDisabled}
       activeOpacity={0.7}
+      hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+      accessibilityRole="button"
+      accessibilityLabel={text}
+      accessibilityState={{ disabled: isDisabled, busy: isLoading }}
+      testID="action.saveButton"
     >
       {isLoading ? (
         <ActivityIndicator
@@ -152,8 +176,8 @@ export const SaveUtils = {
         file_name: existingNote?.file_name || 'document.docx',
         file_uri: existingNote?.file_uri || `word://${documentId}`,
         uri: existingNote?.uri || `word://${documentId}`,
-        created_at: existingNote?.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: toRealmDate(existingNote?.created_at),
+        updated_at: toRealmDate(),
         is_synced: false,
         is_offline: true,
         imported: existingNote?.imported || false,
@@ -195,8 +219,8 @@ export const SaveUtils = {
         file_uri: existingNote?.file_uri || `pdf://${documentId}`,
         uri: existingNote?.uri || `pdf://${documentId}`,
         annotations: JSON.stringify(annotations),
-        created_at: existingNote?.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: toRealmDate(existingNote?.created_at),
+        updated_at: toRealmDate(),
         is_synced: false,
         is_offline: true,
         imported: existingNote?.imported || false,
@@ -237,8 +261,8 @@ export const SaveUtils = {
         file_name: existingNote?.file_name || 'document.md',
         file_uri: existingNote?.file_uri || `markdown://${documentId}`,
         uri: existingNote?.uri || `markdown://${documentId}`,
-        created_at: existingNote?.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: toRealmDate(existingNote?.created_at),
+        updated_at: toRealmDate(),
         is_synced: false,
         is_offline: true,
         imported: existingNote?.imported || false,
@@ -280,8 +304,8 @@ export const SaveUtils = {
         file_uri: existingNote?.file_uri || `powerpoint://${documentId}`,
         uri: existingNote?.uri || `powerpoint://${documentId}`,
         annotations: JSON.stringify(annotations),
-        created_at: existingNote?.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: toRealmDate(existingNote?.created_at),
+        updated_at: toRealmDate(),
         is_synced: false,
         is_offline: true,
         imported: existingNote?.imported || false,
@@ -318,11 +342,15 @@ export const SaveUtils = {
         console.warn('SaveUtils: infiniteCanvasStorage保存失败:', storageError);
       }
 
-      // 备用保存到通用存储
+      // 备用保存到运行时真实存在的 canvases schema（旧实现写的 InfiniteCanvas 未注册）
       try {
         const realm = await SaveUtils._getWritableRealm(realmService);
+        const record = buildCanvasRecord({
+          ...canvasData,
+          id: canvasData?.id || canvasId,
+        });
         realm.write(() => {
-          realm.create('InfiniteCanvas', canvasData);
+          realm.create('canvases', record, 'modified');
         });
         console.log('SaveUtils: 画布数据保存到realmService成功');
         saveSuccess = true;
@@ -351,7 +379,7 @@ export const SaveUtils = {
         id: noteId,
         content,
         type,
-        updated_at: new Date().toISOString(),
+        updated_at: toRealmDate(),
         is_synced: false,
         is_offline: true,
       };
@@ -378,7 +406,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 6,
-    minHeight: 28,
+    // UX-03：触控目标不小于 44dp（含 hitSlop 兜底）。
+    minHeight: 44,
+    minWidth: 44,
     justifyContent: 'center',
     alignItems: 'center',
     flexDirection: 'row',
@@ -396,7 +426,8 @@ const styles = StyleSheet.create({
   compactButton: {
     paddingHorizontal: 8,
     paddingVertical: 4,
-    minHeight: 24,
+    minHeight: 44,
+    minWidth: 44,
     borderRadius: 4,
   },
   compactText: {

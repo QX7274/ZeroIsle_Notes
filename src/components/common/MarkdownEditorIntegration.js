@@ -3,7 +3,8 @@
  * Provides a complete markdown editing solution with real-time preview
  */
 
-import React, { useState, useCallback, useMemo } from 'react';
+import { modalAnimationType } from '../../utils/motion';
+import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import {
   View,
   StyleSheet,
@@ -13,8 +14,8 @@ import {
   Alert,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
-import VirtualizedMarkdownEditor from './VirtualizedMarkdownEditor';
 import EnhancedMarkdownEditor from './EnhancedMarkdownEditor';
 
 /**
@@ -26,10 +27,10 @@ import EnhancedMarkdownEditor from './EnhancedMarkdownEditor';
  * @param {string} placeholder - Placeholder text
  * @param {boolean} showPreview - Whether to show preview
  * @param {string} viewMode - Initial view mode ('split', 'editor', 'preview')
- * @param {boolean} enablePerformanceMode - Use performance-optimized editor
  * @param {boolean} enableFullscreen - Allow fullscreen editing
  * @param {function} onSave - Save callback
  * @param {function} onCancel - Cancel callback
+ * @param {function} onSelectionChange - Selection callback (selection, text)，供协作光标上报
  */
 const MarkdownEditorIntegration = ({
   value = '',
@@ -39,23 +40,42 @@ const MarkdownEditorIntegration = ({
   placeholder = '开始输入 Markdown 内容...',
   showPreview = true,
   viewMode = 'split',
-  enablePerformanceMode = true,
   enableFullscreen = true,
   onSave,
   onCancel,
   onWikiLinkPress,
   onBlockReferencePress,
   onOpenBlockReferenceSearch,
+  onSelectionChange,
+  remoteCursors,
+  remoteSelections,
+  remoteCollaborators,
+  selfName,
 }) => {
   const { theme } = useTheme();
   const { colors, dimensions } = theme;
+  const insets = useSafeAreaInsets();
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [currentContent, setCurrentContent] = useState(value);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  // 最近一次“由本组件发出”的内容。父组件把同值回传时不算外部变化；
+  // 只有父组件写入不同值（版本恢复/撤销/加载另一篇）才覆盖编辑器。
+  const lastEmittedRef = useRef(value);
+
+  useEffect(() => {
+    if (value === lastEmittedRef.current) {
+      return;
+    }
+    lastEmittedRef.current = value;
+    setCurrentContent(value);
+    setHasUnsavedChanges(false);
+  }, [value]);
 
   // Handle content change
   const handleContentChange = useCallback((newContent) => {
+    lastEmittedRef.current = newContent;
     setCurrentContent(newContent);
     setHasUnsavedChanges(newContent !== value);
 
@@ -65,12 +85,26 @@ const MarkdownEditorIntegration = ({
   }, [value, onChange]);
 
   // Handle save
-  const handleSave = useCallback(() => {
-    if (onSave) {
-      onSave(currentContent);
-      setHasUnsavedChanges(false);
+  // NA-EDIT-21：必须等待父组件的保存结果再清脏。父组件返回 false 或抛错时
+  // 保留「未保存」状态，避免界面显示已保存、实际写入失败。
+  const handleSave = useCallback(async () => {
+    if (!onSave || isSaving) {
+      return;
     }
-  }, [currentContent, onSave]);
+    const snapshot = currentContent;
+    setIsSaving(true);
+    try {
+      const result = await onSave(snapshot);
+      if (result === false) {
+        return;
+      }
+      setHasUnsavedChanges(false);
+    } catch (error) {
+      // 保存失败由父组件展示错误；这里只保留脏状态，等待重试。
+    } finally {
+      setIsSaving(false);
+    }
+  }, [currentContent, isSaving, onSave]);
 
   // Handle cancel
   const handleCancel = useCallback(() => {
@@ -115,6 +149,9 @@ const MarkdownEditorIntegration = ({
         <TouchableOpacity
           style={styles.actionButton}
           onPress={toggleFullscreen}
+          accessibilityRole="button"
+          accessibilityLabel={isFullscreen ? '退出全屏编辑' : '进入全屏编辑'}
+          testID="action.markdownEditor.fullscreen"
         >
           <Icon
             name={isFullscreen ? 'fullscreen-exit' : 'fullscreen'}
@@ -128,7 +165,14 @@ const MarkdownEditorIntegration = ({
         <TouchableOpacity
           style={[styles.actionButton, hasUnsavedChanges && styles.saveButton]}
           onPress={handleSave}
-          disabled={!hasUnsavedChanges}
+          disabled={!hasUnsavedChanges || isSaving}
+          accessibilityRole="button"
+          accessibilityLabel="保存 Markdown 编辑内容"
+          accessibilityState={{
+            disabled: !hasUnsavedChanges || isSaving,
+            busy: isSaving,
+          }}
+          testID="action.markdownEditor.save"
         >
           <Icon
             name="save"
@@ -142,6 +186,9 @@ const MarkdownEditorIntegration = ({
         <TouchableOpacity
           style={styles.actionButton}
           onPress={handleCancel}
+          accessibilityRole="button"
+          accessibilityLabel="取消 Markdown 编辑"
+          testID="action.markdownEditor.cancel"
         >
           <Icon name="close" size={20} color={colors.text} />
         </TouchableOpacity>
@@ -149,16 +196,18 @@ const MarkdownEditorIntegration = ({
     </View>
   ), [
     enableFullscreen, isFullscreen, toggleFullscreen, colors,
-    onSave, handleSave, hasUnsavedChanges,
+    onSave, handleSave, hasUnsavedChanges, isSaving,
     onCancel, handleCancel, styles,
   ]);
 
   // Render editor content
+  // NA-EDIT-10/12：统一使用 EnhancedMarkdownEditor（单个 multiline TextInput +
+  // MarkdownToolbar）。此前的分块编辑器忽略只读/预览等 props，且逐行输入在
+  // 中文输入法、粘贴多行与跨行光标下体验差，已删除，避免两条编辑器分叉。
   const EditorContent = useMemo(() => {
-    const Editor = enablePerformanceMode ? VirtualizedMarkdownEditor : EnhancedMarkdownEditor;
     return (
       <View style={styles.editorContainer}>
-        <Editor
+        <EnhancedMarkdownEditor
           value={currentContent}
           onChange={handleContentChange}
           readOnly={readOnly}
@@ -169,12 +218,18 @@ const MarkdownEditorIntegration = ({
           onWikiLinkPress={onWikiLinkPress}
           onBlockReferencePress={onBlockReferencePress}
           onOpenBlockReferenceSearch={onOpenBlockReferenceSearch}
+          onSelectionChange={onSelectionChange}
+          remoteCursors={remoteCursors}
+          remoteSelections={remoteSelections}
+          remoteCollaborators={remoteCollaborators}
+          selfName={selfName}
         />
       </View>
     );
   }, [
-    enablePerformanceMode, currentContent, handleContentChange, readOnly,
+    currentContent, handleContentChange, readOnly,
     placeholder, showPreview, viewMode, styles, onWikiLinkPress, onBlockReferencePress, onOpenBlockReferenceSearch,
+    onSelectionChange, remoteCursors, remoteSelections, remoteCollaborators, selfName,
   ]);
 
   // Render in fullscreen modal if enabled
@@ -182,12 +237,19 @@ const MarkdownEditorIntegration = ({
     return (
       <Modal
         visible={true}
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         presentationStyle="fullScreen"
         onRequestClose={toggleFullscreen}
       >
         <View style={styles.fullscreenContainer}>
-          <View style={styles.fullscreenHeader}>
+          <View
+            style={[
+              styles.fullscreenHeader,
+              // 刘海屏用真实状态栏高度；测试/无 Provider（insets=0）回落旧 50。
+              { paddingTop: Math.max(insets?.top || 0, 50) },
+            ]}
+            testID="state.markdownEditor.fullscreen"
+          >
             <Text style={styles.fullscreenTitle}>Markdown 编辑器</Text>
             {ActionButtons}
           </View>

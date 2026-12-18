@@ -1,4 +1,5 @@
 import api from './authService';
+import { downloadUrlWithAuth } from './downloadService';
 
 // 获取仪表盘数据
 export const getDashboardData = async () => {
@@ -48,7 +49,18 @@ export const getSystemAnalytics = async (params) => {
 export const getReports = async (params) => {
   try {
     const response = await api.get('/analytics/reports/', { params });
-    return response.data;
+    const payload = response.data || {};
+    // AUD-H-007 关联缺陷：页面按 {data,total} 消费，而此方法此前原样返回
+    // DRF 分页对象 {count,results}，导致报表列表恒为空、总数恒为 0。
+    if (Array.isArray(payload)) {
+      return { data: payload, total: payload.length, raw: payload };
+    }
+    return {
+      ...payload,
+      data: payload.results || [],
+      total: payload.count || 0,
+      raw: payload,
+    };
   } catch (error) {
     console.error('获取报表列表错误:', error);
     throw error;
@@ -77,15 +89,26 @@ export const generateReport = async (reportData) => {
   }
 };
 
+// 删除报表
+export const deleteReport = async (reportId) => {
+  try {
+    // AUD-H-007：页面此前只弹「已删除」，从未调用接口。
+    const response = await api.delete(`/analytics/reports/${reportId}/`);
+    return response.data;
+  } catch (error) {
+    console.error('删除报表错误:', error);
+    throw error;
+  }
+};
+
 // 导出报表
 export const exportReport = async (reportId, format = 'csv') => {
   try {
-    // 构建URL
-    const url = `/api/analytics/reports/${reportId}/export/?format=${format}`;
-    
-    // 打开新窗口下载
-    window.open(url, '_blank');
-    
+    // AUD-H-006：window.open 不带鉴权头，导出接口必 401；改为 blob 下载。
+    await downloadUrlWithAuth(
+      `/analytics/reports/${reportId}/export/?format=${format}`,
+      `report-${reportId}.${format}`
+    );
     return { status: 'success' };
   } catch (error) {
     console.error('导出报表错误:', error);
@@ -122,6 +145,43 @@ export const generateReportFromTemplate = async (templateId, reportData) => {
     return response.data;
   } catch (error) {
     console.error('使用模板生成报表错误:', error);
+    throw error;
+  }
+};
+
+// 创建报表模板
+export const createReportTemplate = async (templateData) => {
+  try {
+    // AUD-H-007：模板新建此前只弹成功提示，没有真实请求。
+    const response = await api.post('/analytics/templates/', templateData);
+    return response.data;
+  } catch (error) {
+    console.error('创建报表模板错误:', error);
+    throw error;
+  }
+};
+
+// 更新报表模板
+export const updateReportTemplate = async (templateId, templateData) => {
+  try {
+    const response = await api.put(
+      `/analytics/templates/${templateId}/`,
+      templateData
+    );
+    return response.data;
+  } catch (error) {
+    console.error('更新报表模板错误:', error);
+    throw error;
+  }
+};
+
+// 删除报表模板
+export const deleteReportTemplate = async (templateId) => {
+  try {
+    const response = await api.delete(`/analytics/templates/${templateId}/`);
+    return response.data;
+  } catch (error) {
+    console.error('删除报表模板错误:', error);
     throw error;
   }
 };

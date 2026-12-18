@@ -2,6 +2,7 @@
  * 标签选择器组件
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -16,6 +17,7 @@ import {
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
 import { dimensions } from '../../utils/constants/dimensions';
+import ModalKeyboardAvoider from './ModalKeyboardAvoider';
 
 /**
  * 标签选择器组件
@@ -52,14 +54,15 @@ const TagSelector = ({
 
   // 过滤标签
   const filteredTags = availableTags.filter(tag =>
-    tag.name.toLowerCase().includes(searchQuery.toLowerCase())
+    String(tag?.name || '').toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   // 切换标签选择状态
   const toggleTag = (tag) => {
+    const tagId = tag.id != null ? tag.id : tag.name;
     let newSelectedTags;
-    if (localSelectedTags.some(t => t.id === tag.id)) {
-      newSelectedTags = localSelectedTags.filter(t => t.id !== tag.id);
+    if (localSelectedTags.some(t => (t.id != null ? t.id : t.name) === tagId)) {
+      newSelectedTags = localSelectedTags.filter(t => (t.id != null ? t.id : t.name) !== tagId);
     } else {
       newSelectedTags = [...localSelectedTags, tag];
     }
@@ -68,7 +71,7 @@ const TagSelector = ({
 
   // 移除标签
   const removeTag = (tagId) => {
-    const newTags = localSelectedTags.filter(tag => tag.id !== tagId);
+    const newTags = localSelectedTags.filter(tag => (tag.id != null ? tag.id : tag.name) !== tagId);
     setLocalSelectedTags(newTags);
     if (onTagsChange) {
       onTagsChange(newTags);
@@ -81,7 +84,11 @@ const TagSelector = ({
 
     if (onCreateTag) {
       onCreateTag(newTagName.trim())
-        .then(newTag => {
+        .then(result => {
+          const created = result && result.data ? result.data : result;
+          const newTag = created && created.name
+            ? { ...created, id: created.id != null ? created.id : created.name }
+            : { id: newTagName.trim(), name: newTagName.trim() };
           const updatedTags = [...localSelectedTags, newTag];
           setLocalSelectedTags(updatedTags);
           if (onTagsChange) {
@@ -105,11 +112,15 @@ const TagSelector = ({
 
   // 渲染标签项
   const renderTagItem = ({ item }) => {
-    const isSelected = localSelectedTags.some(tag => tag.id === item.id);
+    const isSelected = localSelectedTags.some(tag => (tag.id != null ? tag.id : tag.name) === (item.id != null ? item.id : item.name));
     return (
       <TouchableOpacity
         style={[dynamicStyles.tagItem, isSelected && dynamicStyles.selectedTagItem]}
         onPress={() => toggleTag(item)}
+        accessibilityRole="button"
+        accessibilityState={{ selected: isSelected }}
+        accessibilityLabel={`标签 ${item.name}`}
+        testID={`item.tagSelector.${item.id != null ? item.id : item.name}`}
       >
         <Text style={[dynamicStyles.tagItemText, isSelected && dynamicStyles.selectedTagItemText]}>
           {item.name}
@@ -131,11 +142,14 @@ const TagSelector = ({
         contentContainerStyle={dynamicStyles.selectedTagsContent}
       >
         {localSelectedTags.map(tag => (
-          <View key={tag.id} style={dynamicStyles.selectedTag}>
+          <View key={tag.id != null ? tag.id : tag.name} style={dynamicStyles.selectedTag}>
             <Text style={dynamicStyles.selectedTagText}>{tag.name}</Text>
             <TouchableOpacity
               style={dynamicStyles.removeTagButton}
-              onPress={() => removeTag(tag.id)}
+              onPress={() => removeTag(tag.id != null ? tag.id : tag.name)}
+              accessibilityRole="button"
+              accessibilityLabel={`移除标签 ${tag.name}`}
+              testID={`action.tagSelector.remove.${tag.id != null ? tag.id : tag.name}`}
             >
               <Icon name="close" size={14} color={colors.white} />
             </TouchableOpacity>
@@ -144,6 +158,9 @@ const TagSelector = ({
         <TouchableOpacity
           style={dynamicStyles.addTagButton}
           onPress={() => setIsModalVisible(true)}
+          accessibilityRole="button"
+          accessibilityLabel="添加标签"
+          testID="action.tagSelector.open"
         >
           <Icon name="add" size={20} color={colors.primary} />
           <Text style={dynamicStyles.addTagText}>添加标签</Text>
@@ -153,17 +170,23 @@ const TagSelector = ({
       {/* 标签选择模态框 */}
       <Modal
         visible={isModalVisible}
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         transparent={true}
         onRequestClose={() => setIsModalVisible(false)}
       >
-        <View style={dynamicStyles.modalContainer}>
+        <ModalKeyboardAvoider
+          style={dynamicStyles.modalContainer}
+          testID="overlay.tagSelector"
+        >
           <View style={dynamicStyles.modalContent}>
             <View style={dynamicStyles.modalHeader}>
               <Text style={dynamicStyles.modalTitle}>选择标签</Text>
               <TouchableOpacity
                 onPress={() => setIsModalVisible(false)}
                 style={dynamicStyles.closeButton}
+                accessibilityRole="button"
+                accessibilityLabel="关闭标签选择"
+                testID="action.tagSelector.close"
               >
                 <Icon name="close" size={24} color={colors.text} />
               </TouchableOpacity>
@@ -183,10 +206,16 @@ const TagSelector = ({
             <FlatList
               data={filteredTags}
               renderItem={renderTagItem}
-              keyExtractor={item => item.id.toString()}
+              keyExtractor={item => String(item.id != null ? item.id : item.name || '')}
               style={dynamicStyles.tagList}
               contentContainerStyle={dynamicStyles.tagListContent}
               numColumns={2}
+              keyboardShouldPersistTaps="handled"
+              ListEmptyComponent={
+                <View style={dynamicStyles.emptyContainer}>
+                  <Text style={dynamicStyles.emptyText}>还没有可用标签</Text>
+                </View>
+              }
             />
 
             {canCreate && (
@@ -197,11 +226,16 @@ const TagSelector = ({
                   value={newTagName}
                   onChangeText={setNewTagName}
                   placeholderTextColor={colors.textLight}
+                  testID="input.tagSelector.newTag"
                 />
                 <TouchableOpacity
                   style={[dynamicStyles.createTagButton, !newTagName.trim() && dynamicStyles.disabledButton]}
                   onPress={handleCreateTag}
                   disabled={!newTagName.trim()}
+                  accessibilityRole="button"
+                  accessibilityLabel="创建新标签"
+                  accessibilityState={{ disabled: !newTagName.trim() }}
+                  testID="action.tagSelector.create"
                 >
                   <Text style={dynamicStyles.createTagButtonText}>创建</Text>
                 </TouchableOpacity>
@@ -211,11 +245,14 @@ const TagSelector = ({
             <TouchableOpacity
               style={dynamicStyles.confirmButton}
               onPress={confirmSelection}
+              accessibilityRole="button"
+              accessibilityLabel="确认标签选择"
+              testID="action.tagSelector.confirm"
             >
               <Text style={dynamicStyles.confirmButtonText}>确认</Text>
             </TouchableOpacity>
           </View>
-        </View>
+        </ModalKeyboardAvoider>
       </Modal>
     </View>
   );
@@ -337,6 +374,15 @@ const getStyles = (colors) => ({
   },
   checkIcon: {
     marginLeft: dimensions.spacing.small,
+  },
+  emptyContainer: {
+    width: '100%',
+    paddingVertical: dimensions.spacing.large,
+    alignItems: 'center',
+  },
+  emptyText: {
+    color: colors.textSecondary,
+    fontSize: 14,
   },
   createTagContainer: {
     flexDirection: 'row',

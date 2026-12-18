@@ -17,7 +17,6 @@ import {
   NativeModules,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useTheme } from '../../context/ThemeContext';
 import { useDispatch, useSelector } from 'react-redux';
 import {
@@ -35,6 +34,7 @@ import nativeAudioService from '../../services/audio/nativeAudioService';
 import RNFS from 'react-native-fs';
 import SearchSuggestions from './SearchSuggestions';
 import SearchHistory from './SearchHistory';
+import { loadSearchHistory } from '../../services/search/searchHistoryStore';
 import ScreenHeaderBackButton from '../common/ScreenHeaderBackButton';
 import debugLog, { reportDebugLogBridgeState } from '../../native/debugLog';
 
@@ -96,28 +96,29 @@ const MultiModalSearch = ({
   const nativeDebugLogType = typeof nativeDebugModule?.log;
   const hasNativeDebugModule = !!nativeDebugModule;
 
-  // 加载搜索历史
+  // 加载搜索历史：与 SearchHistory 面板共用 Realm StorageItem（NA-SEARCH-09），
+  // 不再读一个从来没有人写入的 AsyncStorage key。
   useEffect(() => {
-    const loadSearchHistory = async () => {
+    let cancelled = false;
+    const restoreSearchHistory = async () => {
       try {
-        // 从本地存储加载真实搜索历史
-        const historyKey = 'search_history';
-        const storedHistory = await AsyncStorage.getItem(historyKey);
-
-        if (storedHistory) {
-          const parsedHistory = JSON.parse(storedHistory);
-          setSearchHistory(parsedHistory.slice(0, 10)); // 最多显示10条
-        } else {
-          setSearchHistory([]);
+        const storedHistory = await loadSearchHistory(searchScope, 10);
+        if (!cancelled) {
+          setSearchHistory(storedHistory);
         }
       } catch (loadHistoryError) {
-        console.error('加载搜索历史失败:', loadHistoryError);
-        setSearchHistory([]);
+        if (!cancelled) {
+          console.error('加载搜索历史失败:', loadHistoryError);
+          setSearchHistory([]);
+        }
       }
     };
 
-    loadSearchHistory();
-  }, []);
+    restoreSearchHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [searchScope]);
 
   // 保存搜索历史
   // 引用
@@ -348,6 +349,8 @@ const MultiModalSearch = ({
         // 将搜索结果传递给回调函数，包含跳转功能
         onSearch?.(results, searchQuery, {
           isLocalSearch: true,
+          // 多模态搜索固定查本地 Realm/Redux，结果页据此显示「本地搜索」标记（NA-SEARCH-06）。
+          isOfflineSearch: true,
           searchMode: reduxSearchMode,
           searchScope: searchScope,
           hasResults,
@@ -365,6 +368,20 @@ const MultiModalSearch = ({
           mode: reduxSearchMode,
           scope: searchScope,
         }));
+
+        // 立即刷新弹层内的「最近搜索」快照；落盘由 reducer 异步完成。
+        setSearchHistory(prev => {
+          const next = [
+            {
+              query: searchQuery,
+              mode: reduxSearchMode,
+              scope: searchScope,
+              timestamp: new Date().toISOString(),
+            },
+            ...prev.filter(item => item.query !== searchQuery),
+          ];
+          return next.slice(0, 10);
+        });
       }
     } catch (err) {
       setLocalError(err.message || '搜索失败');
@@ -722,6 +739,9 @@ const MultiModalSearch = ({
         ]}
         onPress={isListening ? stopVoiceRecognition : startVoiceRecognition}
         disabled={isLoading}
+        accessibilityRole="button"
+        accessibilityLabel={isListening ? '停止语音输入' : '开始语音输入'}
+        accessibilityState={{ disabled: isLoading, busy: isLoading }}
       >
         {isLoading ? (
           <ActivityIndicator size="small" color="#FFFFFF" />
@@ -737,6 +757,9 @@ const MultiModalSearch = ({
             testID="action.search.modal.voice.play"
             style={[styles.playButton, { backgroundColor: colors.primary }]}
             onPress={isPlaying ? stopPlaying : playRecording}
+            accessibilityRole="button"
+            accessibilityLabel={isPlaying ? '停止播放录音' : '播放录音'}
+            accessibilityState={{ selected: isPlaying }}
           >
             <Icon
               name={isPlaying ? 'pause' : 'play-arrow'}
@@ -787,6 +810,8 @@ const MultiModalSearch = ({
             testID="action.search.modal.image.clear"
             style={[styles.removeImageButton, { backgroundColor: colors.error }]}
             onPress={() => setSelectedImage(null)}
+            accessibilityRole="button"
+            accessibilityLabel="清除已选图片"
           >
             <Icon name="close" size={20} color="#FFFFFF" />
           </TouchableOpacity>
@@ -804,6 +829,9 @@ const MultiModalSearch = ({
             ]}
             onPress={handleSearch}
             disabled={isLoading}
+            accessibilityRole="button"
+            accessibilityLabel="以图搜索"
+            accessibilityState={{ disabled: isLoading, busy: isLoading }}
           >
             {isLoading ? (
               <ActivityIndicator size="small" color="#FFFFFF" />
@@ -908,6 +936,9 @@ const MultiModalSearch = ({
               ]}
               onPress={() => switchSearchMode(mode)}
               disabled={isLoading}
+              accessibilityRole="tab"
+              accessibilityLabel={mode === 'text' ? '文字搜索' : mode === 'voice' ? '语音搜索' : '图片搜索'}
+              accessibilityState={{ selected: reduxSearchMode === mode, disabled: isLoading }}
             >
               <Icon
                 name={

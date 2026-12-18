@@ -1,6 +1,7 @@
 #import "AppDelegate.h"
 
 #import <React/RCTBundleURLProvider.h>
+#import <React/RCTLinkingManager.h>
 // RCTViewManager 在下面 extraViewManagersForBridge: 的返回类型里用到了；
 // 之前靠间接包含侥幸编过，当前配置下会报 "no type or protocol named 'RCTViewManager'"，显式引入即可。
 #import <React/RCTViewManager.h>
@@ -23,6 +24,15 @@
   center.delegate = self;
 
   return [super application:application didFinishLaunchingWithOptions:launchOptions];
+}
+
+// NA-SHARE-06：自定义 scheme（zeroisle://share/<code>）交给 RN Linking，
+// 由 NavigationContainer 的 linking 配置打开 SharedNote。
+- (BOOL)application:(UIApplication *)application
+            openURL:(NSURL *)url
+            options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options
+{
+  return [RCTLinkingManager application:application openURL:url options:options];
 }
 
 // 注册原生模块 - 使用正确的注册方式

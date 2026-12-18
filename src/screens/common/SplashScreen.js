@@ -4,6 +4,7 @@
  */
 import React, { useState, useEffect, useRef } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Image, Animated, Dimensions } from 'react-native';
+import { getReduceMotionEnabled, motionDuration } from '../../utils/motion';
 
 const { width: screenWidth } = Dimensions.get('window');
 const SPLASH_STAGES = [
@@ -26,49 +27,59 @@ const SplashScreen = ({ onComplete }) => {
   const pulseRef = useRef();
 
   useEffect(() => {
-    // 启动淡入动画
-    Animated.timing(fadeAnim, {
-      toValue: 1,
-      duration: 800,
-      useNativeDriver: true,
-    }).start();
+    const reduceMotion = getReduceMotionEnabled();
 
-    // Logo缩放动画
-    Animated.spring(scaleAnim, {
-      toValue: 1,
-      tension: 50,
-      friction: 8,
-      useNativeDriver: true,
-    }).start();
+    if (reduceMotion) {
+      // NA-UX-22：减弱动态时直接落到终态，不播放淡入/缩放/滑入/脉冲。
+      fadeAnim.setValue(1);
+      scaleAnim.setValue(1);
+      slideAnim.setValue(0);
+      pulseAnim.setValue(1);
+    } else {
+      // 启动淡入动画
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 800,
+        useNativeDriver: true,
+      }).start();
 
-    // 文本滑入动画
-    Animated.timing(slideAnim, {
-      toValue: 0,
-      duration: 600,
-      delay: 200,
-      useNativeDriver: true,
-    }).start();
+      // Logo缩放动画
+      Animated.spring(scaleAnim, {
+        toValue: 1,
+        tension: 50,
+        friction: 8,
+        useNativeDriver: true,
+      }).start();
 
-    // 脉冲动画
-    const createPulseAnimation = () => {
-      return Animated.loop(
-        Animated.sequence([
-          Animated.timing(pulseAnim, {
-            toValue: 1.05,
-            duration: 1500,
-            useNativeDriver: true,
-          }),
-          Animated.timing(pulseAnim, {
-            toValue: 1,
-            duration: 1500,
-            useNativeDriver: true,
-          }),
-        ])
-      );
-    };
+      // 文本滑入动画
+      Animated.timing(slideAnim, {
+        toValue: 0,
+        duration: 600,
+        delay: 200,
+        useNativeDriver: true,
+      }).start();
 
-    pulseRef.current = createPulseAnimation();
-    pulseRef.current.start();
+      // 脉冲动画
+      const createPulseAnimation = () => {
+        return Animated.loop(
+          Animated.sequence([
+            Animated.timing(pulseAnim, {
+              toValue: 1.05,
+              duration: 1500,
+              useNativeDriver: true,
+            }),
+            Animated.timing(pulseAnim, {
+              toValue: 1,
+              duration: 1500,
+              useNativeDriver: true,
+            }),
+          ])
+        );
+      };
+
+      pulseRef.current = createPulseAnimation();
+      pulseRef.current.start();
+    }
 
     let isCancelled = false;
 
@@ -102,7 +113,7 @@ const SplashScreen = ({ onComplete }) => {
           // 更新进度条动画
           Animated.timing(progressAnim, {
             toValue: currentProgress,
-            duration: 100,
+            duration: motionDuration(100),
             useNativeDriver: false,
           }).start();
         }, 50);
@@ -119,12 +130,12 @@ const SplashScreen = ({ onComplete }) => {
       Animated.parallel([
         Animated.timing(fadeAnim, {
           toValue: 0,
-          duration: 500,
+          duration: motionDuration(500),
           useNativeDriver: true,
         }),
         Animated.timing(scaleAnim, {
           toValue: 0.9,
-          duration: 500,
+          duration: motionDuration(500),
           useNativeDriver: true,
         }),
       ]).start(() => {

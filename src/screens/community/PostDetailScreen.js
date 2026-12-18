@@ -16,7 +16,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { Button } from '../../components/common';
+import { Button, ScreenState } from '../../components/common';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { SPACING } from '../../utils/constants/dimensions';
 import {
@@ -38,6 +38,7 @@ import {
   setIsAuthenticated,
   setUserInfo,
 } from '../../redux/slices/authSlice';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 /**
  * 社区帖子详情屏幕
@@ -287,10 +288,23 @@ const PostDetailScreen = ({ route, navigation }) => {
       <View style={styles.headerRight}>
         {post ? (
           <>
-            <TouchableOpacity onPress={handleBookmark} style={styles.headerButton} testID="action.community.postDetail.bookmark">
+            <TouchableOpacity
+              onPress={handleBookmark}
+              style={styles.headerButton}
+              accessibilityRole="button"
+              accessibilityLabel={bookmarked ? '取消收藏' : '收藏'}
+              accessibilityState={{ selected: Boolean(bookmarked) }}
+              testID="action.community.postDetail.bookmark"
+            >
               <Icon name={bookmarked ? 'bookmark' : 'bookmark-border'} size={22} color={bookmarked ? theme.primary : theme.text} />
             </TouchableOpacity>
-            <TouchableOpacity onPress={handleShare} style={styles.headerButton} testID="action.community.postDetail.share">
+            <TouchableOpacity
+              onPress={handleShare}
+              style={styles.headerButton}
+              accessibilityRole="button"
+              accessibilityLabel="分享帖子"
+              testID="action.community.postDetail.share"
+            >
               <Icon name="share" size={22} color={theme.text} />
             </TouchableOpacity>
           </>
@@ -314,15 +328,40 @@ const PostDetailScreen = ({ route, navigation }) => {
   }
 
   if (!post) {
+    const errorMessage = typeof error === 'string' ? error : error?.message || '';
+    const isNotFound = /不存在|删除|404/.test(errorMessage);
+    const isLoadError = Boolean(error) && !isNotFound;
+
     return (
-      <View style={[styles.container, { backgroundColor: theme.background }]} testID="state.community.postDetail.empty">
+      <View
+        style={[styles.container, { backgroundColor: theme.background }]}
+        testID={isLoadError ? undefined : 'state.community.postDetail.empty'}
+      >
         {renderHeader()}
         <View style={styles.emptyStateContainer}>
-          <View style={[styles.emptyStateCard, styles.glassBlock, { borderColor: `${theme.primary}18` }]}>
-            <Icon name="error" size={64} color={theme.error} />
-            <Text style={[styles.errorText, { color: theme.text }]}>帖子不存在或已被删除</Text>
-            <Button title="返回" onPress={() => navigation.goBack()} type="primary" style={styles.backButton} />
-          </View>
+          {isLoadError ? (
+            <>
+              <ScreenState
+                status="error"
+                scope="community.postDetail"
+                title="帖子加载失败"
+                message={errorMessage || '请稍后重试'}
+                onRetry={loadPostData}
+              />
+              <Button
+                title="返回"
+                onPress={() => navigation.goBack()}
+                type="primary"
+                style={styles.backButton}
+              />
+            </>
+          ) : (
+            <View style={[styles.emptyStateCard, styles.glassBlock, { borderColor: `${theme.primary}18` }]}>
+              <Icon name="error" size={64} color={theme.error} />
+              <Text style={[styles.errorText, { color: theme.text }]}>帖子不存在或已被删除</Text>
+              <Button title="返回" onPress={() => navigation.goBack()} type="primary" style={styles.backButton} />
+            </View>
+          )}
         </View>
       </View>
     );
@@ -506,7 +545,12 @@ const PostDetailScreen = ({ route, navigation }) => {
                   {replyTarget.content}
                 </Text>
               </View>
-              <TouchableOpacity onPress={handleCancelReply} testID="action.community.postDetail.cancelReply">
+              <TouchableOpacity
+                onPress={handleCancelReply}
+                accessibilityRole="button"
+                accessibilityLabel="取消回复"
+                testID="action.community.postDetail.cancelReply"
+              >
                 <Icon name="close" size={18} color={theme.textSecondary} />
               </TouchableOpacity>
             </View>
@@ -532,6 +576,9 @@ const PostDetailScreen = ({ route, navigation }) => {
               style={[styles.commentSubmitButton, { backgroundColor: commentText.trim() ? theme.primary : theme.disabled }]}
               onPress={handleSubmitComment}
               disabled={!commentText.trim() || submittingComment}
+              accessibilityRole="button"
+              accessibilityLabel="发送评论"
+              accessibilityState={{ disabled: !commentText.trim() || submittingComment, busy: submittingComment }}
               testID="action.community.postDetail.submitComment"
             >
               {submittingComment ? <ActivityIndicator size="small" color="#FFF" /> : <Icon name="send" size={20} color="#FFFFFF" />}
@@ -725,4 +772,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default PostDetailScreen;
+export default withHorizontalSafeArea(PostDetailScreen);

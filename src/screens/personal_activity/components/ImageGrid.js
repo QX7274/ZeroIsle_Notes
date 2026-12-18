@@ -28,7 +28,11 @@ const ImageGrid = ({ images, onImagePress }) => {
       const singleImageSize = containerWidth * 0.6;
       const uri = normalizeUri(images[0]);
       return (
-        <TouchableOpacity onPress={() => onImagePress(0)}>
+        <TouchableOpacity
+          onPress={() => onImagePress(0)}
+          accessibilityRole="button"
+          accessibilityLabel="查看图片 1"
+        >
           <Image source={{ uri }} style={[styles.image, { width: singleImageSize, height: singleImageSize }]} />
         </TouchableOpacity>
       );
@@ -42,7 +46,12 @@ const ImageGrid = ({ images, onImagePress }) => {
                 {images.map((img, index) => {
                   const uri = normalizeUri(img);
                   return (
-                    <TouchableOpacity key={index} onPress={() => onImagePress(index)}>
+                    <TouchableOpacity
+                      key={index}
+                      onPress={() => onImagePress(index)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`查看图片 ${index + 1}`}
+                    >
                         <Image source={{ uri }} style={[styles.image, { width: imageSize, height: imageSize, margin: GRID_GAP / 2 }]} />
                     </TouchableOpacity>
                   );
@@ -58,7 +67,12 @@ const ImageGrid = ({ images, onImagePress }) => {
         {images.map((img, index) => {
           const uri = normalizeUri(img);
           return (
-            <TouchableOpacity key={index} onPress={() => onImagePress(index)}>
+            <TouchableOpacity
+              key={index}
+              onPress={() => onImagePress(index)}
+              accessibilityRole="button"
+              accessibilityLabel={`查看图片 ${index + 1}`}
+            >
               <Image source={{ uri }} style={[styles.image, { width: imageSize, height: imageSize, margin: GRID_GAP / 2 }]} />
             </TouchableOpacity>
           );

@@ -1487,9 +1487,19 @@ public class NativePDFView extends FrameLayout {
                 }
                 // 手写笔继续绘制
                 switch (action) {
-                case MotionEvent.ACTION_MOVE:
-                        continueDrawing(event.getX(), event.getY());
+                case MotionEvent.ACTION_MOVE: {
+                    // 与 iOS coalescedTouches 对齐：把一帧内的历史采样点按各自时间/压感喂给笔迹。
+                    int historySize = event.getHistorySize();
+                    for (int h = 0; h < historySize; h++) {
+                        lastPressure = event.getHistoricalPressure(0, h);
+                        continueDrawing(
+                                event.getHistoricalX(0, h),
+                                event.getHistoricalY(0, h));
+                    }
+                    lastPressure = event.getPressure();
+                    continueDrawing(event.getX(), event.getY());
                     return true;
+                }
 
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:

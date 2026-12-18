@@ -7,6 +7,11 @@ jest.mock('../apiClient', () => ({
   default: {get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn()},
 }));
 
+// categoryApi 增加离线回退后，在线用例需要显式声明在线，避免落到本地适配器。
+jest.mock('../../network/networkService', () => ({
+  networkService: {isOnline: jest.fn(() => true)},
+}));
+
 const api = require('../apiClient').default;
 const categoryApi = require('../categoryApi');
 const reminderApi = require('../reminderApi');

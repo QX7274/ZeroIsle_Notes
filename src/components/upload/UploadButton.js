@@ -7,6 +7,7 @@
  * 且其依赖的 uploadService 已改为废弃抛错桩。保留仅为历史引用；不要在新功能中使用。
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -23,6 +24,7 @@ import { useTheme } from '../../context/ThemeContext'; // Use consistent ThemeCo
 import uploadService from '../../services/upload';
 import { networkService } from '../../services/network';
 import { SPACING, RADIUS, ELEVATION, SIZE, BORDER } from '../../theme/tokens';
+import { showToast } from '../common/ToastHelper';
 
 const UploadButton = ({
   collection,
@@ -103,7 +105,7 @@ const UploadButton = ({
               try {
                 const result = await uploadService.uploadData(collection, id, data, false);
                 if (result.success) {
-                  Alert.alert('成功', '数据已添加到上传队列');
+                  showToast.success('数据已添加到上传队列');
                   await loadUploadQueue();
                   if (onSuccess) {onSuccess(result);}
                 } else {
@@ -125,7 +127,7 @@ const UploadButton = ({
     try {
       const result = await uploadService.uploadData(collection, id, data, true);
       if (result.success) {
-        Alert.alert('成功', '数据上传成功');
+        showToast.success('数据上传成功');
         await loadUploadQueue();
         if (onSuccess) {onSuccess(result);}
       } else {
@@ -151,7 +153,7 @@ const UploadButton = ({
     try {
       const result = await uploadService.processUploadQueue();
       if (result.success) {
-        Alert.alert('成功', `成功处理 ${result.succeeded} 项，失败 ${result.failed} 项`);
+        showToast.success(`成功处理 ${result.succeeded} 项，失败 ${result.failed} 项`);
         await loadUploadQueue();
       } else {
         Alert.alert('错误', getErrorMessage(result, '处理上传队列失败'));
@@ -193,6 +195,8 @@ const UploadButton = ({
       <TouchableOpacity
         style={styles.queueItemRemove}
         onPress={() => handleRemoveQueueItem(item.id)}
+        accessibilityRole="button"
+        accessibilityLabel="从上传队列移除"
       >
         <Icon name="close" size={SIZE.icon.sm} color={colors.text} />
       </TouchableOpacity>
@@ -234,7 +238,7 @@ const UploadButton = ({
       <Modal
         visible={modalVisible}
         transparent={true}
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         onRequestClose={() => setModalVisible(false)}
       >
         <View style={styles.modalContainer}>
@@ -243,7 +247,11 @@ const UploadButton = ({
               <Text style={[styles.modalTitle, { color: colors.text }]}>
                 上传队列
               </Text>
-              <TouchableOpacity onPress={() => setModalVisible(false)}>
+              <TouchableOpacity
+                onPress={() => setModalVisible(false)}
+                accessibilityRole="button"
+                accessibilityLabel="关闭上传队列"
+              >
                 <Icon name="close" size={SIZE.icon.md} color={colors.text} />
               </TouchableOpacity>
             </View>

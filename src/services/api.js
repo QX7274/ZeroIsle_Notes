@@ -160,7 +160,7 @@ const notesApi = {
           realm.create('StorageItem', {
             key: `api_cache_${url}`,
             value: JSON.stringify(response),
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }

@@ -23,6 +23,7 @@ import authStorage from '../../services/auth/authStorage';
 import { Button, Input, Loading } from '../../components/common';
 import { Text } from 'react-native';
 import { authApi } from '../../services/api';
+import { showToast } from '../../components/common/ToastHelper';
 import networkService from '../../services/network/networkService';
 import networkErrorService from '../../services/networkErrorService';
 
@@ -115,7 +116,7 @@ const RegisterScreen = ({ navigation }) => {
 
       if (result.success) {
         setCountdown(60);
-        Alert.alert('提示', '验证码已发送，请注意查收');
+        showToast.info('验证码已发送，请注意查收');
       } else {
         setError(result.message || '发送验证码失败，请稍后重试');
       }
@@ -238,8 +239,8 @@ const RegisterScreen = ({ navigation }) => {
           // 显式设置认证状态
           dispatch({ type: 'auth/setIsAuthenticated', payload: true });
 
-          // 显示成功消息
-          Alert.alert('注册成功', '欢迎加入零屿笔记！');
+          // 显示成功消息（非阻塞；导航由 AppNavigator 自动切换）
+          showToast.success('欢迎加入零屿笔记！');
 
           console.log('注册成功，Redux状态已更新，等待AppNavigator自动切换到主页');
         } catch (reduxError) {
@@ -275,6 +276,7 @@ const RegisterScreen = ({ navigation }) => {
       style={[styles.container, { backgroundColor: colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 64 : 0}
+      testID="screen.register"
     >
       <ScrollView
         contentContainerStyle={styles.scrollContainer}
@@ -329,6 +331,7 @@ const RegisterScreen = ({ navigation }) => {
               color="error"
               center
               style={styles.errorText}
+              testID="state.register.error"
             >
               {error}
             </Text>
@@ -345,6 +348,7 @@ const RegisterScreen = ({ navigation }) => {
                 ],
               ]}
               onPress={() => setRegisterType('username')}
+              testID="action.register.type.username"
             >
               <Text
                 variant="body"
@@ -364,6 +368,7 @@ const RegisterScreen = ({ navigation }) => {
                 ],
               ]}
               onPress={() => setRegisterType('phone')}
+              testID="action.register.type.phone"
             >
               <Text
                 variant="body"
@@ -383,6 +388,7 @@ const RegisterScreen = ({ navigation }) => {
                 ],
               ]}
               onPress={() => setRegisterType('email')}
+              testID="action.register.type.email"
             >
               <Text
                 variant="body"
@@ -403,6 +409,7 @@ const RegisterScreen = ({ navigation }) => {
             placeholder="请输入用户名"
             autoCapitalize="none"
             size="large"
+            testID="input.register.username"
           />
 
           {/* 手机号注册表单 */}
@@ -415,6 +422,7 @@ const RegisterScreen = ({ navigation }) => {
                 placeholder="请输入手机号"
                 keyboardType="phone-pad"
                 size="large"
+                testID="input.register.phone"
               />
 
               <View style={styles.codeInputContainer}>
@@ -426,6 +434,7 @@ const RegisterScreen = ({ navigation }) => {
                   keyboardType="number-pad"
                   style={styles.codeInput}
                   size="large"
+                  testID="input.register.code"
                 />
                 <Button
                   title={countdown > 0 ? `${countdown}秒` : '获取验证码'}
@@ -434,6 +443,7 @@ const RegisterScreen = ({ navigation }) => {
                   type="outline"
                   style={styles.codeButton}
                   size="medium"
+                  testID="action.register.sendCode"
                 />
               </View>
             </>
@@ -449,6 +459,7 @@ const RegisterScreen = ({ navigation }) => {
               keyboardType="email-address"
               autoCapitalize="none"
               size="large"
+              testID="input.register.email"
             />
           )}
 
@@ -460,6 +471,7 @@ const RegisterScreen = ({ navigation }) => {
             placeholder="请输入密码"
             secureTextEntry
             size="large"
+            testID="input.register.password"
           />
 
           <Input
@@ -469,6 +481,7 @@ const RegisterScreen = ({ navigation }) => {
             placeholder="请再次输入密码"
             secureTextEntry
             size="large"
+            testID="input.register.confirmPassword"
           />
 
           <Button
@@ -483,6 +496,7 @@ const RegisterScreen = ({ navigation }) => {
             gradientColors={[colors.primary, colors.secondary]}
             gradientStart={{x: 0, y: 0}}
             gradientEnd={{x: 1, y: 0}}
+            testID="action.register.submit"
           />
 
           <View style={styles.footer}>
@@ -491,6 +505,7 @@ const RegisterScreen = ({ navigation }) => {
               type="text"
               onPress={() => navigation.navigate('Login')}
               size="small"
+              testID="action.register.goLogin"
             />
           </View>
         </View>

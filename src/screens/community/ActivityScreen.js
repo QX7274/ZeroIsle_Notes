@@ -17,18 +17,22 @@ import {
   fetchActivity,
   selectActivity,
   selectActivityPagination,
-  selectIsLoading,
-  selectError,
+  selectActivityStatus,
+  selectActivityError,
 } from '../../redux/slices/communitySlice';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import ScreenState from '../../components/common/ScreenState';
 import useHideMainTabBar from './useHideMainTabBar';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const ActivityScreen = ({ navigation }) => {
   const dispatch = useDispatch();
   const activity = useSelector(selectActivity) || [];
   const pagination = useSelector(selectActivityPagination) || {};
-  const isLoading = useSelector(selectIsLoading);
-  const error = useSelector(selectError);
+  const activityStatus = useSelector(selectActivityStatus);
+  const isLoading =
+    activityStatus === 'idle' || activityStatus === 'loading';
+  const error = useSelector(selectActivityError);
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
@@ -91,19 +95,62 @@ const ActivityScreen = ({ navigation }) => {
     </View>
   );
 
-  const renderEmpty = () => (
-    <View style={styles.emptyWrap} testID="state.community.activity.empty">
-      <Icon name="dynamic-feed" size={34} color={theme.colors?.textSecondary || '#8A99A8'} />
-      <Text style={[styles.emptyText, { color: theme.colors?.textSecondary || '#8A99A8' }]}>暂无活动动态</Text>
-      <TouchableOpacity
-        style={[styles.retryButton, { borderColor: `${theme.colors?.primary || '#2196F3'}66` }]}
-        onPress={handleRefresh}
-        testID="action.community.activity.retryEmpty"
-      >
-        <Text style={{ color: theme.colors?.primary || '#2196F3', fontWeight: '600' }}>刷新</Text>
-      </TouchableOpacity>
-    </View>
-  );
+  const renderEmpty = () => {
+    if (isLoading) {
+      return (
+        <ScreenState
+          status="loading"
+          scope="community.activity"
+          loadingText="加载活动动态..."
+          skeleton
+        />
+      );
+    }
+
+    const errorMessage = typeof error === 'string' ? error : error?.message || '';
+    if (errorMessage) {
+      // AUD-E-001：后端没有活动流接口，必须明确展示「暂未开放」，
+      // 不能把接口错误渲染成「暂无活动动态」的空态。
+      if (errorMessage.includes('暂不支持')) {
+        return (
+          <ScreenState
+            status="empty"
+            scope="community.activity"
+            testID="state.community.activity.unsupported"
+            icon="info-outline"
+            title="活动动态暂未开放"
+            message={errorMessage}
+            actionLabel="返回社区"
+            onAction={() => navigation.goBack()}
+            actionTestID="action.community.activity.backFromEmpty"
+          />
+        );
+      }
+
+      return (
+        <ScreenState
+          status="error"
+          scope="community.activity"
+          title="活动动态加载失败"
+          message={errorMessage}
+          onRetry={handleRefresh}
+        />
+      );
+    }
+
+    return (
+      <ScreenState
+        status="empty"
+        scope="community.activity"
+        testID="state.community.activity.empty"
+        icon="dynamic-feed"
+        title="暂无活动动态"
+        actionLabel="刷新"
+        onAction={handleRefresh}
+        actionTestID="action.community.activity.retryEmpty"
+      />
+    );
+  };
 
   const renderFooter = () => {
     if (!hasData) {return null;}
@@ -178,7 +225,7 @@ const ActivityScreen = ({ navigation }) => {
             tintColor={theme.colors?.primary || '#2196F3'}
           />
         )}
-        ListEmptyComponent={!isLoading ? renderEmpty : null}
+        ListEmptyComponent={renderEmpty}
         ListFooterComponent={renderFooter}
         onEndReached={handleLoadMore}
         onEndReachedThreshold={0.4}
@@ -277,30 +324,6 @@ const styles = StyleSheet.create({
   time: {
     fontSize: 12,
   },
-  emptyWrap: {
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 28,
-    minHeight: 320,
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: 'rgba(33,150,243,0.14)',
-    backgroundColor: 'rgba(255,255,255,0.88)',
-    justifyContent: 'center',
-  },
-  emptyText: {
-    marginTop: 8,
-    fontSize: 14,
-    textAlign: 'center',
-  },
-  retryButton: {
-    marginTop: 10,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    backgroundColor: 'rgba(255,255,255,0.82)',
-  },
   footerWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -314,4 +337,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default ActivityScreen;
+export default withHorizontalSafeArea(ActivityScreen);

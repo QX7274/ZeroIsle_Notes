@@ -5,6 +5,9 @@ import re
 from django.http import JsonResponse, FileResponse
 from django.views import View
 from django.conf import settings
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.views import APIView
 from django.core.files.storage import default_storage
 from django.core.cache import cache
 from .tasks import convert_document_task
@@ -61,10 +64,15 @@ def _require_auth(request):
         return JsonResponse({'success': False, 'error_code': 'UNAUTHORIZED', 'error': '未授权，请登录后重试'}, status=401)
     return None
 
-class DocumentConverterView(View):
+class DocumentConverterView(APIView):
     """
     文档转换API视图，处理文件上传并触发异步转换。
+
+    BK-001：改为 DRF APIView，走 DRF 认证链（JWT 会填充 request.user）。
+    纯 Django View 下 DRF JWT 不解析 request.user，真实客户端必 401；
+    旧测试手工塞 user 才通过。permission_classes 兜底未登录请求。
     """
+    permission_classes = [IsAuthenticated]
 
     def _validate_upload(self, uploaded_file):
         """验证上传的文件是否符合安全和格式要求。"""
@@ -212,6 +220,8 @@ def health_check(request):
 
 # ---- Status by task id ----
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
 def conversion_status_by_id(request, task_id: str):
     auth_err = _require_auth(request)
     if auth_err:
@@ -243,6 +253,8 @@ def conversion_status_by_id(request, task_id: str):
 # ---- Token generation & secure download ----
 import secrets
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
 def generate_download_token(request):
     auth_err = _require_auth(request)
     if auth_err:
@@ -301,7 +313,11 @@ def generate_download_token(request):
     return JsonResponse(resp, status=200)
 
 
+@api_view(['GET'])
+@permission_classes([AllowAny])
 def download_converted_pdf(request, filename: str):
+    # AllowAny：既支持 Authorization 头（JWT 会被解析并填充 request.user），
+    # 也保留 token 链接下载模式；函数内部继续做归属/令牌校验。
     auth_err = _require_auth(request)
     if auth_err:
         return auth_err
@@ -333,7 +349,10 @@ def download_converted_pdf(request, filename: str):
 # ---- Base64 conversion ----
 import base64
 
-class Base64ConvertView(View):
+class Base64ConvertView(APIView):
+    # BK-001：同上，走 DRF 认证链
+    permission_classes = [IsAuthenticated]
+
     def post(self, request):
         auth_err = _require_auth(request)
         if auth_err:

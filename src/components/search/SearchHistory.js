@@ -85,6 +85,9 @@ const SearchHistory = ({ onHistoryItemPress, visible = true, searchScope = 'home
       testID={`item.searchHistory.${index}`}
       style={styles.historyItem}
       onPress={() => onHistoryItemPress(item)}
+      accessibilityRole="button"
+      accessibilityLabel={`搜索历史：${item.query}，${formatTime(item.timestamp)}`}
+      accessibilityHint="双击重新搜索该关键词"
     >
       <View style={styles.historyItemContent}>
         <Icon
@@ -156,6 +159,8 @@ const SearchHistory = ({ onHistoryItemPress, visible = true, searchScope = 'home
           testID="action.search.history.clear"
           style={styles.clearButton}
           onPress={handleClearHistory}
+          accessibilityRole="button"
+          accessibilityLabel="清除搜索历史"
         >
           <Text
             style={[

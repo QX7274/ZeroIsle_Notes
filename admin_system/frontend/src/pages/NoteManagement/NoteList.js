@@ -45,6 +45,7 @@ import {getNotes,
   syncNotes} from '../../services/contentService';
 import {getCategories} from '../../services/contentService';
 import {getTags} from '../../services/contentService';
+import {getNoteDetail} from '../../services/noteService';
 import {PageHeader} from '../../components/common';
 import {exportToExcel} from '../../utils/exportUtils';
 
@@ -269,16 +270,23 @@ const NoteList = () => {
   };
 
   // 处理下载笔记
-  const handleDownload = (record) => {
+  //
+  // AUD-H-015：列表序列化器只有 tags_count，不含 content，时间字段是
+  // created_at/updated_at；原实现读 record.content / record.tags /
+  // record.createdAt，下载出来的正文恒为空、标签与时间为空。
+  // 现在先按 id 取详情，再按详情字段生成 Markdown。
+  const handleDownload = async (record) => {
     try {
-      // 创建笔记内容
-      let content = `# ${record.title}\n\n`;
-      content += `作者: ${record.author?.username || ''}\n`;
-      content += `分类: ${record.category?.name || '无分类'}\n`;
-      content += `标签: ${record.tags?.map(tag => tag.name).join(', ') || '无标签'}\n`;
-      content += `创建时间: ${record.createdAt}\n`;
-      content += `更新时间: ${record.updatedAt}\n\n`;
-      content += `${record.content || ''}\n`;
+      const detail = await getNoteDetail(record.id);
+      const note = {...record, ...(detail || {})};
+      const tags = note.tags_list || [];
+      let content = `# ${note.title}\n\n`;
+      content += `作者: ${note.username || ''}\n`;
+      content += `分类: ${note.category_name || '无分类'}\n`;
+      content += `标签: ${tags.map(tag => tag.name).join(', ') || '无标签'}\n`;
+      content += `创建时间: ${note.created_at || ''}\n`;
+      content += `更新时间: ${note.updated_at || ''}\n\n`;
+      content += `${note.content || ''}\n`;
 
       // 创建Blob对象
       const blob = new Blob([content], { type: 'text/plain;charset=utf-8;' });

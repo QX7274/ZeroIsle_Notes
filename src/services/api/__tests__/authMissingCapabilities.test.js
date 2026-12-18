@@ -1,9 +1,10 @@
 /**
- * 缺失能力测试：authApi / userApi 的验证码校验与第三方解绑。
+ * authApi / userApi 的缺失能力与第三方解绑契约。
  *
- * 覆盖两点：
- * 1) 后端不存在的能力（独立验证重置码 / 无参解绑）必须显式 reject，绝不静默成功；
- * 2) 解绑在提供绑定记录 id 时会打到真实路由 /auth/third-party/{id}/unbind/。
+ * 覆盖：
+ * 1) 后端不存在的能力（独立验证重置码）必须显式 reject，绝不静默成功；
+ * 2) 解绑在提供绑定记录 id 时打到 DELETE /auth/third-party/{id}/unbind/；
+ * 3) 无 id 时走 AUD-G-006 新增的 POST /auth/third-party/unbind/（按 provider）。
  */
 import authApi from '../authApi';
 import userApi from '../userApi';
@@ -36,7 +37,7 @@ jest.mock('../../auth/authUtils', () => ({
 jest.mock('../../networkErrorService', () => ({ __esModule: true, default: {} }));
 jest.mock('../../network/networkService', () => ({ __esModule: true, default: {} }));
 
-describe('authApi 缺失能力', () => {
+describe('authApi', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('verifyResetCode 明确 reject（后端无独立校验接口）', async () => {
@@ -46,8 +47,12 @@ describe('authApi 缺失能力', () => {
     expect(apiClient.post).not.toHaveBeenCalled();
   });
 
-  it('unbindWechat 无 bindingId 时 reject 且不发请求', async () => {
-    await expect(authApi.unbindWechat()).rejects.toThrow(/第三方绑定记录 id/);
+  it('unbindWechat 无 bindingId 时按 provider 调用解绑端点', async () => {
+    apiClient.post.mockResolvedValueOnce({ status: '账号已解绑' });
+    await expect(authApi.unbindWechat()).resolves.toMatchObject({ success: true });
+    expect(apiClient.post).toHaveBeenCalledWith('/auth/third-party/unbind/', {
+      provider: 'wechat',
+    });
     expect(apiClient.delete).not.toHaveBeenCalled();
   });
 
@@ -57,18 +62,32 @@ describe('authApi 缺失能力', () => {
     expect(apiClient.delete).toHaveBeenCalledWith('/auth/third-party/42/unbind/');
   });
 
-  it('unbindQQ 无 bindingId 时 reject', async () => {
-    await expect(authApi.unbindQQ()).rejects.toThrow(/第三方绑定记录 id/);
-    expect(apiClient.delete).not.toHaveBeenCalled();
+  it('unbindQQ 无 bindingId 时按 provider 调用解绑端点', async () => {
+    apiClient.post.mockResolvedValueOnce({ status: '账号已解绑' });
+    await authApi.unbindQQ();
+    expect(apiClient.post).toHaveBeenCalledWith('/auth/third-party/unbind/', {
+      provider: 'qq',
+    });
   });
 });
 
-describe('userApi 缺失能力', () => {
+describe('userApi', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it('unbindWechat 无 bindingId 时 reject 且不发请求', async () => {
-    await expect(userApi.unbindWechat()).rejects.toThrow(/第三方绑定记录 id/);
-    expect(apiClient.post).not.toHaveBeenCalled();
+  it('getThirdPartyAccounts 读取当前用户绑定列表', async () => {
+    apiClient.get.mockResolvedValueOnce([{ id: 'b-1', provider: 'qq' }]);
+    const result = await userApi.getThirdPartyAccounts();
+    expect(result.success).toBe(true);
+    expect(result.data).toEqual([{ id: 'b-1', provider: 'qq' }]);
+    expect(apiClient.get).toHaveBeenCalledWith('/auth/third-party/my_accounts/');
+  });
+
+  it('unbindWechat 无 bindingId 时按 provider 调用解绑端点', async () => {
+    apiClient.post.mockResolvedValueOnce({ status: '账号已解绑' });
+    await expect(userApi.unbindWechat()).resolves.toMatchObject({ success: true });
+    expect(apiClient.post).toHaveBeenCalledWith('/auth/third-party/unbind/', {
+      provider: 'wechat',
+    });
   });
 
   it('unbindQQ 带 bindingId 时请求真实解绑 URL', async () => {

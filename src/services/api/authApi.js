@@ -585,6 +585,18 @@ export const resetPassword = async (data) => {
     };
   } catch (error) {
     console.error('重置密码失败:', error);
+    // AUD-G-001：把后端校验信息透出给用户（验证码无效/两次密码不一致等），
+    // 否则界面只会显示 axios 的 "Request failed with status code 400"。
+    const payload = error && error.response && error.response.data;
+    const message =
+      (payload && payload.verification_code && payload.verification_code[0]) ||
+      (payload && payload.confirm_password && payload.confirm_password[0]) ||
+      (payload && payload.new_password && payload.new_password[0]) ||
+      (payload && payload.detail) ||
+      (payload && payload.message);
+    if (message) {
+      throw new Error(message);
+    }
     throw error;
   }
 };
@@ -956,42 +968,36 @@ export const bindQQ = async (code, token = null) => {
 
 /**
  * 解绑微信
- * 后端只提供按绑定记录主键的解绑：DELETE /auth/third-party/{pk}/unbind/，
- * 不存在无参的"解绑当前微信"接口，故此处显式抛错而不是伪造成功。
- * @param {string|number} bindingId - 第三方绑定记录 id（真实接口必需）
+ * 优先按绑定记录主键 DELETE /auth/third-party/{pk}/unbind/；
+ * 未拿到 id 时走 AUD-G-006 新增的按 provider 解绑端点。
+ * @param {string|number} [bindingId] - 第三方绑定记录 id
  * @returns {Promise} - 解绑结果
  */
 export const unbindWechat = async (bindingId) => {
-  if (bindingId) {
-    const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
-    return {
-      success: true,
-      data: unwrapResponse(response),
-    };
-  }
-  throw new Error(
-    '解绑微信需要第三方绑定记录 id（DELETE /auth/third-party/{id}/unbind/），当前无此参数，已拒绝调用'
-  );
+  const response = bindingId
+    ? await instance.delete(`/auth/third-party/${bindingId}/unbind/`)
+    : await instance.post('/auth/third-party/unbind/', { provider: 'wechat' });
+  return {
+    success: true,
+    data: unwrapResponse(response),
+  };
 };
 
 /**
  * 解绑QQ
- * 后端只提供按绑定记录主键的解绑：DELETE /auth/third-party/{pk}/unbind/，
- * 不存在无参的"解绑当前QQ"接口，故无 id 时显式抛错。
- * @param {string|number} bindingId - 第三方绑定记录 id（真实接口必需）
+ * 优先按绑定记录主键 DELETE /auth/third-party/{pk}/unbind/；
+ * 未拿到 id 时走 AUD-G-006 新增的按 provider 解绑端点。
+ * @param {string|number} [bindingId] - 第三方绑定记录 id
  * @returns {Promise} - 解绑结果
  */
 export const unbindQQ = async (bindingId) => {
-  if (bindingId) {
-    const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
-    return {
-      success: true,
-      data: unwrapResponse(response),
-    };
-  }
-  throw new Error(
-    '解绑QQ需要第三方绑定记录 id（DELETE /auth/third-party/{id}/unbind/），当前无此参数，已拒绝调用'
-  );
+  const response = bindingId
+    ? await instance.delete(`/auth/third-party/${bindingId}/unbind/`)
+    : await instance.post('/auth/third-party/unbind/', { provider: 'qq' });
+  return {
+    success: true,
+    data: unwrapResponse(response),
+  };
 };
 
 /**

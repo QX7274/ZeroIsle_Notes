@@ -1148,6 +1148,8 @@ const MindMapView = forwardRef(({
           style={[styles.minimap, { width: actualMinimapWidth, height: actualMinimapHeight }]}
           onPress={handleMinimapPress}
           activeOpacity={0.7}
+          accessibilityRole="button"
+          accessibilityLabel="导图概览小地图，点击定位"
         >
           <Svg
             width={validateTransform(actualMinimapWidth)}

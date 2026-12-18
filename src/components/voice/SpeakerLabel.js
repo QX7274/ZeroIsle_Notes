@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
@@ -263,6 +264,8 @@ const SpeakerLabel = ({
                 onPress={handleEditPress}
                 style={styles.editButton}
                 hitSlop={{ top: 10, right: 10, bottom: 10, left: 10 }}
+                accessibilityRole="button"
+                accessibilityLabel={`编辑说话人 ${displayName}`}
               >
                 <Icon
                   name="pencil-outline"
@@ -280,7 +283,7 @@ const SpeakerLabel = ({
       <Modal
         visible={isEditing}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setIsEditing(false)}
       >
         <Pressable

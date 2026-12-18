@@ -66,18 +66,19 @@ export default {
     sendMessage: (message, engine = ENGINE_BAIDU) => {
         // 使用 apiClient 以注入认证令牌
         return apiClient.post('ai-assistant/chat/', {
-            prompt: message,
+            message,
             engine: engine,
             stream: false,
         })
             .then(response => {
-                // apiClient 可能已经解包了 data，取决于其拦截器配置
+                // 兼容 apiClient 的两种返回形态：裸 payload / {code,message,data} 信封
                 const responseData = response.data || response;
-                return { text: responseData.response };
+                const payload = responseData.data || responseData;
+                return { text: payload.response || payload.message || '' };
             })
             .catch(error => {
                 console.error('API请求失败:', error);
-                throw new Error(error.response?.data?.error || error.message);
+                throw new Error(error.response?.data?.message || error.message);
             });
     },
 
@@ -117,47 +118,82 @@ export default {
                 return controller;
             },
             start: () => {
-                const url = getApiUrl('ai-assistant/chat/');
+                // AUD-B-001：流式端点必须是 /chat/stream/；旧实现把流式请求
+                // 发到普通 /chat/（JSON），拿不到任何 SSE 分片，气泡永远空白。
+                const url = getApiUrl('ai-assistant/chat/stream/');
                 xhr = new XMLHttpRequest();
                 xhr.open('POST', url);
                 xhr.setRequestHeader('Content-Type', 'application/json');
                 xhr.setRequestHeader('Accept', 'text/event-stream');
 
                 let lastResponseLength = 0;
+                let buffer = '';
+                let fullText = '';
+                let completed = false;
+
+                const finish = text => {
+                    if (completed) {
+                        return;
+                    }
+                    completed = true;
+                    onCompleteCallback(text || fullText);
+                };
+
+                const handleEvent = event => {
+                    if (!event.startsWith('data: ')) {
+                        return;
+                    }
+                    const eventData = event.substring(6).trim();
+                    if (!eventData) {
+                        return;
+                    }
+                    if (eventData === '[DONE]') {
+                        finish(fullText);
+                        return;
+                    }
+                    try {
+                        const jsonData = JSON.parse(eventData);
+                        if (jsonData.error) {
+                            completed = true;
+                            onErrorCallback(jsonData.error);
+                            return;
+                        }
+                        if (jsonData.content) {
+                            fullText += jsonData.content;
+                        } else if (jsonData.full_text) {
+                            fullText = jsonData.full_text;
+                        }
+                        onMessageCallback(jsonData.content || '', jsonData.full_text || fullText);
+                    } catch (e) {
+                        // 分片可能被截断，等下一个 onprogress 再解析
+                    }
+                };
+
                 xhr.onprogress = function () {
-                    const newData = xhr.responseText.substring(lastResponseLength);
+                    buffer += xhr.responseText.substring(lastResponseLength);
                     lastResponseLength = xhr.responseText.length;
 
-                    const events = newData.split('\n\n');
+                    const events = buffer.split('\n\n');
+                    buffer = events.pop() || '';
                     for (const event of events) {
-                        if (event.startsWith('data: ')) {
-                            try {
-                                const eventData = event.substring(6);
-                                if (eventData.trim() === '[DONE]') {
-                                    onCompleteCallback();
-                                    return;
-                                }
-                                const jsonData = JSON.parse(eventData);
-                                if (jsonData.error) {
-                                    onErrorCallback(jsonData.error);
-                                    return;
-                                }
-                                onMessageCallback(jsonData.content, jsonData.full_text);
-                            } catch (e) {
-                                // Ignore parsing errors for incomplete data chunks
-                            }
-                        }
+                        handleEvent(event);
                     }
                 };
 
                 xhr.onload = function () {
                     if (xhr.status !== 200) {
+                        completed = true;
                         onErrorCallback(`Request failed with status: ${xhr.status}`);
+                        return;
                     }
-                    onCompleteCallback();
+                    if (buffer) {
+                        handleEvent(buffer);
+                    }
+                    finish(fullText);
                 };
 
                 xhr.onerror = function () {
+                    completed = true;
                     onErrorCallback('Connection error');
                 };
 
@@ -170,7 +206,7 @@ export default {
                     }
 
                     const payload = {
-                        prompt: message,
+                        message: message,
                         engine: engine,
                         history: history,
                         stream: true,
@@ -253,18 +289,19 @@ export default {
     sendMessageWithModel: (message, engine, model) => {
         // 使用 apiClient 以注入认证令牌
         return apiClient.post('ai-assistant/chat/', {
-            prompt: message,
+            message: message,
             engine: engine,
             model: model,
             stream: false,
         })
             .then(response => {
                 const responseData = response.data || response;
-                return { text: responseData.response };
+                const payload = responseData.data || responseData;
+                return { text: payload.response || payload.message || '' };
             })
             .catch(error => {
                 console.error('API请求失败:', error);
-                throw new Error(error.response?.data?.error || error.message);
+                throw new Error(error.response?.data?.message || error.message);
             });
     },
 

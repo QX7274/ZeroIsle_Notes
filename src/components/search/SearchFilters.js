@@ -2,6 +2,7 @@
  * 搜索过滤组件
  * 提供日期、标签、类型等过滤选项
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -163,14 +164,19 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
     <Modal
       visible={showTagsModal}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={() => setShowTagsModal(false)}
     >
       <View style={[styles.modalContainer, { backgroundColor: 'rgba(0,0,0,0.5)' }]}>
         <View style={[styles.modalContent, { backgroundColor: colors.card }]} testID="modal.search.filters.tags">
           <View style={styles.modalHeader}>
             <Text variant="heading" level="h6">选择标签</Text>
-            <TouchableOpacity onPress={() => setShowTagsModal(false)} testID="action.search.filters.tags.close">
+            <TouchableOpacity
+              onPress={() => setShowTagsModal(false)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭标签选择"
+              testID="action.search.filters.tags.close"
+            >
               <Icon name="close" size={24} color={colors.text} />
             </TouchableOpacity>
           </View>
@@ -186,6 +192,9 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
                   filters.tags.includes(item.id) && { backgroundColor: colors.primaryLight },
                 ]}
                 onPress={() => toggleTag(item.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`筛选标签：${item.name}`}
+                accessibilityState={{ selected: filters.tags.includes(item.id) }}
               >
                 <Text
                   variant="body"
@@ -214,6 +223,8 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
               testID="action.search.filters.tags.clear"
               style={[styles.footerButton, { borderColor: colors.border }]}
               onPress={() => updateFilter('tags', [])}
+              accessibilityRole="button"
+              accessibilityLabel="清除已选标签"
             >
               <Text variant="body" size="medium" color="textSecondary">清除</Text>
             </TouchableOpacity>
@@ -221,6 +232,8 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
               testID="action.search.filters.tags.confirm"
               style={[styles.footerButton, { backgroundColor: colors.primary }]}
               onPress={() => setShowTagsModal(false)}
+              accessibilityRole="button"
+              accessibilityLabel="确定标签筛选"
             >
               <Text variant="body" size="medium" color="onPrimary">确定</Text>
             </TouchableOpacity>
@@ -235,14 +248,19 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
     <Modal
       visible={showTypeModal}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={() => setShowTypeModal(false)}
     >
       <View style={[styles.modalContainer, { backgroundColor: 'rgba(0,0,0,0.5)' }]}>
         <View style={[styles.modalContent, { backgroundColor: colors.card }]} testID="modal.search.filters.type">
           <View style={styles.modalHeader}>
             <Text variant="heading" level="h6">内容类型</Text>
-            <TouchableOpacity onPress={() => setShowTypeModal(false)} testID="action.search.filters.type.close">
+            <TouchableOpacity
+              onPress={() => setShowTypeModal(false)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭内容类型选择"
+              testID="action.search.filters.type.close"
+            >
               <Icon name="close" size={24} color={colors.text} />
             </TouchableOpacity>
           </View>
@@ -261,6 +279,9 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
                   updateFilter('contentType', item.id);
                   setShowTypeModal(false);
                 }}
+                accessibilityRole="button"
+                accessibilityLabel={`内容类型：${item.label}`}
+                accessibilityState={{ selected: filters.contentType === item.id }}
               >
                 <Icon
                   name={item.icon}
@@ -292,14 +313,19 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
     <Modal
       visible={showSortModal}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={() => setShowSortModal(false)}
     >
       <View style={[styles.modalContainer, { backgroundColor: 'rgba(0,0,0,0.5)' }]}>
         <View style={[styles.modalContent, { backgroundColor: colors.card }]} testID="modal.search.filters.sort">
           <View style={styles.modalHeader}>
             <Text variant="heading" level="h6">排序方式</Text>
-            <TouchableOpacity onPress={() => setShowSortModal(false)} testID="action.search.filters.sort.close">
+            <TouchableOpacity
+              onPress={() => setShowSortModal(false)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭排序方式选择"
+              testID="action.search.filters.sort.close"
+            >
               <Icon name="close" size={24} color={colors.text} />
             </TouchableOpacity>
           </View>
@@ -318,6 +344,9 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
                   updateFilter('sortBy', item.id);
                   setShowSortModal(false);
                 }}
+                accessibilityRole="button"
+                accessibilityLabel={`排序方式：${item.label}`}
+                accessibilityState={{ selected: filters.sortBy === item.id }}
               >
                 <Icon
                   name={item.icon}
@@ -366,6 +395,9 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
             { backgroundColor: colors.card, borderColor: colors.border },
           ]}
           onPress={() => setShowTypeModal(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`内容类型：${getContentTypeLabel()}`}
+          accessibilityHint="双击选择内容类型"
         >
           <Icon name="category" size={16} color={colors.textSecondary} />
           <Text
@@ -388,6 +420,9 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
             filters.tags.length > 0 && { borderColor: colors.primary },
           ]}
           onPress={() => setShowTagsModal(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`标签筛选：${filters.tags.length > 0 ? `已选${filters.tags.length}个` : '未选择'}`}
+          accessibilityHint="双击选择标签"
         >
           <Icon
             name="local-offer"
@@ -418,6 +453,9 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
             filters.dateFrom && { borderColor: colors.primary },
           ]}
           onPress={() => setShowDateFromPicker(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`开始日期：${filters.dateFrom ? formatDate(filters.dateFrom) : '未选择'}`}
+          accessibilityHint="双击选择开始日期"
         >
           <Icon
             name="event"
@@ -443,6 +481,9 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
             filters.dateTo && { borderColor: colors.primary },
           ]}
           onPress={() => setShowDateToPicker(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`结束日期：${filters.dateTo ? formatDate(filters.dateTo) : '未选择'}`}
+          accessibilityHint="双击选择结束日期"
         >
           <Icon
             name="event"
@@ -467,6 +508,9 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
             { backgroundColor: colors.card, borderColor: colors.border },
           ]}
           onPress={() => setShowSortModal(true)}
+          accessibilityRole="button"
+          accessibilityLabel={`排序方式：${getSortLabel()}`}
+          accessibilityHint="双击选择排序方式"
         >
           <Icon name="sort" size={16} color={colors.textSecondary} />
           <Text
@@ -488,6 +532,8 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
             { backgroundColor: colors.errorLight, borderColor: colors.error },
           ]}
           onPress={resetFilters}
+          accessibilityRole="button"
+          accessibilityLabel="重置搜索过滤条件"
         >
           <Icon name="refresh" size={16} color={colors.error} />
           <Text
@@ -506,6 +552,8 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
         testID="action.search.filters.apply"
         style={[styles.applyButton, { backgroundColor: colors.primary }]}
         onPress={applyFilters}
+        accessibilityRole="button"
+        accessibilityLabel="应用搜索过滤条件"
       >
         <Text variant="body" size="medium" color="onPrimary">
           应用过滤器
@@ -518,6 +566,7 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
           value={filters.dateFrom || new Date()}
           mode="date"
           display="default"
+          testID="picker.search.filters.dateFrom"
           onChange={(_, date) => {
             setShowDateFromPicker(false);
             if (date) {
@@ -533,6 +582,7 @@ const SearchFilters = ({ onApplyFilters, initialFilters = {} }) => {
           value={filters.dateTo || new Date()}
           mode="date"
           display="default"
+          testID="picker.search.filters.dateTo"
           onChange={(_, date) => {
             setShowDateToPicker(false);
             if (date) {

@@ -313,6 +313,22 @@ const userApi = {
   },
 
   /**
+   * 获取当前用户的第三方绑定列表
+   * @returns {Promise<Array>} [{id, provider, uid, created_at}]
+   */
+  getThirdPartyAccounts: async () => {
+    try {
+      const response = await instance.get('/auth/third-party/my_accounts/');
+      return {
+        success: true,
+        data: unwrapResponse(response),
+      };
+    } catch (error) {
+      throw error;
+    }
+  },
+
+  /**
    * 绑定微信
    * @param {object} data - 绑定数据
    * @returns {Promise} - 绑定结果
@@ -331,21 +347,19 @@ const userApi = {
 
   /**
    * 解绑微信
-   * 后端只提供按绑定记录主键的解绑：DELETE /auth/third-party/{pk}/unbind/。
-   * @param {string|number} bindingId - 第三方绑定记录 id（真实接口必需）
+   * 优先按绑定记录主键 DELETE /auth/third-party/{pk}/unbind/；
+   * 未拿到 id 时走 AUD-G-006 新增的按 provider 解绑端点。
+   * @param {string|number} [bindingId] - 第三方绑定记录 id
    * @returns {Promise} - 解绑结果
    */
   unbindWechat: async (bindingId) => {
-    if (bindingId) {
-      const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
-      return {
-        success: true,
-        data: unwrapResponse(response),
-      };
-    }
-    throw new Error(
-      '解绑微信需要第三方绑定记录 id（DELETE /auth/third-party/{id}/unbind/），当前无此参数，已拒绝调用'
-    );
+    const response = bindingId
+      ? await instance.delete(`/auth/third-party/${bindingId}/unbind/`)
+      : await instance.post('/auth/third-party/unbind/', { provider: 'wechat' });
+    return {
+      success: true,
+      data: unwrapResponse(response),
+    };
   },
 
   /**
@@ -367,21 +381,19 @@ const userApi = {
 
   /**
    * 解绑QQ
-   * 后端只提供按绑定记录主键的解绑：DELETE /auth/third-party/{pk}/unbind/。
-   * @param {string|number} bindingId - 第三方绑定记录 id（真实接口必需）
+   * 优先按绑定记录主键 DELETE /auth/third-party/{pk}/unbind/；
+   * 未拿到 id 时走 AUD-G-006 新增的按 provider 解绑端点。
+   * @param {string|number} [bindingId] - 第三方绑定记录 id
    * @returns {Promise} - 解绑结果
    */
   unbindQQ: async (bindingId) => {
-    if (bindingId) {
-      const response = await instance.delete(`/auth/third-party/${bindingId}/unbind/`);
-      return {
-        success: true,
-        data: unwrapResponse(response),
-      };
-    }
-    throw new Error(
-      '解绑QQ需要第三方绑定记录 id（DELETE /auth/third-party/{id}/unbind/），当前无此参数，已拒绝调用'
-    );
+    const response = bindingId
+      ? await instance.delete(`/auth/third-party/${bindingId}/unbind/`)
+      : await instance.post('/auth/third-party/unbind/', { provider: 'qq' });
+    return {
+      success: true,
+      data: unwrapResponse(response),
+    };
   },
 };
 

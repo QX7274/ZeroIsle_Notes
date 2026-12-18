@@ -16,6 +16,7 @@ import {
 import { useTheme } from '../../context/ThemeContext';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import calendarIntegrationService from '../../services/calendar/calendarIntegrationService';
+import { showToast } from '../common/ToastHelper';
 
 /**
  * 日历集成视图组件
@@ -124,7 +125,7 @@ const CalendarIntegrationView = ({ reminder, onSyncComplete }) => {
           });
         }
 
-        Alert.alert('成功', `提醒已同步到日历: ${calendarName}`);
+        showToast.success(`提醒已同步到日历: ${calendarName}`);
       } else {
         Alert.alert('错误', '同步到日历失败');
       }
@@ -153,7 +154,7 @@ const CalendarIntegrationView = ({ reminder, onSyncComplete }) => {
       );
 
       if (success) {
-        Alert.alert('成功', '日历事件已更新');
+        showToast.success('日历事件已更新');
       } else {
         Alert.alert('错误', '更新日历事件失败');
       }
@@ -206,7 +207,7 @@ const CalendarIntegrationView = ({ reminder, onSyncComplete }) => {
                   });
                 }
 
-                Alert.alert('成功', '日历事件已删除');
+                showToast.success('日历事件已删除');
               } else {
                 Alert.alert('错误', '删除日历事件失败');
               }

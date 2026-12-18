@@ -12,7 +12,10 @@ class UserSettingsService:
     @staticmethod
     def get_user_settings(user: User) -> UserSettings:
         """获取或创建用户的设置对象"""
-        settings, created = UserSettings.objects.get_or_create(user=user)
+        settings = UserSettings.objects(user=user).first()
+        if settings is None:
+            settings = UserSettings(user=user)
+            settings.save()
         return settings
 
     @staticmethod
@@ -26,18 +29,38 @@ class UserSettingsService:
     def update_notification_preferences(user: User, preferences_data: dict) -> UserSettings:
         """
         更新用户的通知偏好设置。
+
+        只合并白名单内的类别/渠道；`reminders.quiet_hours` 允许写入
+        `{enabled, start, end}`（AUD-D-006），供提醒发送器判断免打扰时段。
         """
         settings = UserSettingsService.get_user_settings(user)
-        
-        # 只更新传入的键，不替换整个字典
+
         if not isinstance(preferences_data, dict):
             raise ValueError("Preferences data must be a dictionary.")
 
+        # 整体赋值，确保 MongoEngine 能检测到嵌套 DictField 的变化
+        preferences = dict(settings.notification_preferences or {})
+
         for category, channels in preferences_data.items():
-            if category in settings.notification_preferences and isinstance(channels, dict):
-                for channel, value in channels.items():
-                    if channel in settings.notification_preferences[category] and isinstance(value, bool):
-                        settings.notification_preferences[category][channel] = value
-        
+            if category not in preferences or not isinstance(channels, dict):
+                continue
+
+            category_preferences = dict(preferences.get(category) or {})
+            for channel, value in channels.items():
+                if category == 'reminders' and channel == 'quiet_hours':
+                    if isinstance(value, dict):
+                        quiet_hours = {}
+                        if isinstance(value.get('enabled'), bool):
+                            quiet_hours['enabled'] = value['enabled']
+                        for key in ('start', 'end'):
+                            if value.get(key) is None or isinstance(value.get(key), str):
+                                quiet_hours[key] = value.get(key)
+                        category_preferences['quiet_hours'] = quiet_hours
+                elif channel in category_preferences and isinstance(value, bool):
+                    category_preferences[channel] = value
+
+            preferences[category] = category_preferences
+
+        settings.notification_preferences = preferences
         settings.save()
         return settings

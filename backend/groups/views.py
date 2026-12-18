@@ -190,6 +190,27 @@ class GroupViewSet(viewsets.ModelViewSet):
             role='admin',
         )
 
+    def destroy(self, request, *args, **kwargs):
+        """解散群组（AUD-E-007）。
+
+        后端 leave 动作明确拒绝创建者离开，必须提供创建者自己的解散出口；
+        同时把群组与成员置为非活跃，避免其他成员仍能进入。
+        """
+        group = self.get_object()
+        mongo_user = _get_request_mongo_user(request)
+        if not mongo_user or not _is_group_creator(group, mongo_user):
+            return Response(
+                {'detail': '只有群组创建者可以解散群组'},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        group.is_active = False
+        group.join_code = None
+        group.join_code_expires_at = None
+        group.save()
+        GroupMember.objects.filter(group=group).update(is_active=False)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
     @action(detail=True, methods=['post'], url_path='generate-join-code')
     def generate_join_code(self, request, pk=None):
         """生成群组加入码"""

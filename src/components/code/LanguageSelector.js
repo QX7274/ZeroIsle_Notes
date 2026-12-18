@@ -2,6 +2,7 @@
  * 编程语言选择器组件
  * 用于选择代码编辑器的编程语言
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -229,7 +230,7 @@ const LanguageSelector = ({
       <Modal
         visible={modalVisible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeModal}
       >
         <TouchableWithoutFeedback onPress={closeModal}>
@@ -252,6 +253,8 @@ const LanguageSelector = ({
                   <TouchableOpacity
                     style={styles.closeButton}
                     onPress={closeModal}
+                    accessibilityRole="button"
+                    accessibilityLabel="关闭语言选择"
                   >
                     <Icon name="close" size={24} color={colors.text} />
                   </TouchableOpacity>
@@ -285,6 +288,8 @@ const LanguageSelector = ({
                     <TouchableOpacity
                       style={styles.clearButton}
                       onPress={clearSearchQuery}
+                      accessibilityRole="button"
+                      accessibilityLabel="清除语言搜索"
                     >
                       <Icon
                         name="clear"

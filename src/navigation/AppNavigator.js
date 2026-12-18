@@ -9,6 +9,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { getFocusedRouteNameFromRoute } from '@react-navigation/native';
 import { useTheme } from '../context/ThemeContext';
+import { useReduceMotion } from '../hooks/useReduceMotion';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 
 // 导入Redux操作
@@ -25,7 +26,6 @@ import SettingsNavigator from './SettingsNavigator';
 // 导入屏幕
 import { HomeScreen } from '../screens/common';
 import { AddReminderScreen, ReminderDetailScreen } from '../screens/reminder';
-import { AnalyticsScreen } from '../screens/analytics';
 // 移除旧的 GroupScreen 入口，统一使用 GroupsNavigator
 // 导入文件查看器组件（直接使用原生实现）
 import PDFViewerNative from '../screens/viewers/PDFViewerNative';
@@ -33,13 +33,18 @@ import DocViewer from '../screens/viewers/DocViewer';
 import MarkdownViewer from '../screens/viewers/MarkdownViewer';
 import PPTViewer from '../screens/viewers/PPTViewer';
 import FluidInfiniteCanvasScreenNative from '../screens/canvas/FluidInfiniteCanvasScreenNative';
+import CanvasLibraryScreen from '../screens/canvas/CanvasLibraryScreen';
 import SkiaPagedCanvasScreenNative from '../screens/note/SkiaPagedCanvasScreenNative';
 import CardNoteScreen from '../screens/note/CardNoteScreen';
 import NoteEditorScreen from '../screens/note/NoteEditorScreen';
+import NoteCommentsScreen from '../screens/note/NoteCommentsScreen';
+import SharedNoteScreen from '../screens/note/SharedNoteScreen';
 import NoteListScreen from '../screens/note/NoteListScreen';
+import TrashScreen from '../screens/note/TrashScreen';
 import { CategoryScreen } from '../screens/category';
+import { TagScreen } from '../screens/tag';
 import { AIAssistantScreen } from '../screens/ai';
-import { SearchResultsScreen } from '../screens/search';
+import { SearchScreen, SearchResultsScreen } from '../screens/search';
 import { FileViewerScreen } from '../screens/common';
 import VoiceSearchScreen from '../screens/voice/VoiceSearchScreen';
 import { CommunityScreen, PostDetailScreen, CreatePostScreen, FollowersScreen, FollowingScreen, NotificationsScreen, ActivityScreen, UserProfileScreen } from '../screens/community';
@@ -55,11 +60,6 @@ import { MindMapScreen, MindMapEditScreen, MindMapTemplateScreen } from '../scre
 // 导入群组导航
 
 // 导入知识库导航
-// 导入个人纪录相关页面
-import PersonalActivityScreen from '../screens/personal_activity/PersonalActivityScreen';
-import CategoryManagerScreen from '../screens/personal_activity/CategoryManagerScreen';
-import GoalManagerScreen from '../screens/personal_activity/GoalManagerScreen';
-import ActivityFormScreen from '../screens/personal_activity/ActivityFormScreen';
 import { DEV_MODE_CONFIG } from '../config';
 
 
@@ -141,6 +141,7 @@ const getTabBarStyle = (route, colors) => {
     'OfflineData',
     'SyncSettings',
     'NotificationSettings',
+    'SecuritySettings',
     'About',
     'Help',
     'Reminder',
@@ -226,6 +227,7 @@ const getTabBarStyle = (route, colors) => {
  */
 const AppNavigator = () => {
   const dispatch = useDispatch();
+  const { isReduceMotionEnabled } = useReduceMotion();
 
   // 开发调试开关：真机联调时可直接跳过登录
   // 仅在 __DEV__ 下生效，避免影响生产构建
@@ -315,6 +317,8 @@ const AppNavigator = () => {
     <Stack.Navigator
       screenOptions={{
         headerShown: false,
+        // NA-UX-22：系统减弱动态时关闭页面切换动画。
+        animation: isReduceMotionEnabled ? 'none' : 'default',
         cardStyle: { backgroundColor: theme.colors.background },
       }}
     >
@@ -388,28 +392,10 @@ const MainTabs = () => {
             case 'AIAssistant':
               iconName = 'smart-toy'; // AI助手
               break;
-            case 'KnowledgeStack':
-              iconName = 'menu-book'; // 知识库
-              break;
-            case 'PersonalActivity':
-              iconName = 'space-dashboard'; // 零屿空间
-              break;
-            case 'MindMapStack':
-              iconName = 'account-tree'; // 思维导图
-              break;
-            case 'KnowledgeGraph':
-              iconName = 'bubble-chart'; // 知识图谱
-              break;
             case 'Profile':
               iconName = 'person'; // 我的
               break;
             // 保留其他图标定义，以便将来可能重新启用
-            case 'CategoryStack':
-              iconName = 'category'; // 分类
-              break;
-            case 'ReminderStack':
-              iconName = 'event'; // 日程
-              break;
             case 'CommunityStack':
               iconName = 'chat'; // 社区
               break;
@@ -530,6 +516,7 @@ const MainTabs = () => {
  * 包含首页、笔记详情、AI助手等功能
  */
 const HomeStack = () => {
+  const { isReduceMotionEnabled } = useReduceMotion();
   // 使用 try-catch 包装 useTheme 调用，确保即使出错也能提供默认值
   let theme;
   try {
@@ -565,6 +552,8 @@ const HomeStack = () => {
     <Stack.Navigator
       screenOptions={{
         headerShown: false,
+        // NA-UX-22：系统减弱动态时关闭页面切换动画。
+        animation: isReduceMotionEnabled ? 'none' : 'default',
         headerStyle: {
           backgroundColor: theme.colors.card,
           elevation: 4,
@@ -590,6 +579,25 @@ const HomeStack = () => {
         component={CategoryScreen}
         options={{
           title: '分类',
+          headerBackTitleVisible: false,
+        }}
+      />
+      {/* NA-ORG-01：标签管理页此前未注册，TagScreen 还导入了不存在的 TagManager。 */}
+      <Stack.Screen
+        name="Tags"
+        component={TagScreen}
+        options={{
+          title: '标签',
+          headerBackTitleVisible: false,
+        }}
+      />
+      {/* NA-SEARCH-07：高级搜索页此前已实现但未注册，运行时无任何可达入口。 */}
+      <Stack.Screen
+        name="Search"
+        component={SearchScreen}
+        options={{
+          title: '搜索',
+          headerShown: false,
           headerBackTitleVisible: false,
         }}
       />
@@ -695,6 +703,28 @@ const HomeStack = () => {
           gestureEnabled: true,
         })}
       />
+      {/* 公开分享只读页：分享对话框「预览」进入，匿名按 share_code 取内容。 */}
+      <Stack.Screen
+        name="SharedNote"
+        component={SharedNoteScreen}
+        initialParams={{ hideTabBar: true }}
+        options={({ route }) => ({
+          title: route.params?.title || '分享笔记',
+          headerShown: false,
+          gestureEnabled: true,
+        })}
+      />
+      {/* 笔记评论区（NA-EXT-01）：编辑页评论按钮进入，参数为服务端 Note UUID。 */}
+      <Stack.Screen
+        name="NoteComments"
+        component={NoteCommentsScreen}
+        initialParams={{ hideTabBar: true }}
+        options={({ route }) => ({
+          title: route.params?.title || '评论',
+          headerShown: false,
+          gestureEnabled: true,
+        })}
+      />
       {/* RISK-NAV-001：NoteList/TagNotes 此前只在未被渲染的 MainNavigator 里登记。
           搜索结果、标签、思维导图「从笔记生成」与语音搜索都会导航到它们。 */}
       <Stack.Screen
@@ -716,6 +746,29 @@ const HomeStack = () => {
           headerShown: false,
           gestureEnabled: true,
         })}
+      />
+      {/* 回收站（NA-HOME-07）：首页头部入口，软删除笔记的恢复/彻底删除。 */}
+      <Stack.Screen
+        name="Trash"
+        component={TrashScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{
+          title: '最近删除',
+          headerShown: false,
+          gestureEnabled: true,
+        }}
+      />
+
+      {/* 画布库（NA-CANVAS-09）：独立画布列表，支持新建/重命名/复制/删除。 */}
+      <Stack.Screen
+        name="CanvasLibrary"
+        component={CanvasLibraryScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{
+          title: '画布库',
+          headerShown: false,
+          gestureEnabled: true,
+        }}
       />
 
       {/* ReminderScreen已移除，使用AddReminderScreen */}
@@ -830,163 +883,11 @@ const HomeStack = () => {
 };
 
 /**
- * 分类堆栈导航
- * 包含分类列表、笔记列表等功能
- */
-const CategoryStack = () => {
-  // 使用 try-catch 包装 useTheme 调用，确保即使出错也能提供默认值
-  let theme;
-  try {
-    const themeContext = useTheme();
-    theme = themeContext.theme;
-
-    // 如果 theme 或 theme.colors 为 undefined，使用默认值
-    if (!theme || !theme.colors) {
-      console.warn('CategoryStack: 主题未正确加载，使用默认主题');
-      theme = {
-        colors: {
-          card: '#FFFFFF',
-          shadow: 'rgba(0, 0, 0, 0.1)',
-          text: '#000000',
-          background: '#F2F2F2',
-        },
-      };
-    }
-  } catch (error) {
-    console.error('CategoryStack: 获取主题失败:', error.message);
-    // 使用默认主题
-    theme = {
-      colors: {
-        card: '#FFFFFF',
-        shadow: 'rgba(0, 0, 0, 0.1)',
-        text: '#000000',
-        background: '#F2F2F2',
-      },
-    };
-  }
-
-  return (
-    <Stack.Navigator
-      screenOptions={{
-        headerShown: false,
-        headerStyle: {
-          backgroundColor: theme.colors.card,
-          elevation: 4,
-          shadowColor: theme.colors.shadow,
-          shadowOffset: { width: 0, height: 2 },
-          shadowOpacity: 0.1,
-          shadowRadius: 2,
-        },
-        headerTintColor: theme.colors.text,
-        headerTitleStyle: {
-          fontWeight: '600',
-        },
-        cardStyle: { backgroundColor: theme.colors.background },
-      }}
-    >
-      <Stack.Screen
-        name="CategoryList"
-        component={CategoryScreen}
-        options={{ title: '分类' }}
-      />
-      {/* 笔记列表功能已移除 */}
-    </Stack.Navigator>
-  );
-};
-
-/**
- * 知识图谱堆栈导航
- * 包含知识图谱主页、节点详情等功能
- */
-const KnowledgeGraphStack = () => {
-  // 使用 try-catch 包装 useTheme 调用，确保即使出错也能提供默认值
-  let theme;
-  try {
-    const themeContext = useTheme();
-    theme = themeContext.theme;
-
-    // 如果 theme 或 theme.colors 为 undefined，使用默认值
-    if (!theme || !theme.colors) {
-      console.warn('KnowledgeGraphStack: 主题未正确加载，使用默认主题');
-      theme = {
-        colors: {
-          card: '#FFFFFF',
-          shadow: 'rgba(0, 0, 0, 0.1)',
-          text: '#000000',
-          background: '#F2F2F2',
-        },
-      };
-    }
-  } catch (error) {
-    console.error('KnowledgeGraphStack: 获取主题失败:', error.message);
-    // 使用默认主题
-    theme = {
-      colors: {
-        card: '#FFFFFF',
-        shadow: 'rgba(0, 0, 0, 0.1)',
-        text: '#000000',
-        background: '#F2F2F2',
-      },
-    };
-  }
-
-  return (
-    <Stack.Navigator
-      screenOptions={{
-        headerShown: false,
-        headerStyle: {
-          backgroundColor: theme.colors.card,
-          elevation: 4,
-          shadowColor: theme.colors.shadow,
-          shadowOffset: { width: 0, height: 2 },
-          shadowOpacity: 0.1,
-          shadowRadius: 2,
-        },
-        headerTintColor: theme.colors.text,
-        headerTitleStyle: {
-          fontWeight: '600',
-        },
-        cardStyle: { backgroundColor: theme.colors.background },
-      }}
-    >
-      <Stack.Screen
-        name="KnowledgeGraphMain"
-        component={KnowledgeGraphScreen}
-        options={{ title: '知识图谱' }}
-      />
-      <Stack.Screen
-        name="NodeDetail"
-        component={NodeDetailScreen}
-        options={({ route }) => ({
-          title: route.params?.title || '节点详情',
-          headerBackTitleVisible: false,
-        })}
-      />
-      <Stack.Screen
-        name="EdgeEdit"
-        component={EdgeEditScreen}
-        options={({ route }) => ({
-          title: route.params?.edgeId ? '编辑关系' : '创建关系',
-          headerBackTitleVisible: false,
-        })}
-      />
-      <Stack.Screen
-        name="KnowledgeAnalysis"
-        component={KnowledgeAnalysisScreen}
-        options={{
-          title: '知识分析',
-          headerBackTitleVisible: false,
-        }}
-      />
-    </Stack.Navigator>
-  );
-};
-
-/**
  * 社区堆栈导航
  * 包含社区首页、帖子详情等功能
  */
 const CommunityStack = () => {
+  const { isReduceMotionEnabled } = useReduceMotion();
   // 使用 try-catch 包装 useTheme 调用，确保即使出错也能提供默认值
   let theme;
   try {
@@ -1022,6 +923,8 @@ const CommunityStack = () => {
     <Stack.Navigator
       screenOptions={{
         headerShown: false,
+        // NA-UX-22：系统减弱动态时关闭页面切换动画。
+        animation: isReduceMotionEnabled ? 'none' : 'default',
         headerStyle: {
           backgroundColor: theme.colors.card,
           elevation: 4,
@@ -1113,91 +1016,11 @@ const CommunityStack = () => {
 };
 
 /**
- * 思维导图堆栈导航
- * 包含思维导图列表、编辑和模板等功能
- */
-const MindMapStack = () => {
-  // 使用 try-catch 包装 useTheme 调用，确保即使出错也能提供默认值
-  let theme;
-  try {
-    const themeContext = useTheme();
-    theme = themeContext.theme;
-
-    // 如果 theme 或 theme.colors 为 undefined，使用默认值
-    if (!theme || !theme.colors) {
-      console.warn('MindMapStack: 主题未正确加载，使用默认主题');
-      theme = {
-        colors: {
-          card: '#FFFFFF',
-          shadow: 'rgba(0, 0, 0, 0.1)',
-          text: '#000000',
-          background: '#F2F2F2',
-        },
-      };
-    }
-  } catch (error) {
-    console.error('MindMapStack: 获取主题失败:', error.message);
-    // 使用默认主题
-    theme = {
-      colors: {
-        card: '#FFFFFF',
-        shadow: 'rgba(0, 0, 0, 0.1)',
-        text: '#000000',
-        background: '#F2F2F2',
-      },
-    };
-  }
-
-  return (
-    <Stack.Navigator
-      screenOptions={{
-        headerShown: false,
-        headerStyle: {
-          backgroundColor: theme.colors.card,
-          elevation: 4,
-          shadowColor: theme.colors.shadow,
-          shadowOffset: { width: 0, height: 2 },
-          shadowOpacity: 0.1,
-          shadowRadius: 2,
-        },
-        headerTintColor: theme.colors.text,
-        headerTitleStyle: {
-          fontWeight: '600',
-        },
-        cardStyle: { backgroundColor: theme.colors.background },
-      }}
-    >
-      <Stack.Screen
-        name="MindMapList"
-        component={MindMapScreen}
-        options={{ title: '思维导图' }}
-      />
-      <Stack.Screen
-        name="MindMapEdit"
-        component={MindMapEditScreen}
-        initialParams={{ hideTabBar: true }}
-        options={{
-          title: '编辑思维导图',
-          headerShown: false,
-        }}
-      />
-      <Stack.Screen
-        name="MindMapTemplate"
-        component={MindMapTemplateScreen}
-        options={{
-          title: '思维导图模板',
-          headerBackTitleVisible: false,
-        }}
-      />
-    </Stack.Navigator>
-  );
-};
-
-/**
  * AI助手导航堆栈
  * 包含AI助手主页和聊天历史等功能
  */
 const AIAssistantNavigator = () => {
+  const { isReduceMotionEnabled } = useReduceMotion();
   // 使用 try-catch 包装 useTheme 调用，确保即使出错也能提供默认值
   let theme;
   try {
@@ -1232,6 +1055,8 @@ const AIAssistantNavigator = () => {
   return (
     <Stack.Navigator
       screenOptions={{
+        // NA-UX-22：系统减弱动态时关闭页面切换动画。
+        animation: isReduceMotionEnabled ? 'none' : 'default',
         headerStyle: {
           backgroundColor: theme.colors.card,
           elevation: 4,
@@ -1256,47 +1081,6 @@ const AIAssistantNavigator = () => {
     </Stack.Navigator>
   );
 };
-
-/**
- * 个人纪录堆栈导航
- */
-const PersonalActivityStack = () => {
-  let theme;
-  try {
-    const themeContext = useTheme();
-    theme = themeContext.theme;
-    if (!theme || !theme.colors) {
-      theme = { colors: { card: '#FFFFFF', shadow: 'rgba(0,0,0,0.1)', text: '#000', background: '#F2F2F2' } };
-    }
-  } catch (e) {
-    theme = { colors: { card: '#FFFFFF', shadow: 'rgba(0,0,0,0.1)', text: '#000', background: '#F2F2F2' } };
-  }
-
-  return (
-    <Stack.Navigator
-      screenOptions={{
-        headerStyle: {
-          backgroundColor: theme.colors.card,
-          elevation: 4,
-          shadowColor: theme.colors.shadow,
-          shadowOffset: { width: 0, height: 2 },
-          shadowOpacity: 0.1,
-          shadowRadius: 2,
-        },
-        headerTintColor: theme.colors.text,
-        headerTitleStyle: { fontWeight: '600' },
-        cardStyle: { backgroundColor: theme.colors.background },
-      }}
-    >
-      <Stack.Screen name="PersonalActivity" component={PersonalActivityScreen} options={{ title: '零屿空间' }} />
-      <Stack.Screen name="PersonalActivityAnalytics" component={AnalyticsScreen} options={{ title: '数据分析' }} />
-      <Stack.Screen name="PersonalActivitySettings" component={CategoryManagerScreen} options={{ title: '分类管理' }} />
-      <Stack.Screen name="GoalManager" component={GoalManagerScreen} options={{ title: '目标管理' }} />
-      <Stack.Screen name="ActivityForm" component={ActivityFormScreen} options={{ title: '活动表单', headerShown: false }} />
-    </Stack.Navigator>
-  );
-};
-
 
 
 

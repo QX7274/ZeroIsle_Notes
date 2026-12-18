@@ -271,6 +271,8 @@ export const getNotesFromOfflineStorage = async (options = {}) => {
  * @param {number} [options.skip] 跳过条数
  * @param {number} [options.limit] 单页条数（列表页应始终传入，避免整表投影）
  * @param {{field: string, descending: boolean}} [options.sort] Realm 可下推排序
+ * @param {boolean} [options.is_archived] 归档过滤；未传时沿用 Note 主查询默认（false）
+ * @param {boolean} [options.is_favorite] 收藏过滤；未传时不过滤
  * @returns {Promise<Array<Object>>} summary 数组（不含 content）
  */
 export const getNoteSummariesFromOfflineStorage = async (options = {}) => {
@@ -289,6 +291,24 @@ export const getNoteSummariesFromOfflineStorage = async (options = {}) => {
   }
   if (options.sort) {
     pageOptions.sort = options.sort;
+  }
+  if (options.is_archived !== undefined) {
+    pageOptions.is_archived = Boolean(options.is_archived);
+  }
+  if (options.is_favorite !== undefined) {
+    pageOptions.is_favorite = Boolean(options.is_favorite);
+  }
+  if (options.is_synced !== undefined) {
+    // NA-HOME-11：未同步视图同样下推 Realm。
+    pageOptions.is_synced = Boolean(options.is_synced);
+  }
+  if (options.tags !== undefined && options.tags !== null) {
+    // NA-HOME-11：标签筛选下推 Realm，避免先取一页再过滤漏项。
+    pageOptions.tags = options.tags;
+  }
+  if (options.category_id !== undefined && options.category_id !== null && options.category_id !== '') {
+    // NA-ORG-06：分类筛选与排序/分页一起下推到 Realm，避免「先取一页再过滤」漏项。
+    pageOptions.category_id = String(options.category_id);
   }
 
   return Note.findByUserSummaries(realm, userId, pageOptions);
@@ -447,6 +467,7 @@ const NON_PAGINATED_SORT_REASONS = Object.freeze({
   type: '类型排序是「类型优先级 + updated_at/最近访问」的复合比较器，无法整体下推 Realm',
   size_desc: 'size 来自 size/fileSize/file_size 多来源（甚至回退正文长度），不是单一 Realm 字段',
   size_asc: 'size 来自 size/fileSize/file_size 多来源（甚至回退正文长度），不是单一 Realm 字段',
+  manual: '手动排序顺序保存在本机 StorageItem 数组，无法下推 Realm 查询',
 });
 
 /**

@@ -215,3 +215,39 @@ RN 没有进程 RSS 接口，内存只能外部采样，这也是该工具专门
 - `SearchIndex` 的 `VECTOR_SCAN_LIMIT` 未导出，测试内以同名常量镜像（500），
   若源码调整需同步测试内常量；
 - 若某入口新增/修改分页实现，请同时更新本 README 的覆盖清单与基线表。
+
+## 9. 运行时监控与纯函数基准（NA-UX-17，2026-12-10）
+
+### 9.1 运行时监控
+
+`src/utils/performanceMonitor.js` 提供统一埋点：
+
+- 指标：`home.list.load`（3000ms）、`editor.save`（2000ms）、`canvas.load`（3000ms）；
+- `startMeasurement` / `finishMeasurement` 记录耗时与 meta；`measureSync` / `measureAsync` 包一层；
+- 保留最近 200 条样本，`getPerformanceSummary()` 输出 count/avg/max/p95/超预算次数；
+- 超预算时默认只在开发环境 `console.warn`，可用 `setPerformanceReporter` 接管，生产不主动打印。
+
+已接入：`HomeScreen` 的 `loadNotes`、`NoteEditorScreen` 的 `handleSave`（区分自动保存）、
+`SkiaPagedCanvasScreenNative.loadNote` 与 `FluidInfiniteCanvasScreenNative.loadCanvas`。
+源码契约由 `src/tests/performanceInstrumentation.test.js` 守护，工具逻辑由
+`src/utils/__tests__/performanceMonitor.test.js` 覆盖。
+
+### 9.2 纯函数基准
+
+```bash
+export PATH=/opt/homebrew/bin:$PATH
+node scripts/perf/benchmark.js
+```
+
+本机基线（2026-12-10，Node v22.22.0 / darwin-arm64）：
+
+| 指标 | 工作量 | 实测 | 预算 | 结果 |
+| --- | --- | --- | --- | --- |
+| `note.summary.projection` | 5000 条列表摘要投影 | 3.38ms | 1500ms | PASS |
+| `note.preview.build` | 2000 次中等笔记预览构建 | 105.91ms | 2000ms | PASS |
+| `search.highlight` | 2000 轮高亮切段 + 片段提取 | 4.78ms | 1000ms | PASS |
+| `home.grid` | 20000 次列数/卡片宽度计算 | 2.45ms | 500ms | PASS |
+
+**能证明**：上述纯函数在本机没有算法级回退，预算留有约 10 倍余量；
+**不能证明**：真机首屏 P95、滚动 FPS/jank、JS Heap、Realm I/O 与原生画布渲染；
+这些仍按第 5 节在真机 release 采集，不能把本表当作真机性能结论。

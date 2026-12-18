@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from mongoengine.connection import get_db
 
-from notes.mongodb_models import Note
+from notes.mongodb_models import Category, Note
 from notes.tests.helpers import reset_mongo_test_data
 from users.mongodb_models import User as MongoUser
 
@@ -74,6 +74,34 @@ class SyncNotesUuidIntegrationTests(TestCase):
         self.assertIn('mine', titles)
         self.assertNotIn('theirs', titles)
 
+    def test_sync_notes_normalizes_type_and_persists_archive_attachments(self):
+        """客户端 type 必须落成 note_type，归档/置顶/附件不能丢。"""
+        user = self._make_user()
+        note_id = uuid.uuid4()
+
+        result = SyncService.sync_notes(
+            str(user.id),
+            [
+                {
+                    'id': str(note_id),
+                    'title': '画布',
+                    'content': '',
+                    'type': 'canvas',
+                    'is_archived': True,
+                    'is_pinned': True,
+                    'attachments': [{'_id': 'att-1', 'name': '附件.png', 'type': 'image'}],
+                }
+            ],
+        )
+
+        self.assertTrue(result['success'])
+        document = self.db.notes.find_one({'_id': note_id})
+        self.assertEqual(document.get('note_type'), 'canvas')
+        self.assertNotIn('type', document)
+        self.assertTrue(document.get('is_archived'))
+        self.assertTrue(document.get('is_pinned'))
+        self.assertEqual(document.get('attachments')[0]['name'], '附件.png')
+
     def test_sync_notes_invalid_id_marks_failed_and_creates_no_document(self):
         """非法（非 UUID）id 记 failed，且不产生任何新文档（前后 count 比对）。"""
         user = self._make_user()
@@ -92,7 +120,11 @@ class SyncNotesUuidIntegrationTests(TestCase):
             ],
         )
 
-        self.assertTrue(result['success'])
+        # 修复契约：任一条目失败时 success 必须为 False，否则只判 success 的
+        # 客户端会把非法 id 当成“已同步”并从离线队列清除。
+        self.assertFalse(result['success'])
+        self.assertFalse(result['partial'])
+        self.assertEqual(result['errors'][0]['code'], 'SYNC_ALL_FAILED')
         data = result['data']
         self.assertEqual(data['failed'], 1)
         self.assertEqual(data['created'], 0)
@@ -102,6 +134,37 @@ class SyncNotesUuidIntegrationTests(TestCase):
         # 关键断言：非法 id 绝不产生新文档（修复前会随机生成 ObjectId 并 upsert 出孤儿文档）
         self.assertEqual(Note.objects.count(), before_model)
         self.assertEqual(self.db.notes.count_documents({}), before_raw)
+
+    def test_sync_notes_partial_failure_is_not_reported_as_success(self):
+        """一条合法 + 一条非法：合法条目落库，但整体 success=False、partial=True。"""
+        user = self._make_user()
+        valid_id = str(uuid.uuid4())
+        before_raw = self.db.notes.count_documents({})
+
+        result = SyncService.sync_notes(
+            str(user.id),
+            [
+                {
+                    '_id': valid_id,
+                    'title': 'valid note',
+                    'content': 'ok',
+                    'client_updated_at': '2026-01-01T00:00:00+00:00',
+                },
+                {
+                    '_id': 'not-a-valid-uuid',
+                    'title': 'bad note',
+                    'content': 'bad',
+                    'client_updated_at': '2026-01-01T00:00:00+00:00',
+                },
+            ],
+        )
+
+        self.assertFalse(result['success'])
+        self.assertTrue(result['partial'])
+        self.assertEqual(result['data']['failed'], 1)
+        self.assertEqual(result['data']['created'], 1)
+        self.assertEqual(result['errors'][0]['code'], 'SYNC_PARTIAL_FAILED')
+        self.assertEqual(self.db.notes.count_documents({}), before_raw + 1)
 
     def test_sync_notes_valid_uuid_id_is_written_and_queryable_by_user(self):
         """合法 UUID id 正常 upsert，之后能被 pull_notes 按 user 查到（id 原样）。"""
@@ -124,3 +187,176 @@ class SyncNotesUuidIntegrationTests(TestCase):
         self.assertTrue(pull_result['success'])
         ids = [item['_id'] for item in pull_result['data']['items']]
         self.assertIn(note_id, ids)
+
+    def test_sync_notes_drops_unknown_client_fields(self):
+        """NA-SYNC-17：本地路径/同步标记等未知字段不得原样写入服务端文档。"""
+        user = self._make_user()
+        note_id = uuid.uuid4()
+
+        result = SyncService.sync_notes(str(user.id), [{
+            '_id': str(note_id),
+            'title': '白名单',
+            'content': '正文',
+            'local_path': '/tmp/secret-local-path',
+            'is_synced': True,
+            'client_op_id': 'op-123',
+        }])
+
+        self.assertTrue(result['success'], result)
+        doc = self.db.notes.find_one({'_id': note_id})
+        self.assertIsNotNone(doc)
+        self.assertEqual(doc['title'], '白名单')
+        for forbidden in ('local_path', 'is_synced', 'client_op_id'):
+            self.assertNotIn(forbidden, doc)
+
+    def test_sync_notes_keeps_pdf_bookmarks(self):
+        """NA-DATA-09：PDF 书签（含删除墓碑）必须随笔记上行原样落库。"""
+        user = self._make_user()
+        note_id = uuid.uuid4()
+        bookmarks = (
+            '[{"id":"bm-1","name":"第一章","page":2,"offsetY":50},'
+            '{"id":"bm-2","name":"已删除","page":3,"offsetY":0,'
+            '"deleted":true,"deletedAt":"2026-12-10T00:00:00.000Z"}]'
+        )
+
+        result = SyncService.sync_notes(str(user.id), [{
+            '_id': str(note_id),
+            'title': 'PDF 笔记',
+            'content': '',
+            'pdfBookmarks': bookmarks,
+        }])
+
+        self.assertTrue(result['success'], result)
+        doc = self.db.notes.find_one({'_id': note_id})
+        self.assertIsNotNone(doc)
+        self.assertEqual(doc['pdfBookmarks'], bookmarks)
+
+    def test_sync_notes_keeps_structured_content_and_file_metadata(self):
+        """NA-FILE-08 / 分页 / 画布：离线重放不得丢弃结构化内容与阅读位置。"""
+        user = self._make_user()
+        note_id = uuid.uuid4()
+        structured = {
+            'pages': '[{"page":1,"elements":[]}]',
+            'strokeData': '{"strokes":[[0,0,1,1]]}',
+            'viewport': '{"scale":1.25,"offsetX":10,"offsetY":20}',
+            'canvasStyle': '{"background":"grid"}',
+            'noteStyle': '{"font":"serif"}',
+            'pageStyle': '{"margin":24}',
+            'pdfAnnotations': '[{"id":"a1","type":"highlight","page":2}]',
+            'pdfBookmarks': '[{"id":"bm-1","name":"第一章","page":2}]',
+            'pdfCurrentPage': 3,
+            'pdfTotalPages': 12,
+            'pdfScale': 1.5,
+            'currentPage': 2,
+            'totalPages': 5,
+            'file_name': '手册.pdf',
+            'file_type': 'pdf',
+            'original_file_name': 'manual.pdf',
+            'viewer_type': 'pdf',
+            'original_type': 'pdf',
+        }
+
+        result = SyncService.sync_notes(str(user.id), [{
+            '_id': str(note_id),
+            'title': '结构化笔记',
+            'content': '',
+            **structured,
+        }])
+
+        self.assertTrue(result['success'], result)
+        doc = self.db.notes.find_one({'_id': note_id})
+        self.assertIsNotNone(doc)
+        for key, expected in structured.items():
+            self.assertEqual(doc.get(key), expected, key)
+
+        pulled = SyncService.pull_notes(str(user.id))
+        self.assertTrue(pulled['success'], pulled)
+        item = next(
+            (entry for entry in pulled['data']['items'] if entry['_id'] == str(note_id)),
+            None,
+        )
+        self.assertIsNotNone(item)
+        for key, expected in structured.items():
+            self.assertEqual(item.get(key), expected, key)
+
+    def test_sync_notes_persists_owned_category_reference(self):
+        """NA-ORG-08：category 必须是用户自己的 UUID，且能被 pull_notes 回传。"""
+        user = self._make_user()
+        category = Category(user=user, name='工作').save()
+        note_id = uuid.uuid4()
+
+        result = SyncService.sync_notes(str(user.id), [{
+            '_id': str(note_id),
+            'title': '分类笔记',
+            'content': '内容',
+            'category': str(category.id),
+        }])
+
+        self.assertTrue(result['success'], result)
+        doc = self.db.notes.find_one({'_id': note_id})
+        self.assertIsNotNone(doc)
+        self.assertEqual(doc.get('category'), category.id)
+
+        pulled = SyncService.pull_notes(str(user.id))
+        self.assertTrue(pulled['success'], pulled)
+        item = next(
+            (entry for entry in pulled['data']['items'] if entry['_id'] == str(note_id)),
+            None,
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(str(item.get('category')), str(category.id))
+
+    def test_sync_notes_accepts_category_id_alias(self):
+        """DRF 客户端字段名是 category_id；sync 侧应兼容并落成 category 引用。"""
+        user = self._make_user()
+        category = Category(user=user, name='资料').save()
+        note_id = uuid.uuid4()
+
+        result = SyncService.sync_notes(str(user.id), [{
+            '_id': str(note_id),
+            'title': '别名分类',
+            'content': '',
+            'category_id': str(category.id),
+        }])
+
+        self.assertTrue(result['success'], result)
+        doc = self.db.notes.find_one({'_id': note_id})
+        self.assertEqual(doc.get('category'), category.id)
+        self.assertNotIn('category_id', doc)
+
+    def test_sync_notes_drops_other_users_category(self):
+        """不能把别人的分类 UUID 挂到自己笔记上（越权引用直接丢弃）。"""
+        user = self._make_user()
+        other = MongoUser(username='category_owner_2', password='!unusable-password-hash').save()
+        foreign_category = Category(user=other, name='他人分类').save()
+        note_id = uuid.uuid4()
+
+        result = SyncService.sync_notes(str(user.id), [{
+            '_id': str(note_id),
+            'title': '越权分类',
+            'content': '',
+            'category': str(foreign_category.id),
+        }])
+
+        self.assertTrue(result['success'], result)
+        doc = self.db.notes.find_one({'_id': note_id})
+        self.assertIsNotNone(doc)
+        self.assertIsNone(doc.get('category'))
+
+    def test_sync_notes_explicit_null_category_clears_reference(self):
+        """显式 category: null 表示取消分类，不能被当成「未携带」保留旧值。"""
+        user = self._make_user()
+        category = Category(user=user, name='待移除').save()
+        note_id = uuid.uuid4()
+        Note(id=note_id, title='旧分类', content='', user=user, category=category).save()
+
+        result = SyncService.sync_notes(str(user.id), [{
+            '_id': str(note_id),
+            'title': '旧分类',
+            'content': '',
+            'category': None,
+        }])
+
+        self.assertTrue(result['success'], result)
+        doc = self.db.notes.find_one({'_id': note_id})
+        self.assertIsNone(doc.get('category'))

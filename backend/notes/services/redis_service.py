@@ -12,6 +12,7 @@ class RedisService:
     Structure:
     - note:session:{note_id}:users -> Hash {user_id: user_info_json}
     - note:session:{note_id}:cursors -> Hash {user_id: cursor_info_json}
+    - note:session:{note_id}:selections -> Hash {user_id: selection_info_json}
     - note:version:{note_id} -> String (int)
     """
 
@@ -50,6 +51,9 @@ class RedisService:
     def _get_cursor_key(self, note_id):
         return f"note:session:{note_id}:cursors"
 
+    def _get_selection_key(self, note_id):
+        return f"note:session:{note_id}:selections"
+
     def add_user(self, note_id, user_id, user_info):
         """Add or update a user in the session"""
         if not self._check_connection(): return
@@ -67,9 +71,11 @@ class RedisService:
             key = self._get_user_key(note_id)
             self.r.hdel(key, user_id)
             
-            # Also remove their cursor
+            # Also remove their cursor and selection
             cursor_key = self._get_cursor_key(note_id)
             self.r.hdel(cursor_key, user_id)
+            selection_key = self._get_selection_key(note_id)
+            self.r.hdel(selection_key, user_id)
         except Exception as e:
             logger.error(f"Redis error in remove_user: {e}")
 
@@ -103,6 +109,27 @@ class RedisService:
             return {uid: json.loads(data) for uid, data in cursors_raw.items()}
         except Exception as e:
             logger.error(f"Redis error in get_cursors: {e}")
+            return {}
+
+    def update_selection(self, note_id, user_id, selection_data):
+        """NA-EXT-10: keep the latest selection so new joiners see it."""
+        if not self._check_connection(): return
+        try:
+            key = self._get_selection_key(note_id)
+            self.r.hset(key, user_id, json.dumps(selection_data))
+            self.r.expire(key, self.TTL)
+        except Exception as e:
+            logger.error(f"Redis error in update_selection: {e}")
+
+    def get_selections(self, note_id):
+        """Get all selections in the session"""
+        if not self._check_connection(): return {}
+        try:
+            key = self._get_selection_key(note_id)
+            selections_raw = self.r.hgetall(key)
+            return {uid: json.loads(data) for uid, data in selections_raw.items()}
+        except Exception as e:
+            logger.error(f"Redis error in get_selections: {e}")
             return {}
 
     def get_user_count(self, note_id):

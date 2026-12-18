@@ -14,22 +14,27 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import ScreenState, {resolveStateMessage} from '../../components/common/ScreenState';
 import {
   fetchFollowers,
   selectFollowers,
   selectFollowersPagination,
-  selectIsLoading,
-  selectError,
+  selectFollowersStatus,
+  selectFollowersError,
 } from '../../redux/slices/communitySlice';
 import useHideMainTabBar from './useHideMainTabBar';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const FollowersScreen = ({ route, navigation }) => {
   const { userId } = route.params || {};
   const dispatch = useDispatch();
   const followers = useSelector(selectFollowers) || [];
   const pagination = useSelector(selectFollowersPagination) || {};
-  const isLoading = useSelector(selectIsLoading);
-  const error = useSelector(selectError);
+  const followersStatus = useSelector(selectFollowersStatus);
+  const isLoading =
+    Boolean(userId) &&
+    (followersStatus === 'idle' || followersStatus === 'loading');
+  const error = useSelector(selectFollowersError);
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
@@ -105,19 +110,39 @@ const FollowersScreen = ({ route, navigation }) => {
     </TouchableOpacity>
   );
 
-  const renderEmpty = () => (
-    <View style={styles.emptyWrap} testID="state.community.followers.empty">
-      <Icon name="group" size={34} color={theme.colors?.textSecondary || '#8A99A8'} />
-      <Text style={[styles.emptyText, { color: theme.colors?.textSecondary || '#8A99A8' }]}>暂无粉丝</Text>
-      <TouchableOpacity
-        style={[styles.retryButton, { borderColor: `${theme.colors?.primary || '#2196F3'}66` }]}
-        onPress={handleRefresh}
-        testID="action.community.followers.retryEmpty"
-      >
-        <Text style={[styles.retryButtonText, { color: theme.colors?.primary || '#2196F3' }]}>刷新</Text>
-      </TouchableOpacity>
-    </View>
-  );
+  const renderEmpty = () => {
+    if (isLoading) {
+      return (
+        <ScreenState
+          status="loading"
+          scope="community.followers"
+          loadingText="加载粉丝..."
+          skeleton
+        />
+      );
+    }
+    if (error) {
+      return (
+        <ScreenState
+          status="error"
+          scope="community.followers"
+          title="粉丝加载失败"
+          message={resolveStateMessage(error)}
+          onRetry={handleRefresh}
+        />
+      );
+    }
+    return (
+      <ScreenState
+        status="empty"
+        scope="community.followers"
+        icon="group"
+        title="暂无粉丝"
+        actionLabel="刷新"
+        onAction={handleRefresh}
+      />
+    );
+  };
 
   const renderFooter = () => {
     if (!hasData) {return null;}
@@ -195,7 +220,7 @@ const FollowersScreen = ({ route, navigation }) => {
             tintColor={theme.colors?.primary || '#2196F3'}
           />
         )}
-        ListEmptyComponent={!isLoading ? renderEmpty : null}
+        ListEmptyComponent={renderEmpty}
         ListFooterComponent={renderFooter}
         onEndReached={handleLoadMore}
         onEndReachedThreshold={0.4}
@@ -301,28 +326,6 @@ const styles = StyleSheet.create({
   time: {
     fontSize: 12,
   },
-  emptyWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 26,
-  },
-  emptyText: {
-    marginTop: 8,
-    fontSize: 14,
-  },
-  retryButton: {
-    marginTop: 10,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    backgroundColor: 'rgba(255,255,255,0.82)',
-  },
-  retryButtonText: {
-    fontWeight: '600',
-  },
   footerWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -336,4 +339,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default FollowersScreen;
+export default withHorizontalSafeArea(FollowersScreen);

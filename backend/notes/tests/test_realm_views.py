@@ -4,6 +4,7 @@ MongoDB Realm视图测试
 
 import json
 import uuid
+from datetime import timedelta
 from django.test import TestCase
 from django.urls import reverse
 from rest_framework.test import APIClient
@@ -147,6 +148,59 @@ class RealmNoteViewSetTestCase(TestCase):
         self.assertEqual(response.data['content'], '更新的笔记内容')
         self.assertTrue(response.data['is_favorite'])
         self.assertTrue(response.data['is_public'])
+
+    def test_update_note_if_match_current_version_succeeds(self):
+        """If-Match 与服务端当前 updated_at 一致时才允许写入（NA-SYNC-09）。"""
+        current = Note.objects.get(id=self.note.id)
+        url = notes_realm_url('notes', self.note.id)
+        data = {'title': '并发更新', 'content': '并发更新内容'}
+
+        response = self.client.put(
+            url,
+            data,
+            format='json',
+            HTTP_IF_MATCH=f'"{current.updated_at.isoformat()}"',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['title'], '并发更新')
+
+    def test_update_note_if_match_stale_returns_conflict_without_writing(self):
+        """过期 If-Match 返回 409 + 服务端快照，且不覆盖服务端内容（NA-SYNC-09）。"""
+        url = notes_realm_url('notes', self.note.id)
+        data = {'title': '本地旧版本', 'content': '本地旧版本内容'}
+        stale = (timezone.now() - timedelta(minutes=5)).isoformat()
+
+        response = self.client.put(
+            url,
+            data,
+            format='json',
+            HTTP_IF_MATCH=f'"{stale}"',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.data['code'], 2002)
+        self.assertEqual(response.data['server_note']['title'], '测试笔记')
+        self.assertTrue(response.data['server_updated_at'])
+
+        persisted = Note.objects.get(id=self.note.id)
+        self.assertEqual(persisted.title, '测试笔记')
+        self.assertEqual(persisted.content, '测试笔记内容')
+
+    def test_update_note_if_unmodified_since_stale_returns_conflict(self):
+        """兼容标准 If-Unmodified-Since 头（NA-SYNC-09）。"""
+        url = notes_realm_url('notes', self.note.id)
+        data = {'title': '本地旧版本', 'content': '本地旧版本内容'}
+        stale = (timezone.now() - timedelta(minutes=5)).isoformat()
+
+        response = self.client.put(
+            url,
+            data,
+            format='json',
+            HTTP_IF_UNMODIFIED_SINCE=stale,
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
 
     def test_delete_note(self):
         """测试删除笔记"""

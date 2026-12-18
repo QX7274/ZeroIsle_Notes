@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, TouchableOpacity, Text } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { CodeEditor, CodeRunner } from '../../components/code';
 import { analyticsService } from '../../services/analytics/analyticsService';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const CodeEditorScreen = () => {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
   const [code, setCode] = useState('');
   const [language, setLanguage] = useState('javascript');
   const [showRunner, setShowRunner] = useState(false);
@@ -60,6 +63,7 @@ const CodeEditorScreen = () => {
           {
             backgroundColor: `${theme.colors.card}E0`,
             borderBottomColor: 'rgba(33,150,243,0.18)',
+            paddingTop: Math.max(insets.top, 12),
           },
         ]}
       >
@@ -139,4 +143,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default CodeEditorScreen;
+export default withHorizontalSafeArea(CodeEditorScreen);

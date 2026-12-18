@@ -3,7 +3,6 @@
  */
 import React, { useEffect } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   RefreshControl,
   StyleSheet,
@@ -14,22 +13,15 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useNavigation } from '@react-navigation/native';
 import { Text } from 'react-native-paper';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { fetchGroups, selectGroups, selectGroupsError, selectGroupsLoading } from '../../redux/slices/groupsSlice';
+import {
+  fetchGroups,
+  selectGroups,
+  selectGroupListError,
+  selectGroupListStatus,
+} from '../../redux/slices/groupsSlice';
 import { useTheme } from '../../context/ThemeContext';
-import { EmptyState, ErrorState } from '../../components/common';
+import { EmptyState, ScreenState, resolveStateMessage } from '../../components/common';
 import { BORDER, ELEVATION, RADIUS, SIZE, SPACING } from '../../theme/tokens';
-
-const isNetworkLikeError = (value) => {
-  const message = String(value || '');
-  return (
-    message.includes('Network Error') ||
-    message.includes('network error') ||
-    message.includes('网络') ||
-    message.includes('离线') ||
-    message.includes('无缓存') ||
-    message.includes('offline')
-  );
-};
 
 const GroupList = () => {
   const { theme } = useTheme();
@@ -38,19 +30,22 @@ const GroupList = () => {
   const navigation = useNavigation();
 
   const groups = useSelector(selectGroups) || [];
-  const isLoading = useSelector(selectGroupsLoading);
-  const error = useSelector(selectGroupsError);
-  const showErrorState = Boolean(error) && !isNetworkLikeError(error);
+  const status = useSelector(selectGroupListStatus);
+  const error = useSelector(selectGroupListError);
+  const isFetching = status === 'loading';
+  const isLoading = status === 'idle' || isFetching;
+  const showErrorState = status === 'failed' && groups.length === 0;
 
   const groupCount = groups.length;
   const listState = isLoading ? 'loading' : showErrorState ? 'error' : groupCount === 0 ? 'empty' : 'ready';
-  const refreshingVisible = isLoading && groupCount > 0;
-  const busyVisible = Boolean(isLoading);
-  const errorVisible = showErrorState;
+  const refreshingVisible = isFetching && groupCount > 0;
+  const busyVisible = isLoading;
+  const showInlineError = status === 'failed' && groupCount > 0;
+  const errorVisible = showErrorState || showInlineError;
   const emptyVisible = !isLoading && !showErrorState && groupCount === 0;
 
   const loadGroups = async () => {
-    if (isLoading) {
+    if (isFetching) {
       return;
     }
     try {
@@ -119,14 +114,25 @@ const GroupList = () => {
   const renderEmptyComponent = () => {
     if (isLoading) {
       return (
-        <View style={styles.centerContainer}>
-          <ActivityIndicator size="large" color={colors.primary} />
-        </View>
+        <ScreenState
+          status="loading"
+          scope="groups.list"
+          loadingText="正在加载群组..."
+          skeleton
+        />
       );
     }
 
     if (showErrorState) {
-      return <ErrorState message={error} onRetry={loadGroups} />;
+      return (
+        <ScreenState
+          status="error"
+          scope="groups.list"
+          title="群组列表加载失败"
+          message={resolveStateMessage(error, '请检查网络后重试')}
+          onRetry={loadGroups}
+        />
+      );
     }
 
     return (
@@ -140,6 +146,7 @@ const GroupList = () => {
         secondaryButtonTitle="加入群组"
         secondaryButtonTestID="action.group.emptyJoin"
         onSecondaryButtonPress={handleJoinGroup}
+        testID="state.groups.list.empty"
       />
     );
   };
@@ -152,6 +159,22 @@ const GroupList = () => {
       <View testID={`state.groups.list.busy.visibility.${busyVisible ? 'visible' : 'hidden'}`} />
       <View testID={`state.groups.list.error.visibility.${errorVisible ? 'visible' : 'hidden'}`} />
       <View testID={`state.groups.list.empty.visibility.${emptyVisible ? 'visible' : 'hidden'}`} />
+
+      {showInlineError ? (
+        <View style={styles.inlineError} testID="state.groups.list.refreshError">
+          <Icon name="alert-circle-outline" size={16} color="#B91C1C" />
+          <Text style={styles.inlineErrorText}>
+            {resolveStateMessage(error, '群组列表刷新失败，请稍后重试')}
+          </Text>
+          <TouchableOpacity
+            style={styles.inlineErrorRetry}
+            onPress={loadGroups}
+            testID="action.groups.list.retry"
+          >
+            <Text style={styles.inlineErrorRetryText}>重试</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
       <FlatList
         data={groups}
@@ -235,11 +258,37 @@ const styles = StyleSheet.create({
   createdAt: {
     fontSize: 12,
   },
-  centerContainer: {
-    flex: 1,
-    justifyContent: 'center',
+  inlineError: {
+    marginHorizontal: SPACING.md,
+    marginTop: SPACING.sm,
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: SPACING.sm,
+    borderRadius: RADIUS.md,
+    borderWidth: BORDER.width.thin,
+    borderColor: '#FECACA',
+    backgroundColor: 'rgba(254,242,242,0.92)',
+    flexDirection: 'row',
     alignItems: 'center',
-    padding: SPACING.xl,
+    gap: SPACING.sm,
+  },
+  inlineErrorText: {
+    flex: 1,
+    color: '#B91C1C',
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  inlineErrorRetry: {
+    paddingHorizontal: SPACING.sm,
+    paddingVertical: 5,
+    borderRadius: RADIUS.sm,
+    borderWidth: BORDER.width.thin,
+    borderColor: '#FCA5A5',
+    backgroundColor: 'rgba(255,255,255,0.85)',
+  },
+  inlineErrorRetryText: {
+    color: '#B91C1C',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });
 

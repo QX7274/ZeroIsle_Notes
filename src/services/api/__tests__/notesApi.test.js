@@ -69,6 +69,7 @@ const realm = {
 jest.mock('../apiClient', () => ({
   __esModule: true,
   default: {
+    get: jest.fn(),
     post: jest.fn(),
     put: jest.fn(),
     delete: jest.fn(),
@@ -155,12 +156,111 @@ describe('notesApi P0 contracts', () => {
   beforeEach(() => {
     Object.values(stores).forEach((store) => store.clear());
     apiClient.post.mockReset();
+    apiClient.get.mockReset();
     apiClient.put.mockReset();
     apiClient.put.mockResolvedValue({});
     require('../../network/networkService').networkService.isOnline.mockReturnValue(false);
     SearchIndex.createOrUpdate.mockReset();
     objectIdCounter = 0;
     require('../../database/realmService').default.createObjectId.mockImplementation(() => `generated-${++objectIdCounter}`);
+  });
+
+  it('getById 对字符串 metadata 先解析再写回（AUD-A-004）', async () => {
+    realm.create('Note', {
+      _id: 'pdf-note-1',
+      title: 'PDF 笔记',
+      content: '',
+      type: 'pdf',
+      file_type: 'pdf',
+      file_uri: 'file:///tmp/a.pdf',
+      metadata: JSON.stringify({ requiresConversion: true }),
+    });
+
+    const result = await notesApi.getById('pdf-note-1');
+
+    expect(result.success).toBe(true);
+    // 写回仍必须是字符串（Realm schema 是 string），且原有键保留
+    expect(typeof result.data.metadata).toBe('string');
+    expect(JSON.parse(result.data.metadata)).toEqual({
+      requiresConversion: true,
+      pdfPath: 'file:///tmp/a.pdf',
+    });
+  });
+
+  it('getById 在线时用较新的服务端详情覆盖本地（NA-SYNC-18）', async () => {
+    const noteId = '11111111-1111-4111-8111-111111111111';
+    realm.create('Note', {
+      _id: noteId,
+      title: '旧标题',
+      content: '旧正文',
+      metadata: '{}',
+      is_synced: true,
+      syncStatus: 'synced',
+      updated_at: new Date('2026-12-01T00:00:00.000Z'),
+    });
+    require('../../network/networkService').networkService.isOnline.mockReturnValue(true);
+    apiClient.get.mockResolvedValue({
+      id: noteId,
+      title: '新标题',
+      content: '其他设备修改后的正文',
+      tags: [],
+      attachments: [],
+      updated_at: '2026-12-10T00:00:00.000Z',
+    });
+
+    const result = await notesApi.getById(noteId);
+
+    expect(apiClient.get).toHaveBeenCalledWith(
+      `/notes/notes/${noteId}/`,
+    );
+    expect(result.data.title).toBe('新标题');
+    expect(result.data.content).toBe('其他设备修改后的正文');
+    expect(realm.objectForPrimaryKey('Note', noteId).title).toBe('新标题');
+  });
+
+  it('getById 对本地未上行修改不发请求、不覆盖（NA-SYNC-18）', async () => {
+    const noteId = '22222222-2222-4222-8222-222222222222';
+    realm.create('Note', {
+      _id: noteId,
+      title: '本地待上行',
+      content: '本地正文',
+      metadata: '{}',
+      is_synced: false,
+      syncStatus: 'pending',
+      updated_at: new Date('2026-12-01T00:00:00.000Z'),
+    });
+    require('../../network/networkService').networkService.isOnline.mockReturnValue(true);
+
+    const result = await notesApi.getById(noteId);
+
+    expect(apiClient.get).not.toHaveBeenCalled();
+    expect(result.data.title).toBe('本地待上行');
+  });
+
+  it('getById 在服务端不更新时保留本地内容（NA-SYNC-18）', async () => {
+    const noteId = '33333333-3333-4333-8333-333333333333';
+    realm.create('Note', {
+      _id: noteId,
+      title: '本地较新',
+      content: '本地正文',
+      metadata: '{}',
+      is_synced: true,
+      syncStatus: 'synced',
+      updated_at: new Date('2026-12-10T00:00:00.000Z'),
+    });
+    require('../../network/networkService').networkService.isOnline.mockReturnValue(true);
+    apiClient.get.mockResolvedValue({
+      id: noteId,
+      title: '服务端旧标题',
+      content: '服务端旧正文',
+      tags: [],
+      updated_at: '2026-12-01T00:00:00.000Z',
+    });
+
+    const result = await notesApi.getById(noteId);
+
+    expect(apiClient.get).toHaveBeenCalledTimes(1);
+    expect(result.data.title).toBe('本地较新');
   });
 
   it('maps editor image fields to the backend attachment contract', async () => {
@@ -284,6 +384,21 @@ describe('notesApi P0 contracts', () => {
     });
   });
 
+  it('本地更新/自动保存后回到待同步，避免下行同步覆盖新内容', async () => {
+    await notesApi.createNote({ _id: 'dirty-note-1', title: '标题', content: '原文' });
+
+    // 模拟一次成功上行后的状态
+    stores.Note.set('dirty-note-1', { ...stores.Note.get('dirty-note-1'), is_synced: true, syncStatus: 'synced' });
+    await notesApi.updateNote('dirty-note-1', { content: '本地新内容' });
+    expect(stores.Note.get('dirty-note-1').is_synced).toBe(false);
+    expect(stores.Note.get('dirty-note-1').syncStatus).toBe('pending');
+
+    stores.Note.set('dirty-note-1', { ...stores.Note.get('dirty-note-1'), is_synced: true, syncStatus: 'synced' });
+    await notesApi.autoSaveNote('dirty-note-1', { content: '自动保存内容' });
+    expect(stores.Note.get('dirty-note-1').is_synced).toBe(false);
+    expect(stores.Note.get('dirty-note-1').syncStatus).toBe('pending');
+  });
+
   it('queues a normal note deletion as a durable operation', async () => {
     await notesApi.createNote({ _id: 'queued-note-3', title: '待删除', content: '内容' });
     stores.OfflineQueue.clear();
@@ -304,11 +419,22 @@ describe('notesApi P0 contracts', () => {
     await notesApi.createNote({ _id: 'note-restore', title: '标题', content: '原始内容' });
     await notesApi.autoSaveNote('note-restore', { content: '新内容' });
     const history = await notesApi.getNoteHistory('note-restore');
+    stores.OfflineQueue.clear();
 
     const restored = await notesApi.restoreNoteVersion('note-restore', history[0].version_id);
 
     expect(restored).toMatchObject({ id: 'note-restore', content: '新内容' });
     expect((await notesApi.getNoteHistory('note-restore')).length).toBe(2);
+    // NA-VER-07：恢复必须入队上行，否则服务端旧内容会在下一次 pull 覆盖恢复结果。
+    expect(
+      Array.from(stores.OfflineQueue.values()).some(
+        item =>
+          item.entity_id === 'note-restore' &&
+          item.entity_type === 'Note' &&
+          item.operation === 'update',
+      ),
+    ).toBe(true);
+    expect(stores.Note.get('note-restore').is_synced).toBe(false);
   });
 
   it('persists an offline note and deduplicates a repeated client operation', async () => {
@@ -449,6 +575,75 @@ describe('notesApi P0 contracts', () => {
     );
   });
 
+  it('updateNote 未传 tags 时保留原有标签，不静默清空', async () => {
+    await notesApi.createNote({
+      _id: 'tag-preserve-1',
+      title: '标签保留',
+      content: '旧内容',
+      tags: ['工作', '重要'],
+    });
+
+    const updated = await notesApi.updateNote('tag-preserve-1', {
+      title: '新标题',
+      content: '新内容',
+    });
+
+    expect(updated.data.tags).toEqual(['工作', '重要']);
+    expect(stores.Note.get('tag-preserve-1').tags).toEqual(['工作', '重要']);
+  });
+
+  it('updateNote 保留加密标记/版本/信封字段（NA-EXT-06）', async () => {
+    await notesApi.createNote({
+      _id: 'enc-fields-1',
+      title: '加密字段',
+      content: '内容',
+    });
+
+    await notesApi.updateNote('enc-fields-1', {
+      is_encrypted: false,
+      encryptionVersion: 1,
+      encryptedPayload: '{"v":1}',
+    });
+
+    expect(stores.Note.get('enc-fields-1')).toEqual(
+      expect.objectContaining({
+        is_encrypted: false,
+        encryptionVersion: 1,
+        encryptedPayload: '{"v":1}',
+      }),
+    );
+  });
+
+  it('updateNote 显式传空数组时才清空标签', async () => {
+    await notesApi.createNote({
+      _id: 'tag-clear-1',
+      title: '清空标签',
+      content: '内容',
+      tags: ['工作'],
+    });
+
+    const updated = await notesApi.updateNote('tag-clear-1', { tags: [] });
+
+    expect(updated.data.tags).toEqual([]);
+    expect(stores.Note.get('tag-clear-1').tags).toEqual([]);
+  });
+
+  it('createNote/updateNote 保留 is_favorite 收藏状态', async () => {
+    const created = await notesApi.createNote({
+      _id: 'favorite-note-1',
+      title: '收藏笔记',
+      content: '内容',
+      is_favorite: true,
+    });
+
+    expect(created.data.is_favorite).toBe(true);
+    expect(stores.Note.get('favorite-note-1').is_favorite).toBe(true);
+
+    await notesApi.updateNote('favorite-note-1', { is_favorite: false });
+
+    expect(stores.Note.get('favorite-note-1').is_favorite).toBe(false);
+  });
+
   it('deleteNote 成功后同步移除搜索索引', async () => {
     await notesApi.createNote({ _id: 'preview-note-3', title: '待删除', content: '内容' });
     const softDelete = jest.fn();
@@ -507,5 +702,80 @@ describe('notesApi P0 contracts', () => {
     expect(metadata).toHaveProperty('pdfPath');
     expect(metadata).toHaveProperty('lastOpenedPage', 1);
     expect(metadata).toHaveProperty('pageCount');
+  });
+
+  it('markNotePendingSync 把直接写 Realm 的笔记标脏并入队（NA-FILE-08）', async () => {
+    realm.create('Note', {
+      _id: 'note-pdf-pending',
+      title: 'PDF',
+      content: '',
+      type: 'pdf',
+      metadata: JSON.stringify({ server_id: '55555555-5555-5555-8555-555555555555' }),
+      is_synced: true,
+    });
+
+    const result = await notesApi.markNotePendingSync('note-pdf-pending');
+
+    expect(result.queued).toBe(true);
+    // 结构化字段只能经 /sync/notes/ 重放落库；在线 PUT 会被 serializer 丢弃，
+    // 且会刷新服务端 updated_at，反向压制队列重放。
+    expect(result.pushed).toBe(false);
+    const note = stores.Note.get('note-pdf-pending');
+    expect(note.is_synced).toBe(false);
+    expect(note.syncStatus).toBe('pending');
+    expect(
+      Array.from(stores.OfflineQueue.values()).some(
+        item => item.entity_type === 'Note' && item.operation === 'update',
+      ),
+    ).toBe(true);
+  });
+
+  it('markNotePendingSync 支持固定 queueKey 覆盖画布快照（NA-CANVAS-07）', async () => {
+    realm.create('Note', {
+      _id: 'note-canvas-pending',
+      title: '画布',
+      content: '',
+      type: 'canvas',
+      strokeData: JSON.stringify([{ id: 's1' }]),
+      is_synced: true,
+    });
+
+    await notesApi.markNotePendingSync('note-canvas-pending', { queueKey: 'canvas_export' });
+    await notesApi.markNotePendingSync('note-canvas-pending', { queueKey: 'canvas_export' });
+
+    const entries = Array.from(stores.OfflineQueue.values()).filter(
+      item => item.entity_id === 'note-canvas-pending',
+    );
+    expect(entries).toHaveLength(1);
+    expect(entries[0]._id).toBe('offline_note_note-canvas-pending_canvas_export');
+    expect(JSON.parse(entries[0].data).strokeData).toBe(JSON.stringify([{ id: 's1' }]));
+  });
+
+  it('queueAttachmentUpload 只入队，不尝试联网上传（NA-DATA-01）', async () => {
+    realm.create('Note', {
+      _id: 'note-image-queue',
+      title: '图文笔记',
+      content: '',
+      is_synced: true,
+    });
+
+    const result = await notesApi.queueAttachmentUpload('note-image-queue', {
+      uri: 'file:///tmp/离线图.png',
+      name: '离线图.png',
+      type: 'image/png',
+      replaceUri: 'file:///tmp/离线图.png',
+    });
+
+    expect(result.queued).toBe(true);
+    const entry = Array.from(stores.OfflineQueue.values()).find(
+      item => item.entity_type === 'attachment',
+    );
+    expect(entry).toBeTruthy();
+    expect(JSON.parse(entry.data)).toMatchObject({
+      noteId: 'note-image-queue',
+      fileUri: 'file:///tmp/离线图.png',
+      mimeType: 'image/png',
+    });
+    expect(apiClient.post).not.toHaveBeenCalled();
   });
 });

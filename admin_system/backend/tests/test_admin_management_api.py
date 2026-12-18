@@ -62,10 +62,43 @@ def test_admin_payload_matches_frontend_contract(client):
     """字段必须与前端 mockAdmins 的形状一致，避免前端再适配。"""
     resp = client.get("/api/settings/admins/?page_size=200")
     item = next(a for a in resp.data["results"] if a["username"] == "mgr_admin")
-    for key in ("id", "username", "email", "role", "status", "lastLogin", "createdAt"):
+    for key in (
+        "id",
+        "username",
+        "email",
+        "role",
+        "status",
+        "lastLogin",
+        # AUD-H-008：前端有「最后登录IP」列，序列化器必须给出该字段。
+        "lastLoginIp",
+        "createdAt",
+    ):
         assert key in item, f"缺少字段 {key}"
     assert item["role"] in ("superadmin", "admin")
     assert item["status"] in ("active", "inactive")
+
+
+def test_reset_password_returns_working_new_password(client):
+    """AUD-H-009：重置密码必须真实写库，并返回可登录的新密码。
+
+    历史缺陷：前端把新密码放进 updateAdmin({password})，后端 update 不处理
+    password，页面提示「重置密码成功」但密码根本没变。
+    """
+    from django.contrib.auth.hashers import check_password
+
+    target = _mk("reset_pwd_target", is_staff=True)
+    old_hash = getattr(
+        UserProfile.objects(id=target.id).first(), "password", ""
+    )
+
+    resp = client.post(f"/api/settings/admins/{target.id}/reset_password/")
+    assert resp.status_code == 200, getattr(resp, "data", None)
+    new_password = resp.data.get("new_password")
+    assert isinstance(new_password, str) and len(new_password) == 12
+
+    refreshed = UserProfile.objects(id=target.id).first()
+    assert refreshed.password != old_hash
+    assert check_password(new_password, refreshed.password)
 
 
 def test_promote_existing_user_to_admin(client):
@@ -148,3 +181,23 @@ def test_non_admin_cannot_access(client):
     api.credentials(HTTP_AUTHORIZATION="Bearer " + token)
     resp = api.get("/api/settings/admins/")
     assert resp.status_code in (401, 403)
+
+
+def test_logout_succeeds_even_without_blacklist(client):
+    """AUD-H-012：未安装 token_blacklist 时，登出也必须返回成功。
+
+    历史缺陷：LogoutView 无条件调用 RefreshToken(...).blacklist()，
+    而本项目 INSTALLED_APPS 没有 rest_framework_simplejwt.token_blacklist，
+    于是每次登出都在客户端已清 token 后返回 400。
+    """
+    # 不带 refresh：客户端只需丢弃本地令牌
+    resp = client.post("/api/auth/logout/", {}, format="json")
+    assert resp.status_code == 200, getattr(resp, "data", None)
+    assert resp.data["status"] == "success"
+
+    # 带一个无效 refresh：黑名单失败也不应影响登出结果
+    resp = client.post(
+        "/api/auth/logout/", {"refresh": "not-a-real-token"}, format="json"
+    )
+    assert resp.status_code == 200, getattr(resp, "data", None)
+    assert resp.data["status"] == "success"

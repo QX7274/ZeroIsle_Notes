@@ -38,7 +38,6 @@ ROOT_DIRS = [
     "android",
     "ios",
     "web",
-    "Info",
     "docs",
     "admin_system",
     "electron",

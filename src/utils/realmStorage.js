@@ -44,7 +44,7 @@ const realmStorage = {
           realm.create('StorageItem', {
             key: key,
             value: value,
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }
@@ -128,7 +128,7 @@ const realmStorage = {
             realm.create('StorageItem', {
               key: key,
               value: value,
-              createdAt: new Date(),
+              created_at: new Date(),
               updated_at: new Date(),
             });
           }

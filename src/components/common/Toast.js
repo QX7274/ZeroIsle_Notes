@@ -8,6 +8,7 @@ import { useSelector, useDispatch } from 'react-redux';
 import { selectToast, hideToast } from '../../redux/slices/uiSlice';
 import { SPACING, ELEVATION, ANIMATION, COMPONENT, Z_INDEX } from '../../theme/tokens';
 import { useTheme } from '../../context/ThemeContext';
+import { useReduceMotion } from '../../hooks/useReduceMotion';
 
 const NOISY_TOAST_PATTERNS = [
   '获取群组邀请失败',
@@ -37,6 +38,17 @@ const shouldSuppressToast = (value) => {
   return NOISY_TOAST_PATTERNS.some((pattern) => message.includes(pattern.toLowerCase()));
 };
 
+// UX-02：Toast 必须尊重调用方时长；过短看不清，过长遮挡操作，做一次兜底夹取。
+const MIN_TOAST_DURATION = 1500;
+const MAX_TOAST_DURATION = 10000;
+const resolveToastDuration = (duration) => {
+  const value = Number(duration);
+  if (!Number.isFinite(value) || value <= 0) {
+    return 3000;
+  }
+  return Math.min(MAX_TOAST_DURATION, Math.max(MIN_TOAST_DURATION, value));
+};
+
 /**
  * 通用Toast提示组件
  * 自动连接到Redux状态，显示全局Toast消息
@@ -46,6 +58,7 @@ const Toast = () => {
   const dispatch = useDispatch();
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const { colors } = useTheme();
+  const { animationDuration } = useReduceMotion();
   // 获取动态样式
   const dynamicStyles = getStyles(colors);
 
@@ -60,26 +73,26 @@ const Toast = () => {
       // 显示Toast
       Animated.timing(fadeAnim, {
         toValue: 1,
-        duration: ANIMATION.duration.normal,
+        duration: animationDuration(ANIMATION.duration.normal),
         easing: Easing.bezier(0.4, 0, 0.2, 1), // Standard easing
         useNativeDriver: true,
       }).start();
 
-      // 设置自动隐藏
+      // 设置自动隐藏：使用调用方时长（错误/警告默认更长）
       const timer = setTimeout(() => {
         Animated.timing(fadeAnim, {
           toValue: 0,
-          duration: ANIMATION.duration.normal,
+          duration: animationDuration(ANIMATION.duration.normal),
           easing: Easing.bezier(0.4, 0, 0.2, 1),
           useNativeDriver: true,
         }).start(() => {
           dispatch(hideToast());
         });
-      }, 3000); // 3秒后自动隐藏
+      }, resolveToastDuration(toast.duration));
 
       return () => clearTimeout(timer);
     }
-  }, [toast.visible, fadeAnim, dispatch]);
+  }, [toast.visible, toast.duration, fadeAnim, dispatch, animationDuration]);
 
   if (!toast.visible || shouldSuppressToast(toast.message)) {
     return null;
@@ -118,9 +131,19 @@ const Toast = () => {
         },
       ]}
       pointerEvents="none" // 防止点击穿透阻挡下方交互
+      accessibilityLiveRegion={toast.type === 'error' ? 'assertive' : 'polite'}
+      accessibilityRole="alert"
+      accessible
+      testID="toast.container"
     >
       <View style={toastStyle}>
-        <Text style={dynamicStyles.text}>{toast.message}</Text>
+        <Text
+          style={dynamicStyles.text}
+          accessibilityLabel={toast.message}
+          testID="toast.message"
+        >
+          {toast.message}
+        </Text>
       </View>
     </Animated.View>
   );

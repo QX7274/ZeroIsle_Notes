@@ -22,7 +22,8 @@ import { getSnippets, toDoc } from '../../services/kbSnippetStore';
 import { useNavigation } from '@react-navigation/native';
 import { useTheme } from '../../context/ThemeContext';
 import { SPACING, FONT_SIZES, BORDER_RADIUS } from '../../utils/constants/dimensions';
-import { EmptyState } from '../../components/common';
+import { ScreenState } from '../../components/common';
+import { resolveStateMessage } from '../../components/common/ScreenState';
 import { askKnowledgeBase, clearConversation } from '../../redux/slices/knowledgeBaseSlice';
 
 const QATab = ({ kbId }) => {
@@ -32,10 +33,12 @@ const QATab = ({ kbId }) => {
   const navigation = useNavigation();
   const dispatch = useDispatch();
 
-  const { conversation, status, nodes } = useSelector((state) => state.knowledgeBase);
+  const { conversation, qaStatus, qaError, nodes } = useSelector((state) => state.knowledgeBase);
   const [input, setInput] = useState('');
   const [inlineHint, setInlineHint] = useState('');
   const docsRef = useRef([]);
+  const lastQueryRef = useRef('');
+  const isAsking = qaStatus === 'loading';
 
   const notifyNonBlocking = (message) => {
     if (!message) {
@@ -71,15 +74,24 @@ const QATab = ({ kbId }) => {
   }, [nodes, kbId]);
 
   const handleSend = useCallback(() => {
-    if (!input.trim() || status === 'loading') {return;}
+    const query = input.trim();
+    if (!query || isAsking) {return;}
 
+    lastQueryRef.current = query;
     // 本地检索 TopK 片段（仅文本与最小源信息）
-    const snippets = searchTopSnippets(docsRef.current || [], input.trim(), 5);
-    const queryData = { query: input.trim(), snippets };
+    const snippets = searchTopSnippets(docsRef.current || [], query, 5);
+    const queryData = { query, snippets };
 
     dispatch(askKnowledgeBase({ id: kbId, queryData }));
     setInput('');
-  }, [input, status, dispatch, kbId]);
+  }, [input, isAsking, dispatch, kbId]);
+
+  const retryLastQuestion = useCallback(() => {
+    const query = lastQueryRef.current;
+    if (!query || isAsking) {return;}
+    const snippets = searchTopSnippets(docsRef.current || [], query, 5);
+    dispatch(askKnowledgeBase({ id: kbId, queryData: { query, snippets } }));
+  }, [isAsking, dispatch, kbId]);
 
 
   return (
@@ -95,8 +107,13 @@ const QATab = ({ kbId }) => {
         contentContainerStyle={styles.chatContent}
         onContentSizeChange={() => scrollViewRef.current.scrollToEnd({ animated: true })}
       >
-        {conversation.length === 0 && status !== 'loading' ? (
-          <EmptyState message="向知识库提问，获取基于内容的答案" icon="psychology" />
+        {conversation.length === 0 && !isAsking ? (
+          <ScreenState
+            status="empty"
+            scope="kb.qa"
+            icon="psychology"
+            message="向知识库提问，获取基于内容的答案"
+          />
         ) : (
           conversation.map((msg, index) => (
             <View key={`${msg.role}-${index}`} style={{ marginBottom: SPACING.small }}>
@@ -148,7 +165,25 @@ const QATab = ({ kbId }) => {
             </View>
           ))
         )}
-        {status === 'loading' && <ActivityIndicator style={styles.typingIndicator} color={theme.colors.primary} />}
+        {qaStatus === 'failed' ? (
+          <ScreenState
+            status="error"
+            scope="kb.qa"
+            title="回答失败"
+            message={resolveStateMessage(qaError, '知识库暂时无法回答，请稍后重试')}
+            retryLabel="重新提问"
+            onRetry={lastQueryRef.current ? retryLastQuestion : undefined}
+            style={styles.qaErrorState}
+          />
+        ) : null}
+        {isAsking ? (
+          <ActivityIndicator
+            style={styles.typingIndicator}
+            color={theme.colors.primary}
+            testID="state.kb.qa.loading"
+            accessibilityLabel="知识库正在生成回答"
+          />
+        ) : null}
       </ScrollView>
 
       <View style={styles.inputContainer}>
@@ -159,8 +194,18 @@ const QATab = ({ kbId }) => {
           placeholder="向你的知识库提问..."
           placeholderTextColor={theme.colors.textSecondary}
           multiline
+          testID="input.kb.qa.question"
+          accessibilityLabel="知识库提问输入框"
         />
-        <TouchableOpacity style={styles.sendButton} onPress={handleSend} disabled={status === 'loading'}>
+        <TouchableOpacity
+          style={styles.sendButton}
+          onPress={handleSend}
+          disabled={isAsking}
+          testID="action.kb.qa.send"
+          accessibilityRole="button"
+          accessibilityLabel="发送问题"
+          accessibilityState={{ disabled: isAsking, busy: isAsking }}
+        >
           <Icon name="send" size={24} color={theme.colors.onPrimary} />
         </TouchableOpacity>
       </View>
@@ -219,6 +264,10 @@ const getStyles = (theme) => StyleSheet.create({
   typingIndicator: {
     alignSelf: 'flex-start',
     marginLeft: SPACING.medium,
+  },
+  qaErrorState: {
+    flex: 0,
+    paddingVertical: SPACING.medium,
   },
   inputContainer: {
     flexDirection: 'row',

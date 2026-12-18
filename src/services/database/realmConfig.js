@@ -11,6 +11,7 @@ import { backupRealmFile } from '../recovery/realmBackupService';
 import { MONGODB_CONFIG as DB_CONFIG } from '../../config/mongodbConfig.js';
 // 导入Realm配置
 import { REALM_APP_ID, USE_LOCAL_STORAGE } from '../../config/realmConfig.js';
+import { prepareRealmConfig } from '../security/realmEncryptionService';
 
 // 统一的 Sync 开关：开发阶段可先关闭，接入正式 Realm App 后开启
 export const SYNC_ENABLED = !USE_LOCAL_STORAGE;
@@ -49,8 +50,17 @@ const DELETE_REALM_IF_MIGRATION_NEEDED_DEV = false;
  *       （离线同步成功时会写它，此前 schema 未声明 → 真机必抛错）；
  *     - OfflineQueue 以 `src/schemas/offlineQueueSchema.js` 为单一来源（字段不变，仅去重口径）。
  *     两个新增字段均为可选 date，Realm 自动补 null，无需遍历写入。
+ * 22：Note 新增 `is_favorite`（bool，默认 false）。notePull 会写入服务端收藏状态，
+ *     此前运行时 schema 未声明，带该字段的下行笔记会写入失败。
+ * 23：Note 新增可选 `cardStyle/cardData/word_count/audioFiles`（NA-CARD-03/07）。
+ *     CardNoteScreen 一直在写卡片样式与录音元数据，但运行时 schema 未声明这些字段；
+ *     全部为可选字段，Realm 自动补 null，无需遍历写入。
+ * 25：Note 新增可选 `pdfText`（NA-SEARCH-12）。PDF 正文提取结果进入本地搜索
+ *     索引与上行 `search_text`；历史笔记为 null，打开 PDF 时再补，无需遍历。
+ * 26：Note 新增 `is_encrypted`（默认 false）、`encryptionVersion`、`encryptedPayload`。
+ *     笔记级加密只上行信封（NA-EXT-06）；字段均可选/带默认值，无需遍历。
  */
-const SCHEMA_VERSION = 21;
+const SCHEMA_VERSION = 26;
 
 /**
  * 获取Realm配置
@@ -111,6 +121,33 @@ export const getRealmConfig = () => {
         // - Realm 会为既有对象自动补 null，无需遍历全表写值（避免大库迁移阻塞）；
         // - 对既有数据无损：completed_at 仅是同步完成时间的规范化字段，缺失时读取回退 synced_at；
         // - OfflineQueue 的字段集在本轮未变化（仅收敛为单一来源），因此不需要数据搬运。
+      }
+
+      if (oldRealm.schemaVersion < 22) {
+        console.log('✅ [安全迁移] 从版本', oldRealm.schemaVersion, '迁移到版本 22');
+        console.log('✅ [安全迁移] 添加 Note.is_favorite 收藏字段（默认 false，不遍历全表写值）');
+        // 只新增「带默认值的 bool 属性」：Realm 自动为既有对象补 false，
+        // 不需要遍历全表写值（避免大库迁移阻塞/写放大），也不影响未收藏的历史笔记。
+      }
+
+      if (oldRealm.schemaVersion < 23) {
+        console.log('✅ [安全迁移] 从版本', oldRealm.schemaVersion, '迁移到版本 23');
+        console.log('✅ [安全迁移] 添加 Note.cardStyle/cardData/word_count/audioFiles 可选字段');
+        // 只新增可选字段（string?/int?）：Realm 自动为既有对象补 null，不需要遍历全表；
+        // 这些字段用于卡片样式与录音元数据落库，历史卡片笔记保持为空即可。
+      }
+
+      if (oldRealm.schemaVersion < 24) {
+        console.log('✅ [安全迁移] 从版本', oldRealm.schemaVersion, '迁移到版本 24');
+        console.log('✅ [安全迁移] 添加 Note.is_public 公开字段（默认 false）');
+        // 带默认值的 bool：Realm 自动为既有对象补 false，不遍历全表。
+      }
+
+      if (oldRealm.schemaVersion < 26) {
+        console.log('✅ [安全迁移] 从版本', oldRealm.schemaVersion, '迁移到版本 26');
+        console.log('✅ [安全迁移] 添加 Note.is_encrypted/encryptionVersion/encryptedPayload 加密字段');
+        // bool 带默认 false，其余为可选字段；Realm 自动补值，不遍历全表。
+        // 历史明文笔记保持 is_encrypted=false，读取与同步行为不变。
       }
 
       // 处理syncStatus和lastBackupAt字段添加的迁移
@@ -372,7 +409,9 @@ export const getSyncRealmConfig = (user) => {
  */
 export const openRealm = async () => {
   try {
-    const config = getRealmConfig();
+    // NA-EXT-07：先解析本地库加密状态；pending 加密/解密请求只在这里生效，
+    // 保证 RealmProvider 打开的是迁移后的目标库。
+    const config = await prepareRealmConfig(getRealmConfig());
     const realm = await Realm.open(config);
 
     // 打开后回读磁盘上的真实 schemaVersion，便于排查迁移问题：

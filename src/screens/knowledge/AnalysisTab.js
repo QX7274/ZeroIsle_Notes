@@ -2,13 +2,12 @@
  * 知识库分析标签页
  * @description 展示知识缺口分析、知识密度、关键节点等分析结果。
  */
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
-  ActivityIndicator,
   TouchableOpacity,
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
@@ -16,7 +15,8 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useNavigation } from '@react-navigation/native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
-import { Card } from '../../components/common';
+import { Card, ScreenState } from '../../components/common';
+import { resolveStateMessage } from '../../components/common/ScreenState';
 import { fetchKnowledgeBaseAnalysis } from '../../redux/slices/knowledgeBaseSlice';
 import { SPACING, FONT_SIZES, BORDER_RADIUS } from '../../utils/constants/dimensions';
 
@@ -32,7 +32,13 @@ const AnalysisTab = ({ kbId }) => {
   const dispatch = useDispatch();
   const navigation = useNavigation();
 
-  const { analysis, analysisStatus } = useSelector((state) => state.knowledgeBase);
+  const { analysis, analysisStatus, error } = useSelector((state) => state.knowledgeBase);
+
+  const reloadAnalysis = useCallback(() => {
+    if (kbId) {
+      dispatch(fetchKnowledgeBaseAnalysis(kbId));
+    }
+  }, [kbId, dispatch]);
 
   useEffect(() => {
     if (kbId) {
@@ -45,9 +51,46 @@ const AnalysisTab = ({ kbId }) => {
     navigation.navigate('NodeDetail', { nodeId });
   };
 
-  if (analysisStatus === 'loading' || !analysis) {
-    return <ActivityIndicator size="large" color={theme.colors.primary} style={styles.loader} />;
+  if (analysisStatus === 'loading' || analysisStatus === 'idle') {
+    return (
+      <ScreenState
+        status="loading"
+        scope="kb.analysis"
+        loadingText="正在分析知识库..."
+        style={styles.loader}
+      />
+    );
   }
+
+  if (analysisStatus === 'failed') {
+    return (
+      <ScreenState
+        status="error"
+        scope="kb.analysis"
+        title="知识分析加载失败"
+        message={resolveStateMessage(error, '请检查网络后重试')}
+        onRetry={reloadAnalysis}
+        style={styles.loader}
+      />
+    );
+  }
+
+  if (!analysis) {
+    return (
+      <ScreenState
+        status="empty"
+        scope="kb.analysis"
+        icon="insights"
+        title="暂无分析数据"
+        message="知识库内容不足或分析尚未生成。"
+      />
+    );
+  }
+
+  const knowledgeGaps = Array.isArray(analysis.knowledgeGaps)
+    ? analysis.knowledgeGaps
+    : [];
+  const keyNodes = Array.isArray(analysis.keyNodes) ? analysis.keyNodes : [];
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -74,7 +117,9 @@ const AnalysisTab = ({ kbId }) => {
       {/* 知识缺口卡片 */}
       <Card style={styles.card}>
         <Text style={styles.sectionTitle}>知识缺口</Text>
-        {analysis.knowledgeGaps.map(gap => (
+        {knowledgeGaps.length === 0 ? (
+          <Text style={styles.emptySectionText}>暂无知识缺口</Text>
+        ) : knowledgeGaps.map(gap => (
           <TouchableOpacity key={gap.id} style={styles.gapItem}>
             <View style={[styles.severityBadge, { backgroundColor: SEVERITY_COLORS[gap.severity] }]} />
             <View style={styles.gapContent}>
@@ -88,7 +133,9 @@ const AnalysisTab = ({ kbId }) => {
       {/* 关键节点卡片 */}
       <Card style={styles.card}>
         <Text style={styles.sectionTitle}>关键节点</Text>
-        {analysis.keyNodes.map((node, index) => (
+        {keyNodes.length === 0 ? (
+          <Text style={styles.emptySectionText}>暂无关键节点</Text>
+        ) : keyNodes.map((node, index) => (
           <TouchableOpacity key={node.id} style={styles.keyNodeItem} onPress={() => openNodeDetail(node.id)}>
             <View style={styles.rankBadge}>
               <Text style={styles.rankText}>{index + 1}</Text>
@@ -138,6 +185,11 @@ const getStyles = (theme) => StyleSheet.create({
     fontWeight: 'bold',
     color: theme.colors.text,
     marginBottom: SPACING.medium,
+  },
+  emptySectionText: {
+    fontSize: FONT_SIZES.small,
+    color: theme.colors.textSecondary,
+    paddingVertical: SPACING.small,
   },
   densityContainer: {
     alignItems: 'center',

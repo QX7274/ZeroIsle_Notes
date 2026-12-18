@@ -40,7 +40,7 @@ ALLOWED_MISSING = {
     ("GET", "/content/latest"): "无调用方（死代码）",
     # settingsService（复数版）里那几个旧备份函数：与 settingService（单数版）重复，
     # 实际页面 BackupManagement 用的是单数版（路径正确）。这组是重复死代码。
-    ("GET", "/settings/backup/"): "重复死代码（真实实现见 settingService.js）",
+    # GET /settings/backup/ 已在 AUD-H-010 中改为后端真实路径 /settings/backups/。
     ("POST", "/settings/backup"): "重复死代码（真实实现见 settingService.js）",
     ("DELETE", "/settings/backup/:id"): "重复死代码（真实实现见 settingService.js）",
     ("POST", "/settings/backup/:id/restore"): "重复死代码（真实实现见 settingService.js）",
@@ -202,4 +202,68 @@ def test_no_mock_returns_in_fixed_services():
             offenders.append(fname)
     assert offenders == [], (
         f"以下服务仍在返回 mock 假数据，会让页面展示虚构内容: {offenders}"
+    )
+
+
+def _frontend_src(*parts):
+    return os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+        "frontend",
+        "src",
+        *parts,
+    )
+
+
+def test_auth_service_uses_slash_routes():
+    """AUD-H-001：认证接口必须带尾斜杠。
+
+    Django 的路由是 /api/auth/login/；对 POST 无尾斜杠的路径，
+    CommonMiddleware 不会做 APPEND_SLASH 重定向，真实登录会直接失败。
+    """
+    text = open(_frontend_src("services", "authService.js"), encoding="utf-8").read()
+    for verb, path in (
+        ("post", "/auth/login/"),
+        ("post", "/auth/logout/"),
+        ("put", "/auth/password/"),
+        ("get", "/auth/check/"),
+    ):
+        assert f"api.{verb}('{path}'" in text, (
+            f"authService 必须调用 {verb} {path}（带尾斜杠）；"
+            "缺少尾斜杠时 Django 对 POST/PUT 不做 APPEND_SLASH 重定向"
+        )
+
+
+def test_auth_service_unwraps_login_envelope():
+    """AUD-H-001：登录响应是 {status, message, data:{access, refresh, user}} 信封。
+
+    旧实现把信封原样返回，登录页读 response.success/response.token 永远 undefined：
+    后端已签发令牌、页面却提示登录失败。这里锁定解包逻辑本身。
+    """
+    text = open(_frontend_src("services", "authService.js"), encoding="utf-8").read()
+    assert "body.data" in text and "payload.access" in text, (
+        "authService.login 必须解包 {data:{access, refresh, user}}，"
+        "否则页面拿不到 token"
+    )
+    assert "payload.user" in text, "login 必须返回 user，登录页要写入 adminUser"
+    assert "adminRefreshToken" in text, (
+        "刷新令牌必须持久化，否则登出接口拿不到 refresh 参数"
+    )
+
+    login_page = open(_frontend_src("pages", "Login.js"), encoding="utf-8").read()
+    assert "response.token" in login_page and "response.success" in login_page, (
+        "Login.js 必须消费 authService 规范化后的 {success, token, user}"
+    )
+    assert "response.refreshToken" in login_page, (
+        "Login.js 必须保存 refreshToken，否则登出时 refresh 为空"
+    )
+
+
+def test_auth_service_unwraps_check_envelope():
+    """AUD-H-001：/auth/check/ 的 {status, data:{user}} 也要解包。
+
+    AdminLayout 直接把返回值当用户对象渲染顶栏；不解包时用户名/头像永远为空。
+    """
+    text = open(_frontend_src("services", "authService.js"), encoding="utf-8").read()
+    assert "body.data ? body.data.user" in text, (
+        "getCurrentUser 必须返回 data.user，而不是整个响应信封"
     )

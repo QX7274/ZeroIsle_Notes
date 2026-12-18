@@ -1,4 +1,5 @@
 import api from './authService';
+import { downloadUrlWithAuth } from './downloadService';
 
 // 获取系统设置
 export const getSystemSettings = async (params) => {
@@ -237,12 +238,11 @@ export const restoreBackup = async (id) => {
 // 下载系统备份
 export const downloadBackup = async (id) => {
   try {
-    // 构建URL
-    const url = `/api/settings/backups/${id}/download/`;
-
-    // 打开新窗口下载
-    window.open(url, '_blank');
-
+    // AUD-H-006：改为带鉴权的 blob 下载，失败会真正 reject。
+    await downloadUrlWithAuth(
+      `/settings/backups/${id}/download/`,
+      `backup-${id}.zip`
+    );
     return { status: 'success' };
   } catch (error) {
     console.error('下载系统备份错误:', error);

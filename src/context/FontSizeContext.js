@@ -77,7 +77,7 @@ const saveFontSize = async (fontSize) => {
         realm.create('StorageItem', {
           key: FONT_SIZE_KEY,
           value: fontSize,
-          createdAt: new Date(),
+          created_at: new Date(),
           updated_at: new Date(),
         });
       }

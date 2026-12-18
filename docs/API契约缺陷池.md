@@ -273,3 +273,32 @@ python -X utf8 -m pytest -q backend/tests/test_api_contract.py   # 棘轮门禁
 - `backend/notes/urls.py` 的 `from .views import (...)` 在 `NotificationViewSet` 处抛 `ImportError`（`notes/views/notification.py` 导入不存在的 `notes.mongodb_models.Notification`），随后 `except ImportError: pass` 让 `shares` 之前的名字虽有绑定、`whisper-*` 等后续名字全部丢失；第二个 `try` 又在 `HandwritingViewSet`（该类已不存在）处 `NameError`，导致 `whisper-models` / `whisper-training-data` 从未注册。
 - 改为按子模块直接导入真实存在的视图集，去掉两个静默 `try/except`；同时移除已无实现类的 `handwriting` 路由。
 - 新增 `backend/notes/tests/test_note_routes.py`（4 用例）断言 shares/attachments/reminders/whisper-* 均已注册；`backend/notes/tests` 104 passed, 3 skipped。
+
+## 第十八轮已修复（公开分享读取与所有者权限）
+
+- 现象一：`NoteShareViewSet` 把 DRF 的 Django `request.user` 直接传给按 MongoEngine `MongoUser` 比较的 `ShareService`，真实用户创建/列表/统计分享必然 404（创建时 `Note.objects.get(user=request.user)` 永远查不到）。
+- 现象二：匿名 `GET /notes/shares/by_code/?code=` 与 `POST /notes/shares/{id}/verify_password/` 只返回分享设置，没有正文；客户端/公开页即使校验通过也拿不到笔记内容。
+- 修复：
+  - 视图统一改用 `common.mongo_user.get_mongo_user(request)`；`list/shared_with_me/my_shares` 解析失败返回 401，不再伪装空列表或 500。
+  - 两个匿名接口在通过密码/过期/次数校验后返回 `note_detail: {id,title,content,note_type,updated_at}`；密码未通过、笔记删除/加密、过期/超次数不返回正文。
+  - 客户端 `noteShareApi` 新增 `getShareByCode` / `verifySharePassword`，契约解析器已识别两个路径（`total=337 ok=336 miss=0 root_only=1`）。
+- 新增 `backend/notes/tests/test_share_public_access.py` 15 用例（真实 Django 用户、越权、匿名正文与计次、密码正确/错误/缺字段、过期、撤销、次数上限、删除、加密）；前端新增 `sharePreparation` 7、`NoteShareDialog.prepare` 4、`SharedNoteScreen` 8、`shareLink` 6、`noteShareApi` +6、web `share` 13。
+- 验证：全量 Jest `224/1626`；后端 notes `128 passed/3 skipped`、根 `22 passed/2 skipped`、sync 65 passed、契约 1 passed；ESLint `0 errors/329 warnings`、bundle exit 0、原生命令 24/24 × 6。
+
+### 第十八轮边界
+
+- Web 公开页 `web/share.html` 尚未部署；客户端复制的 `https://zeroislenotes.com/share/<code>` 在部署（或改 `ZEROISLE_SHARE_URL`）前不可打开；生产 CORS 白名单当前不含新站点。
+- 外部深链（自定义 scheme / Universal Link）未接入；当前只有应用内预览与 Web 页承接。
+- 无密码分享每次访问（含刷新）都会计次；公开正文不含附件、标签、分类；`is_editable` 没有写入权限语义。
+
+## 第十九轮已修复（从笔记创建提醒的路由被详情路由吞掉 / Django User 直写 Mongo）
+
+- 现象一：客户端 `reminderApi.createReminderFromNote` 调用 `/reminders/reminders/from-note/`，该路径会先命中 router 的 `reminders/<pk>/` 详情路由（`pk="from-note"`），真实请求 404；后端虽有 `create_reminder_from_note`，但位于被同名 `reminder/views/` 包遮挡的 `reminder/views.py` 死文件中，且从未注册 URL。
+- 现象二：旧实现把 DRF 的 Django `request.user` 直接用于 MongoEngine `Note.objects.get(user=...)` 并写入 `Reminder.user/note` 引用；真实用户必然 404 或 `InvalidDocument`。
+- 修复：
+  - 新增 `backend/reminder/views/from_note.py`，在 `reminder/urls.py` 的 router include **之前**注册 `path('from-note/', create_reminder_from_note)`，真实路径为顶层 `POST /api/v1/reminders/from-note/`；`backend/reminder/views/__init__.py` 导出该视图。
+  - 视图改用 `common.mongo_user.get_mongo_user(request)` 解析 MongoUser；只允许关联当前用户、未删除的笔记；兼容 `reminder_time` 与 `due_date`；过去时间/非法时间/缺参返回 400，他人或已删除笔记返回 404。
+  - 客户端 `src/config/api.js` 新增 `REMINDER.FROM_NOTE = '/reminders/from-note/'`，`reminderApi` 改用该常量，不再拼 `BASE + 'from-note/'`。
+- 新增 `backend/reminder/tests/test_reminder_from_note.py` 7 条（成功关联、`due_date` 兼容、他人笔记/已删除笔记 404、缺参/过去时间/非法时间 400）；前端 `AddReminderFromNote.test.js` 3 条、编辑器提醒入口 2 条。
+- 验证：契约 `total=338 ok=337 miss=0 double=0 slash=0 root_only=1`、`test_api_contract.py` 1 passed；`backend/reminder/tests` 58 passed；全量 Jest `233/1675`；ESLint `0 errors/328 warnings`、bundle exit 0、原生命令 24/24 × 6。
+- 边界：`backend/reminder/views.py` 仍是被包遮挡的死文件，未删除；真实 8001/Mongo 与设备未验证。

@@ -26,6 +26,13 @@
 		B2000007B0B0B0B0B0B0B0007 /* ScreenUtils.m in Sources */ = {isa = PBXBuildFile; fileRef = F2000007B0B0B0B0B0B0B0007 /* ScreenUtils.m */; };
 		B2000008B0B0B0B0B0B0B0008 /* ColorPickerViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = F2000008B0B0B0B0B0B0B0008 /* ColorPickerViewController.m */; };
 		B2000009B0B0B0B0B0B0B0009 /* TouchTypeDetectionModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F2000009B0B0B0B0B0B0B0009 /* TouchTypeDetectionModule.m */; };
+		B200000AB0B0B0B0B0B0B000A /* TextPrintModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F200000AB0B0B0B0B0B0B000A /* TextPrintModule.m */; };
+		B200000BB0B0B0B0B0B0B000B /* PDFToolsModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F200000BB0B0B0B0B0B0B000B /* PDFToolsModule.m */; };
+		B200000CB0B0B0B0B0B0B000C /* ScreenSecurityModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F200000CB0B0B0B0B0B0B000C /* ScreenSecurityModule.m */; };
+		B200000DB0B0B0B0B0B0B000D /* NotePDFExportModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F200000DB0B0B0B0B0B0B000D /* NotePDFExportModule.m */; };
+		B200000EB0B0B0B0B0B0B000E /* FolderImportModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F200000EB0B0B0B0B0B0B000E /* FolderImportModule.m */; };
+		B200000FB0B0B0B0B0B0B000F /* NoteCryptoModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000FB0B0B0B0B0B0B000F /* NoteCryptoModule.swift */; };
+		B2000010B0B0B0B0B0B0B0010 /* NoteCryptoModule.m in Sources */ = {isa = PBXBuildFile; fileRef = F2000010B0B0B0B0B0B0B0010 /* NoteCryptoModule.m */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -60,6 +67,7 @@
 		AA100010B0B0B0B0B0B0B010 /* AIAssistant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = AIAssistant.h; path = ZeroIsle_Notes/AIAssistant.h; sourceTree = "<group>"; };
 		AA100011B0B0B0B0B0B0B011 /* AIAssistant.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = AIAssistant.m; path = ZeroIsle_Notes/AIAssistant.m; sourceTree = "<group>"; };
 		AA100012B0B0B0B0B0B0B012 /* PermanentStorageManager.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = PermanentStorageManager.m; path = PermanentStorageManager.m; sourceTree = "<group>"; };
+		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 		F2000001B0B0B0B0B0B0B0001 /* NativePagedNoteView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = NativePagedNoteView.m; path = NativePagedNoteView/NativePagedNoteView.m; sourceTree = "<group>"; };
 		F2000002B0B0B0B0B0B0B0002 /* NativePagedNoteViewManager.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = NativePagedNoteViewManager.m; path = NativePagedNoteView/NativePagedNoteViewManager.m; sourceTree = "<group>"; };
 		F2000003B0B0B0B0B0B0B0003 /* NativeInfiniteCanvasView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = NativeInfiniteCanvasView.m; path = NativeInfiniteCanvasView/NativeInfiniteCanvasView.m; sourceTree = "<group>"; };
@@ -69,7 +77,14 @@
 		F2000007B0B0B0B0B0B0B0007 /* ScreenUtils.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = ScreenUtils.m; path = ScreenUtils.m; sourceTree = "<group>"; };
 		F2000008B0B0B0B0B0B0B0008 /* ColorPickerViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = ColorPickerViewController.m; path = ColorPickerViewController.m; sourceTree = "<group>"; };
 		F2000009B0B0B0B0B0B0B0009 /* TouchTypeDetectionModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = TouchTypeDetectionModule.m; path = ZeroIsle_Notes/TouchTypeDetectionModule.m; sourceTree = "<group>"; };
-		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
+		F200000AB0B0B0B0B0B0B000A /* TextPrintModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = TextPrintModule.m; path = TextPrintModule.m; sourceTree = "<group>"; };
+		F200000BB0B0B0B0B0B0B000B /* PDFToolsModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = PDFToolsModule.m; path = PDFToolsModule.m; sourceTree = "<group>"; };
+		F200000CB0B0B0B0B0B0B000C /* ScreenSecurityModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = ScreenSecurityModule.m; path = ScreenSecurityModule.m; sourceTree = "<group>"; };
+		F200000DB0B0B0B0B0B0B000D /* NotePDFExportModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = NotePDFExportModule.m; path = NotePDFExportModule.m; sourceTree = "<group>"; };
+		F200000EB0B0B0B0B0B0B000E /* FolderImportModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = FolderImportModule.m; path = FolderImportModule.m; sourceTree = "<group>"; };
+		F200000FB0B0B0B0B0B0B000F /* NoteCryptoModule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = NoteCryptoModule.swift; path = NoteCryptoModule.swift; sourceTree = "<group>"; };
+		F2000010B0B0B0B0B0B0B0010 /* NoteCryptoModule.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = NoteCryptoModule.m; path = NoteCryptoModule.m; sourceTree = "<group>"; };
+		F2000011B0B0B0B0B0B0B0011 /* ZeroIsle_Notes-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = "ZeroIsle_Notes-Bridging-Header.h"; path = "ZeroIsle_Notes-Bridging-Header.h"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -126,6 +141,14 @@
 				F2000007B0B0B0B0B0B0B0007 /* ScreenUtils.m */,
 				F2000008B0B0B0B0B0B0B0008 /* ColorPickerViewController.m */,
 				F2000009B0B0B0B0B0B0B0009 /* TouchTypeDetectionModule.m */,
+				F200000AB0B0B0B0B0B0B000A /* TextPrintModule.m */,
+				F200000BB0B0B0B0B0B0B000B /* PDFToolsModule.m */,
+				F200000CB0B0B0B0B0B0B000C /* ScreenSecurityModule.m */,
+				F200000DB0B0B0B0B0B0B000D /* NotePDFExportModule.m */,
+				F200000EB0B0B0B0B0B0B000E /* FolderImportModule.m */,
+				F200000FB0B0B0B0B0B0B000F /* NoteCryptoModule.swift */,
+				F2000010B0B0B0B0B0B0B0010 /* NoteCryptoModule.m */,
+				F2000011B0B0B0B0B0B0B0011 /* ZeroIsle_Notes-Bridging-Header.h */,
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
 				81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */,
@@ -459,6 +482,13 @@
 				B2000007B0B0B0B0B0B0B0007 /* ScreenUtils.m in Sources */,
 				B2000008B0B0B0B0B0B0B0008 /* ColorPickerViewController.m in Sources */,
 				B2000009B0B0B0B0B0B0B0009 /* TouchTypeDetectionModule.m in Sources */,
+				B200000AB0B0B0B0B0B0B000A /* TextPrintModule.m in Sources */,
+				B200000BB0B0B0B0B0B0B000B /* PDFToolsModule.m in Sources */,
+				B200000CB0B0B0B0B0B0B000C /* ScreenSecurityModule.m in Sources */,
+				B200000DB0B0B0B0B0B0B000D /* NotePDFExportModule.m in Sources */,
+				B200000EB0B0B0B0B0B0B000E /* FolderImportModule.m in Sources */,
+				B200000FB0B0B0B0B0B0B000F /* NoteCryptoModule.swift in Sources */,
+				B2000010B0B0B0B0B0B0B0010 /* NoteCryptoModule.m in Sources */,
 				13B07FC11A68108700A75B9A /* main.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -539,10 +569,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				/* 1=iPhone, 2=iPad。此前该项完全缺失，iOS 按「仅 iPhone」处理，
-				   于是在 iPad 上以 iPhone 兼容模式运行（逻辑宽只有 390pt、两侧留黑边），
-				   平板布局与工具栏的宽屏换行策略全部失效。 */
-				TARGETED_DEVICE_FAMILY = "1,2";
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -550,8 +576,10 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "org.reactjs.native.example.$(PRODUCT_NAME:rfc1034identifier)";
 				PRODUCT_NAME = ZeroIsle_Notes;
+				SWIFT_OBJC_BRIDGING_HEADER = "ZeroIsle_Notes-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = Debug;
@@ -569,10 +597,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				/* 1=iPhone, 2=iPad。此前该项完全缺失，iOS 按「仅 iPhone」处理，
-				   于是在 iPad 上以 iPhone 兼容模式运行（逻辑宽只有 390pt、两侧留黑边），
-				   平板布局与工具栏的宽屏换行策略全部失效。 */
-				TARGETED_DEVICE_FAMILY = "1,2";
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-ObjC",
@@ -580,7 +604,9 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "org.reactjs.native.example.$(PRODUCT_NAME:rfc1034identifier)";
 				PRODUCT_NAME = ZeroIsle_Notes;
+				SWIFT_OBJC_BRIDGING_HEADER = "ZeroIsle_Notes-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
 				VERSIONING_SYSTEM = "apple-generic";
 			};
 			name = Release;

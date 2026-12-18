@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
@@ -14,8 +15,8 @@ import {
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 // 使用MongoDB替代AsyncStorage
-import tokenService from '../../services/auth/tokenService';
 import Clipboard from '@react-native-clipboard/clipboard';
+import { showToast } from '../../components/common/ToastHelper';
 import { TouchableOpacity } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { useDispatch, useSelector } from 'react-redux';
@@ -41,7 +42,6 @@ import { Text } from '../../components/common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import AIAssistantModule from '../../native/AIAssistantModule';
 import nativeAudioService from '../../services/audio/nativeAudioService';
-import RNFS from 'react-native-fs';
 import networkErrorService from '../../services/networkErrorService';
 import networkService from '../../services/network/networkService';
 
@@ -73,8 +73,6 @@ const AIAssistantScreen = ({ navigation }) => {
   // 本地状态
   const [inputText, setInputText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
-  const [recordTime, setRecordTime] = useState('00:00');
-  const [isTranscribing, setIsTranscribing] = useState(false);
   const [showAISelector, setShowAISelector] = useState(false);
   const [showHistorySidebar, setShowHistorySidebar] = useState(false);
   const [currentSessionId, setCurrentSessionId] = useState(Date.now().toString());
@@ -92,10 +90,6 @@ const AIAssistantScreen = ({ navigation }) => {
   // 引用
   const flatListRef = useRef(null);
   const fadeAnim = useRef(new Animated.Value(0)).current;
-  const audioRecorderPlayer = useRef(null);
-  const audioFilePath = useRef(Platform.OS === 'android' ?
-    `${RNFS.CachesDirectoryPath}/audio_message.mp3` :
-    `${RNFS.CachesDirectoryPath}/audio_message.m4a`).current;
 
   // 初始化语音识别服务
   useEffect(() => {
@@ -126,8 +120,16 @@ const AIAssistantScreen = ({ navigation }) => {
 
   // 加载设置和聊天历史
   useEffect(() => {
-    // 加载聊天历史
-    dispatch(loadChatHistory());
+    // 加载最近一次会话：loadChatHistory 未指定 sessionId 时恢复最新会话，
+    // 并把真实会话 ID 回传给屏幕，避免每次启动都新建会话（AUD-B-008）。
+    dispatch(loadChatHistory())
+      .unwrap()
+      .then(payload => {
+        if (payload?.sessionId) {
+          setCurrentSessionId(payload.sessionId);
+        }
+      })
+      .catch(() => {});
 
     // 监听键盘显示隐藏事件
     const keyboardDidShowListener = Keyboard.addListener('keyboardDidShow', () => {
@@ -178,14 +180,13 @@ const AIAssistantScreen = ({ navigation }) => {
         sender: msg.sender,
       }));
 
-    // 发送消息
+    // 发送消息；流式与非流式都在 slice 内于最终回复/失败后保存历史，
+    // 避免占位消息被落库（AUD-B-008）。
     dispatch(sendMessage({
       message: messageText,
       history: chatHistory,
+      sessionId: currentSessionId,
     }));
-
-    // 保存聊天历史到当前会话
-    dispatch(saveChatHistory(currentSessionId));
   };
 
   // 处理重试
@@ -260,7 +261,7 @@ const AIAssistantScreen = ({ navigation }) => {
         if (Platform.OS === 'android') {
           ToastAndroid.show('已复制到剪贴板', ToastAndroid.SHORT);
         } else {
-          Alert.alert('提示', '已复制到剪贴板');
+          showToast.success('已复制到剪贴板');
         }
       } catch (error) {
         console.error('复制到剪贴板失败:', error);
@@ -319,11 +320,8 @@ const AIAssistantScreen = ({ navigation }) => {
 
     try {
       setIsRecording(true);
-      // 确保目录存在
-      const dirPath = audioFilePath.substring(0, audioFilePath.lastIndexOf('/'));
-      await RNFS.mkdir(dirPath);
-
-      // 开始语音识别
+      // 原生语音识别直接回推 speechResults；这里没有录音文件，
+      // 不要再 mkdir / 走「录音文件转写」链路（AUD-B-005）。
       await nativeAudioService.startSpeechToText('zh-CN');
       console.log('开始语音识别');
     } catch (error) {
@@ -338,98 +336,15 @@ const AIAssistantScreen = ({ navigation }) => {
     if (!isRecording) {return;}
 
     try {
+      // 结果由 speechResults 事件写回输入框；这里只停止识别，
+      // 不再对不存在的 audio_message 文件做假转写。
       await nativeAudioService.stopSpeechToText();
       setIsRecording(false);
       console.log('语音识别结束');
-
-      // 转写音频
-      transcribeAudio();
     } catch (error) {
       console.error('停止录音失败:', error);
       Alert.alert('错误', `停止录音失败: ${error.message}`);
       setIsRecording(false);
-      setRecordTime('00:00');
-    }
-  };
-
-  // 转写音频
-  const transcribeAudio = async () => {
-    try {
-      setIsTranscribing(true);
-
-      // 检查文件是否存在
-      const fileExists = await RNFS.exists(audioFilePath);
-      if (!fileExists) {
-        throw new Error('录音文件不存在');
-      }
-
-      // 准备表单数据
-      const formData = new FormData();
-      formData.append('file', {
-        uri: Platform.OS === 'android' ? `file://${audioFilePath}` : audioFilePath,
-        type: Platform.OS === 'android' ? 'audio/mp3' : 'audio/m4a',
-        name: Platform.OS === 'android' ? 'audio.mp3' : 'audio.m4a',
-      });
-
-      try {
-        // 从 TokenService 获取认证令牌
-        const tokenData = await tokenService.getAccessToken();
-        const authToken = tokenData ? tokenData.token : null;
-
-        if (!authToken) {
-          console.warn('转写音频: 未能获取到有效的认证令牌');
-        }
-
-        // 调用后端API进行转写
-        const response = await fetch(`${AIAssistantModule.getApiUrl('ai-assistant/transcribe/')}`, {
-          method: 'POST',
-          body: formData,
-          headers: {
-            'Content-Type': 'multipart/form-data',
-            'Authorization': authToken ? `Bearer ${authToken}` : '',
-          },
-        });
-
-        if (!response.ok) {
-          throw new Error(`服务器响应错误: ${response.status}`);
-        }
-
-        const result = await response.json();
-        if (result.text) {
-          setInputText(result.text);
-        } else {
-          // 如果后端返回错误
-          throw new Error(result.error || '转写失败');
-        }
-      } catch (apiError) {
-        console.error('调用转写API失败:', apiError);
-
-        // 使用网络错误服务处理错误
-        if (networkErrorService.isNetworkError(apiError)) {
-          networkErrorService.handleApiError(apiError, {
-            context: '语音转文字',
-            customMessage: '网络连接失败，无法进行语音转文字',
-          });
-        }
-
-        // 如果后端API调用失败，尝试使用本地模块
-        if (AIAssistantModule.transcribeAudio) {
-          const result = await AIAssistantModule.transcribeAudio(audioFilePath);
-          setInputText(result.text);
-        } else {
-          const errorMessage = '语音转写服务不可用，请稍后重试';
-          if (Platform.OS === 'android') {
-            ToastAndroid.show(errorMessage, ToastAndroid.SHORT);
-          } else {
-            Alert.alert('提示', errorMessage);
-          }
-        }
-      }
-    } catch (error) {
-      console.error('音频转写失败:', error);
-      Alert.alert('错误', `音频转写失败: ${error.message}`);
-    } finally {
-      setIsTranscribing(false);
     }
   };
 
@@ -468,7 +383,7 @@ const AIAssistantScreen = ({ navigation }) => {
       <Modal
         visible={showAISelector}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeAISelector}
       >
         <TouchableOpacity
@@ -569,7 +484,6 @@ const AIAssistantScreen = ({ navigation }) => {
         <View testID={`state.ai.loading.visibility.${isLoading ? 'visible' : 'hidden'}`} />
         <View testID={`state.ai.error.visibility.${error ? 'visible' : 'hidden'}`} />
         <View testID={`state.ai.recording.visibility.${isRecording ? 'visible' : 'hidden'}`} />
-        <View testID={`state.ai.transcribing.visibility.${isTranscribing ? 'visible' : 'hidden'}`} />
         <View testID={`state.ai.selector.visibility.${showAISelector ? 'visible' : 'hidden'}`} />
         <View testID={`state.ai.historySidebar.visibility.${showHistorySidebar ? 'visible' : 'hidden'}`} />
         <View style={[styles.header, {
@@ -742,6 +656,8 @@ const AIAssistantScreen = ({ navigation }) => {
           onStopVoice={stopVoiceInput}
           isRecording={isRecording}
           onCancel={handleCancel}
+          value={inputText}
+          onChangeText={setInputText}
         />
 
         {/* 历史记录侧边栏遮罩层 */}

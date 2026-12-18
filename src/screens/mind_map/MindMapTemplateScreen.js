@@ -9,7 +9,6 @@ import {
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  ActivityIndicator,
   Image,
   Dimensions,
   ScrollView,
@@ -20,7 +19,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useNavigation } from '@react-navigation/native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useTheme } from '../../context/ThemeContext';
-import { Button, EmptyState } from '../../components/common';
+import { ScreenState } from '../../components/common';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import analyticsService from '../../services/analytics/analyticsService';
 import mindMapTemplateApi from '../../services/api/mindMapTemplateApi';
@@ -39,9 +38,11 @@ const MindMapTemplateScreen = () => {
   const [refreshing, setRefreshing] = useState(false);
   const [selectedType, setSelectedType] = useState('all');
   const [error, setError] = useState(null);
+  const [inlineHint, setInlineHint] = useState('');
 
   const notifyNonBlocking = (message) => {
-    setError(message);
+    // 使用模板失败只做非阻塞提示，不能污染列表加载错误态。
+    setInlineHint(message);
     if (Platform.OS === 'android') {
       ToastAndroid.show(message, ToastAndroid.SHORT);
     }
@@ -198,33 +199,56 @@ const MindMapTemplateScreen = () => {
         </ScrollView>
       </View>
 
-      <FlatList
-        data={templates}
-        renderItem={renderTemplateItem}
-        keyExtractor={(item) => item.id}
-        numColumns={2}
-        contentContainerStyle={styles.listContent}
-        refreshing={refreshing}
-        onRefresh={handleRefresh}
-        ListEmptyComponent={loading ? null : (
-          <EmptyState
-            icon="view-dashboard"
-            title="没有模板"
-            message={selectedType !== 'all' ? '当前分类下没有模板' : '暂无可用模板'}
-          />
-        )}
-      />
+      {inlineHint ? (
+        <Text
+          style={styles.inlineHintText}
+          testID="state.mindMapTemplate.list.inlineHint"
+        >
+          {inlineHint}
+        </Text>
+      ) : null}
 
       {loading && !refreshing ? (
-        <ActivityIndicator style={styles.loader} size="large" color={colors.primary} />
-      ) : null}
-
-      {error ? (
-        <View style={styles.errorContainer}>
-          <Text style={styles.errorText}>{error}</Text>
-          <Button title="重试" onPress={loadTemplates} />
-        </View>
-      ) : null}
+        <ScreenState
+          status="loading"
+          scope="mindMapTemplate.list"
+          loadingText="加载模板..."
+          style={styles.stateContainer}
+          skeleton
+        />
+      ) : error ? (
+        <ScreenState
+          status="error"
+          scope="mindMapTemplate.list"
+          title="模板加载失败"
+          message={error}
+          onRetry={loadTemplates}
+          style={styles.stateContainer}
+        />
+      ) : (
+        <FlatList
+          data={templates}
+          renderItem={renderTemplateItem}
+          keyExtractor={(item) => item.id}
+          numColumns={2}
+          contentContainerStyle={styles.listContent}
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          ListEmptyComponent={
+            <ScreenState
+              status="empty"
+              scope="mindMapTemplate.list"
+              icon="view-dashboard"
+              title="没有模板"
+              message={
+                selectedType !== 'all'
+                  ? '当前分类下没有模板'
+                  : '暂无可用模板'
+              }
+            />
+          }
+        />
+      )}
     </SafeAreaView>
   );
 };
@@ -329,6 +353,17 @@ const getStyles = (colors) => StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: 'rgba(0, 0, 0, 0.1)',
+  },
+  stateContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  inlineHintText: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    color: colors.warning || '#FF9800',
+    fontSize: 13,
   },
   errorContainer: {
     padding: 16,

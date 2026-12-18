@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import { BlurView } from '@react-native-blur/blur';
+import { getReduceMotionEnabled } from '../../utils/motion';
 
 const { width: screenWidth } = Dimensions.get('window');
 
@@ -34,6 +35,11 @@ const ModernCard = ({
 
   const handlePressIn = () => {
     if (!animated) {return;}
+    if (getReduceMotionEnabled()) {
+      scaleValue.setValue(1);
+      shadowValue.setValue(0);
+      return;
+    }
 
     Animated.parallel([
       Animated.spring(scaleValue, {
@@ -52,6 +58,11 @@ const ModernCard = ({
 
   const handlePressOut = () => {
     if (!animated) {return;}
+    if (getReduceMotionEnabled()) {
+      scaleValue.setValue(1);
+      shadowValue.setValue(0);
+      return;
+    }
 
     Animated.parallel([
       Animated.spring(scaleValue, {

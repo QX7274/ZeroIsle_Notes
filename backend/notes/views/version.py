@@ -10,6 +10,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from common.pagination import StandardResultsSetPagination
+from common.mongo_user import get_mongo_user
 from notes.mongodb_models import NoteVersion, Note
 from notes.serializers import NoteVersionSerializer
 from notes.services.version_service import VersionService
@@ -25,6 +26,10 @@ class NoteVersionViewSet(viewsets.ViewSet):
     serializer_class = NoteVersionSerializer
     permission_classes = [IsAuthenticated]
     pagination_class = StandardResultsSetPagination
+
+    def _get_mongo_user(self, request):
+        """Django auth User → mongoengine MongoUser（NoteVersion.user 的引用类型）。"""
+        return get_mongo_user(request)
 
     # Manual paginator setup for ViewSet
     @property
@@ -59,9 +64,10 @@ class NoteVersionViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        mongo_user = self._get_mongo_user(request)
         try:
             note = Note.objects.get(id=note_id)
-            versions = VersionService.get_versions_for_note(note, request.user)
+            versions = VersionService.get_versions_for_note(note, mongo_user)
 
             # 分页
             page = self.paginate_queryset(versions)
@@ -78,9 +84,10 @@ class NoteVersionViewSet(viewsets.ViewSet):
 
     def retrieve(self, request, pk=None):
         """获取单个版本详情（使用VersionService）"""
+        mongo_user = self._get_mongo_user(request)
         try:
             version = NoteVersion.objects.get(id=pk, is_deleted=False)
-            if not VersionService.can_manage_versions(request.user, version.note):
+            if not VersionService.can_manage_versions(mongo_user, version.note):
                 raise PermissionError("您没有权限查看此版本")
 
             serializer = self.get_serializer(version)
@@ -104,12 +111,20 @@ class NoteVersionViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        mongo_user = self._get_mongo_user(request)
         try:
             note = Note.objects.get(id=note_id)
 
+            # 客户端保存前调用时传入的是「保存前」的标题/正文；只在内存里覆盖用于
+            # 生成快照，不保存 Note 本身（与 create_auto_save 同口径）。
+            if 'title' in request.data:
+                note.title = request.data.get('title') or ''
+            if 'content' in request.data:
+                note.content = request.data.get('content') or ''
+
             version = VersionService.create_version(
                 note=note,
-                user=request.user,
+                user=mongo_user,
                 description=description or "手动保存"
             )
 
@@ -129,9 +144,10 @@ class NoteVersionViewSet(viewsets.ViewSet):
 
     def destroy(self, request, pk=None):
         """删除版本（软删除，使用VersionService）"""
+        mongo_user = self._get_mongo_user(request)
         try:
             version = NoteVersion.objects.get(id=pk, is_deleted=False)
-            VersionService.delete_version(version, request.user)
+            VersionService.delete_version(version, mongo_user)
             return Response(status=status.HTTP_204_NO_CONTENT)
         except NoteVersion.DoesNotExist:
             return Response(
@@ -149,10 +165,11 @@ class NoteVersionViewSet(viewsets.ViewSet):
     @action(detail=True, methods=['post'])
     def restore(self, request, pk=None):
         """恢复版本（使用VersionService）"""
+        mongo_user = self._get_mongo_user(request)
         try:
             version_to_restore = NoteVersion.objects.get(id=pk, is_deleted=False)
 
-            new_version = VersionService.restore_version(version_to_restore, request.user)
+            new_version = VersionService.restore_version(version_to_restore, mongo_user)
 
             serializer = self.get_serializer(new_version)
             return Response({
@@ -175,9 +192,10 @@ class NoteVersionViewSet(viewsets.ViewSet):
         if not note_id:
             return Response({'error': '缺少note_id参数'}, status=status.HTTP_400_BAD_REQUEST)
 
+        mongo_user = self._get_mongo_user(request)
         try:
             note = Note.objects.get(id=note_id)
-            version = VersionService.get_latest_auto_save(note, request.user)
+            version = VersionService.get_latest_auto_save(note, mongo_user)
 
             if version:
                 serializer = self.get_serializer(version)
@@ -196,6 +214,7 @@ class NoteVersionViewSet(viewsets.ViewSet):
         if not note_id:
             return Response({'error': '缺少note_id参数'}, status=status.HTTP_400_BAD_REQUEST)
 
+        mongo_user = self._get_mongo_user(request)
         try:
             note = Note.objects.get(id=note_id)
 
@@ -205,7 +224,7 @@ class NoteVersionViewSet(viewsets.ViewSet):
 
             version = VersionService.create_version(
                 note=note,
-                user=request.user,
+                user=mongo_user,
                 description="自动保存",
                 is_auto_save=True
             )
@@ -241,7 +260,7 @@ class NoteVersionViewSet(viewsets.ViewSet):
             # 权限校验：同一笔记，用户可管理版本
             if v_from.note != v_to.note:
                 return Response({'detail': '不可比较不同笔记的版本'}, status=status.HTTP_400_BAD_REQUEST)
-            if not VersionService.can_manage_versions(request.user, v_from.note):
+            if not VersionService.can_manage_versions(self._get_mongo_user(request), v_from.note):
                 return Response({'detail': '无权限比较该笔记版本'}, status=status.HTTP_403_FORBIDDEN)
 
             # 生成标题与内容的统一 diff

@@ -3,6 +3,7 @@
  * 用于查看和编辑知识图谱中的节点详情
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   View,
@@ -317,7 +318,12 @@ const NodeDetailScreen = ({ navigation, route }) => {
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>基本信息</Text>
-            <TouchableOpacity onPress={toggleEditMode}>
+            <TouchableOpacity
+              onPress={toggleEditMode}
+              accessibilityRole="button"
+              accessibilityLabel={isEditing ? '保存节点' : '编辑节点'}
+              accessibilityState={{ selected: isEditing }}
+            >
               <Icon
                 name={isEditing ? 'check' : 'edit'}
                 size={24}
@@ -427,7 +433,12 @@ const NodeDetailScreen = ({ navigation, route }) => {
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>关联关系</Text>
-            <TouchableOpacity onPress={toggleAddRelation}>
+            <TouchableOpacity
+              onPress={toggleAddRelation}
+              accessibilityRole="button"
+              accessibilityLabel={showAddRelation ? '取消添加关系' : '添加关系'}
+              accessibilityState={{ expanded: showAddRelation }}
+            >
               <Icon
                 name={showAddRelation ? 'close' : 'add'}
                 size={24}
@@ -560,7 +571,7 @@ const NodeDetailScreen = ({ navigation, route }) => {
       <Modal
         visible={showConfirmModal}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeConfirmModal}
       >
         <View style={styles.confirmModalOverlay}>

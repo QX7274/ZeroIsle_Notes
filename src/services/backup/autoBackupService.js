@@ -9,6 +9,20 @@ import { logService } from '../../utils/logService';
 import { fileService } from '../files/fileService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { STORAGE_KEYS } from '../../constants/storageKeys';
+import { getCurrentSyncUserId, isOwnedByUser, normalizeUserId } from '../sync/syncOwner';
+
+// AUD-F-008：备份不得带走凭据/密钥与备份自身元数据。
+const BACKUP_EXCLUDED_SETTING_KEYS = new Set([
+  STORAGE_KEYS.AUTH_TOKEN,
+  STORAGE_KEYS.REFRESH_TOKEN,
+  STORAGE_KEYS.USER_INFO,
+  STORAGE_KEYS.TOKEN,
+  STORAGE_KEYS.USER,
+  STORAGE_KEYS.ENCRYPTION_KEY,
+  STORAGE_KEYS.BAIDU_API_KEY,
+  STORAGE_KEYS.BAIDU_SECRET_KEY,
+  STORAGE_KEYS.BACKUP_INFO,
+]);
 
 class AutoBackupService {
   constructor() {
@@ -125,6 +139,65 @@ class AutoBackupService {
   }
 
   /**
+   * 手动创建备份（NA-DATA-06）。
+   *
+   * 与 performBackup 的区别：备份/落库失败会抛给调用方，供备份中心
+   * 显示真实错误；performBackup 是定时任务，只能记日志。
+   */
+  async createManualBackup() {
+    if (this.backupInProgress) {
+      throw new Error('备份正在进行中，请稍后再试');
+    }
+
+    this.backupInProgress = true;
+    try {
+      const backup = await this.createBackup();
+      await this.saveBackupInfo(backup);
+      await this.cleanupOldBackups();
+
+      this.backupStats.totalBackups++;
+      this.backupStats.successfulBackups++;
+      this.backupStats.lastBackupSize = backup.size;
+      this.lastBackupTime = new Date();
+      await this.saveBackupStats();
+
+      return backup;
+    } finally {
+      this.backupInProgress = false;
+    }
+  }
+
+  /**
+   * 删除单个本地备份（NA-DATA-06）：同时删除备份文件与列表项。
+   * 文件已不存在时仍移除列表项，避免留下永远无法恢复的条目。
+   */
+  async deleteBackup(backupId) {
+    const backups = await this.getBackupList();
+    const target = backups.find(item => item.id === backupId);
+    if (!target) {
+      throw new Error(`备份不存在: ${backupId}`);
+    }
+
+    let fileDeleted = true;
+    if (target.path) {
+      try {
+        await fileService.deleteFile(target.path);
+      } catch (error) {
+        fileDeleted = false;
+        logService.warn(`删除备份文件失败: ${backupId}`, error);
+      }
+    }
+
+    const remaining = backups.filter(item => item.id !== backupId);
+    await AsyncStorage.setItem(
+      STORAGE_KEYS.BACKUP_INFO,
+      JSON.stringify(remaining),
+    );
+
+    return { id: backupId, fileDeleted };
+  }
+
+  /**
    * 创建备份
    */
   async createBackup() {
@@ -141,19 +214,24 @@ class AutoBackupService {
       // 获取用户设置
       const settings = await this.exportSettings();
 
+      // AUD-F-008：离线队列一并入备份，恢复时才有完整上下文。
+      const offlineQueue = await this.exportOfflineQueue();
+
       // 创建备份对象
       const backup = {
         id: backupId,
         timestamp: new Date().toISOString(),
-        version: '1.0.0',
+        version: '1.1.0',
         data: {
           notes,
           files,
           settings,
+          offlineQueue,
         },
         metadata: {
           notesCount: notes.length,
           filesCount: files.length,
+          offlineQueueCount: offlineQueue.length,
           totalSize: this.calculateBackupSize(notes, files, settings),
         },
       };
@@ -182,10 +260,15 @@ class AutoBackupService {
   async exportNotes() {
     try {
       const realm = await realmService.getRealm();
+      const currentUserId = await getCurrentSyncUserId();
       const notes = realm.objects('Note').filtered('is_deleted == false');
 
       const exportedNotes = [];
       for (const note of notes) {
+        // AUD-F-008：只导出属于当前账号的笔记，避免跨账号数据混入备份。
+        if (!isOwnedByUser(note, currentUserId)) {
+          continue;
+        }
         exportedNotes.push({
           _id: note._id,
           title: note.title,
@@ -198,7 +281,7 @@ class AutoBackupService {
           is_archived: note.is_archived,
           created_at: note.created_at,
           updated_at: note.updated_at,
-          user_id: note.user_id,
+          user_id: note.user_id || currentUserId,
           metadata: note.metadata,
 
           // 文件相关字段
@@ -276,10 +359,14 @@ class AutoBackupService {
   async exportFiles() {
     try {
       const realm = await realmService.getRealm();
+      const currentUserId = await getCurrentSyncUserId();
       const files = realm.objects('File').filtered('is_deleted == false');
 
       const exportedFiles = [];
       for (const file of files) {
+        if (!isOwnedByUser(file, currentUserId)) {
+          continue;
+        }
         exportedFiles.push({
           _id: file._id,
           name: file.name,
@@ -295,7 +382,7 @@ class AutoBackupService {
           storage_location: file.storage_location,
           cloud_path: file.cloud_path,
           cloud_provider: file.cloud_provider,
-          user_id: file.user_id,
+          user_id: file.user_id || currentUserId,
           note_id: file.note_id,
           created_at: file.created_at,
           updated_at: file.updated_at,
@@ -324,15 +411,55 @@ class AutoBackupService {
       // 从AsyncStorage导出设置
       const keys = await AsyncStorage.getAllKeys();
       for (const key of keys) {
-        if (key.startsWith('zeroisle_')) {
-          const value = await AsyncStorage.getItem(key);
-          settings[key] = value;
+        if (!key.startsWith('zeroisle_')) {
+          continue;
         }
+        if (BACKUP_EXCLUDED_SETTING_KEYS.has(key)) {
+          continue;
+        }
+        const value = await AsyncStorage.getItem(key);
+        settings[key] = value;
       }
 
       return settings;
     } catch (error) {
       logService.error('导出用户设置失败', error);
+      throw error;
+    }
+  }
+
+  /**
+   * 导出当前用户的离线队列（AUD-F-008）。
+   * @returns {Promise<Array<Object>>}
+   */
+  async exportOfflineQueue() {
+    try {
+      const realm = await realmService.getRealm();
+      const currentUserId = await getCurrentSyncUserId();
+      const items = Array.from(realm.objects('OfflineQueue')).filter(item =>
+        isOwnedByUser(item, currentUserId),
+      );
+
+      return items.map(item => ({
+        _id: item._id,
+        entity_id: item.entity_id,
+        entity_type: item.entity_type,
+        operation: item.operation,
+        data: item.data,
+        status: item.status,
+        error: item.error,
+        retry_count: item.retry_count,
+        priority: item.priority,
+        user_id: item.user_id || currentUserId,
+        device_id: item.device_id,
+        deviceId: item.deviceId,
+        clientOpId: item.clientOpId,
+        created_at: item.created_at,
+        updated_at: item.updated_at,
+        completed_at: item.completed_at,
+      }));
+    } catch (error) {
+      logService.error('导出离线队列失败', error);
       throw error;
     }
   }
@@ -464,21 +591,25 @@ class AutoBackupService {
       const backupObj = JSON.parse(backupData);
 
       // 恢复笔记数据
-      await this.restoreNotes(backupObj.data.notes);
+      const restoredNotes = await this.restoreNotes(backupObj.data.notes);
 
       // 恢复文件信息
-      await this.restoreFiles(backupObj.data.files);
+      const restoredFiles = await this.restoreFiles(backupObj.data.files);
 
       // 恢复用户设置
       await this.restoreSettings(backupObj.data.settings);
+
+      // AUD-F-008：恢复离线队列；旧备份没有该字段时清空当前用户旧队列，
+      // 避免恢复后仍补传备份之外的旧改动。
+      await this.restoreOfflineQueue(backupObj.data.offlineQueue);
 
       logService.info(`备份恢复完成: ${backupId}`);
 
       return {
         success: true,
         message: '备份恢复成功',
-        restoredNotes: backupObj.data.notes.length,
-        restoredFiles: backupObj.data.files.length,
+        restoredNotes,
+        restoredFiles,
       };
 
     } catch (error) {
@@ -488,25 +619,33 @@ class AutoBackupService {
   }
 
   /**
-   * 恢复笔记数据
+   * 恢复笔记数据（AUD-F-008：按 _id 合并，不再清空全部笔记）
    */
   async restoreNotes(notes) {
     try {
       const realm = await realmService.getRealm();
+      const currentUserId = await getCurrentSyncUserId();
+      const noteList = Array.isArray(notes) ? notes : [];
+      let restored = 0;
 
       realm.write(() => {
-        // 清空现有笔记
-        const existingNotes = realm.objects('Note');
-        realm.delete(existingNotes);
-
-        // 恢复笔记
-        for (const noteData of notes) {
-          // 使用'modified'模式：如果Note已存在则更新，不存在则创建
-          realm.create('Note', withPreviewMetadata(noteData), 'modified');
+        for (const noteData of noteList) {
+          // 旧备份可能混入其他账号数据，恢复时再次按 owner 隔离。
+          if (!noteData || !isOwnedByUser(noteData, currentUserId)) {
+            continue;
+          }
+          const payload = { ...withPreviewMetadata(noteData) };
+          if (currentUserId && !payload.user_id) {
+            payload.user_id = currentUserId;
+          }
+          // 'modified'：同 _id 更新，不存在才创建，实现合并恢复。
+          realm.create('Note', payload, 'modified');
+          restored++;
         }
       });
 
-      logService.info(`恢复了 ${notes.length} 个笔记`);
+      logService.info(`恢复了 ${restored} 个笔记`);
+      return restored;
     } catch (error) {
       logService.error('恢复笔记数据失败', error);
       throw error;
@@ -514,26 +653,95 @@ class AutoBackupService {
   }
 
   /**
-   * 恢复文件信息
+   * 恢复文件信息（AUD-F-008：按 _id 合并，不再清空全部文件）
    */
   async restoreFiles(files) {
     try {
       const realm = await realmService.getRealm();
+      const currentUserId = await getCurrentSyncUserId();
+      const fileList = Array.isArray(files) ? files : [];
+      let restored = 0;
 
       realm.write(() => {
-        // 清空现有文件
-        const existingFiles = realm.objects('File');
-        realm.delete(existingFiles);
-
-        // 恢复文件
-        for (const fileData of files) {
-          realm.create('File', fileData);
+        for (const fileData of fileList) {
+          if (!fileData || !isOwnedByUser(fileData, currentUserId)) {
+            continue;
+          }
+          const payload = { ...fileData };
+          if (currentUserId && !payload.user_id) {
+            payload.user_id = currentUserId;
+          }
+          realm.create('File', payload, 'modified');
+          restored++;
         }
       });
 
-      logService.info(`恢复了 ${files.length} 个文件信息`);
+      logService.info(`恢复了 ${restored} 个文件信息`);
+      return restored;
     } catch (error) {
       logService.error('恢复文件信息失败', error);
+      throw error;
+    }
+  }
+
+  /**
+   * 恢复离线队列（AUD-F-008）。
+   * 先移除当前用户的旧队列，再写入备份中的队列；无该字段视为旧备份，仅清空旧队列。
+   * @param {Array<Object>|undefined} items
+   * @returns {Promise<number>}
+   */
+  async restoreOfflineQueue(items) {
+    try {
+      const realm = await realmService.getRealm();
+      const currentUserId = await getCurrentSyncUserId();
+      let restored = 0;
+
+      realm.write(() => {
+        const existing = Array.from(realm.objects('OfflineQueue'));
+        for (const item of existing) {
+          if (isOwnedByUser(item, currentUserId)) {
+            realm.delete(item);
+          }
+        }
+
+        if (!Array.isArray(items)) {
+          return;
+        }
+
+        for (const item of items) {
+          if (!item || !item._id || !isOwnedByUser(item, currentUserId)) {
+            continue;
+          }
+          realm.create(
+            'OfflineQueue',
+            {
+              _id: item._id,
+              entity_id: item.entity_id,
+              entity_type: item.entity_type,
+              operation: item.operation,
+              data: item.data,
+              status: item.status,
+              error: item.error,
+              retry_count: item.retry_count || 0,
+              priority: item.priority || 0,
+              user_id: normalizeUserId(item.user_id) || currentUserId,
+              device_id: item.device_id,
+              deviceId: item.deviceId,
+              clientOpId: item.clientOpId,
+              created_at: item.created_at ? new Date(item.created_at) : new Date(),
+              updated_at: item.updated_at ? new Date(item.updated_at) : new Date(),
+              completed_at: item.completed_at ? new Date(item.completed_at) : undefined,
+            },
+            'modified',
+          );
+          restored++;
+        }
+      });
+
+      logService.info(`恢复了 ${restored} 个离线操作`);
+      return restored;
+    } catch (error) {
+      logService.error('恢复离线队列失败', error);
       throw error;
     }
   }

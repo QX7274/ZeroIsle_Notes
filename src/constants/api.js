@@ -25,11 +25,18 @@ export const API_ENDPOINTS = {
     REMINDERS: '/notes/reminders/',
     VERSIONS: '/notes/versions/',
     SHARE: '/notes/shares/',
+    // 回收站（NA-HOME-07）：已删除列表 / 恢复 / 彻底删除。
+    TRASH: '/notes/notes/trash/',
+    RESTORE: id => `/notes/notes/${id}/restore/`,
+    PERMANENT: id => `/notes/notes/${id}/permanent/`,
   },
 
   // 知识图谱（挂载 api/v1/knowledge-graph/）
   KNOWLEDGE_GRAPH: {
-    BASE: '/knowledge-graph/nodes/',
+    // 完整图谱在 /knowledge-graph/graph/（后端 KnowledgeGraphViewSet.list，返回
+    // {data:{nodes,edges},error}）。/knowledge-graph/nodes/ 是节点分页列表，
+    // 断言 nodes/edges 必然失败（AUD-C-001）。
+    BASE: '/knowledge-graph/graph/',
     NODES: '/knowledge-graph/nodes/',
     NODE_DETAIL: id => `/knowledge-graph/nodes/${id}/`,
     EDGES: '/knowledge-graph/edges/',

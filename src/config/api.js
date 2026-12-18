@@ -39,6 +39,7 @@ export const API_ENDPOINTS = {
     LOGIN_QQ: '/auth/qq_login/',
     REFRESH_TOKEN: '/auth/token/refresh/',
     PROFILE: '/auth/profile/',
+    NOTIFICATION_PREFERENCES: '/auth/settings/notification_preferences/',
     CHANGE_PASSWORD: '/auth/password/change/',
     RESET_PASSWORD: '/auth/password/reset/',
     // 契约门禁说明（以下 4 个后端并不存在，已删除常量，调用方改为显式报错）：
@@ -68,15 +69,24 @@ export const API_ENDPOINTS = {
     ANNOTATIONS: '/notes/annotations/',
     DRAWING_PATHS: '/notes/drawing-paths/',
     VERSIONS: '/notes/versions/',
+    // 笔记模板（NA-DATA-10）：后端 router 注册为 templates。
+    TEMPLATES: '/notes/templates/',
+    TEMPLATE_DETAIL: (id) => `/notes/templates/${id}/`,
+    TEMPLATE_APPLY: (id) => `/notes/templates/${id}/apply/`,
+    PUBLIC_TEMPLATES: '/notes/templates/public_templates/',
     // 历史版本统一走 /notes/versions/（服务端无 /notes/{id}/history/）
     HISTORY: (id) => '/notes/versions/',
     EXPORT: '/notes/backups/export/',
     IMPORT: '/notes/backups/import_backup/',
+    // 回收站（NA-HOME-07）：与 constants/api.js 保持同名同路径。
+    TRASH: '/notes/notes/trash/',
+    RESTORE: (id) => `/notes/notes/${id}/restore/`,
+    PERMANENT: (id) => `/notes/notes/${id}/permanent/`,
   },
 
   // 知识图谱相关
   KNOWLEDGE_GRAPH: {
-    BASE: '/knowledge-graph/nodes/',
+    BASE: '/knowledge-graph/graph/',
     NODES: '/knowledge-graph/nodes/',
     NODE_DETAIL: (id) => `/knowledge-graph/nodes/${id}/`,
     EDGES: '/knowledge-graph/edges/',
@@ -195,6 +205,8 @@ export const API_ENDPOINTS = {
   // 提醒相关（后端挂载 api/v1/reminders/，不是 /reminder/）
   REMINDER: {
     BASE: '/reminders/reminders/',
+    // 从笔记创建提醒是顶层固定路径；/reminders/reminders/from-note/ 会被详情路由吞掉。
+    FROM_NOTE: '/reminders/from-note/',
     DETAIL: (id) => `/reminders/reminders/${id}/`,
     COMPLETE: (id) => `/reminders/reminders/${id}/complete/`,
     // 服务端动作名为 cancel / delay（仅 uuid 主键路由存在）

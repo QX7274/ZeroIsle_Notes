@@ -15,7 +15,6 @@
 - **noteAdapter.js**: 笔记数据适配器，处理笔记相关数据的转换
 - **categoryAdapter.js**: 分类数据适配器，处理分类相关数据的转换
 - **tagAdapter.js**: 标签数据适配器，处理标签相关数据的转换
-- **reminderAdapter.js**: 提醒数据适配器，处理提醒相关数据的转换
 - **aiChatAdapter.js**: AI聊天数据适配器，处理AI聊天相关数据的转换
 - **fileAdapter.js**: 文件数据适配器，处理文件相关数据的转换
 - **canvasAdapter.js**: 画布数据适配器，处理无限画布相关数据的转换

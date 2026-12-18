@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="zeroisle-api-base" content="/api/v1" />
+    <title>分享笔记 · 零屿笔记</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #f7f7f5;
+        --card: #ffffff;
+        --text: #202124;
+        --muted: #6b6f76;
+        --border: #e3e3e0;
+        --accent: #1976d2;
+        --danger: #c62828;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #14161a;
+          --card: #1d2026;
+          --text: #e8eaed;
+          --muted: #9aa0a6;
+          --border: #33373d;
+          --accent: #64a8f0;
+          --danger: #f28b82;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI',
+          'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+        line-height: 1.6;
+      }
+      .page {
+        max-width: 760px;
+        margin: 0 auto;
+        padding: 48px 20px 64px;
+      }
+      .brand {
+        margin-bottom: 24px;
+        font-size: 13px;
+        letter-spacing: 0.08em;
+        color: var(--muted);
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 28px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 26px;
+        line-height: 1.35;
+        word-break: break-word;
+      }
+      .meta {
+        margin-top: 8px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .note-body {
+        margin-top: 24px;
+        font-size: 16px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .center {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 14px;
+        padding: 32px 0;
+        text-align: center;
+      }
+      .hint {
+        color: var(--muted);
+        font-size: 14px;
+      }
+      .error {
+        color: var(--danger);
+        font-size: 15px;
+      }
+      .spinner {
+        width: 28px;
+        height: 28px;
+        border: 3px solid var(--border);
+        border-top-color: var(--accent);
+        border-radius: 50%;
+        animation: spin 0.9s linear infinite;
+      }
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      form {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        width: 100%;
+        max-width: 320px;
+      }
+      input[type='password'] {
+        width: 100%;
+        padding: 11px 12px;
+        font-size: 15px;
+        color: var(--text);
+        background: transparent;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+      }
+      button {
+        padding: 11px 20px;
+        font-size: 15px;
+        font-weight: 600;
+        color: #fff;
+        background: var(--accent);
+        border: 0;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .field-error {
+        min-height: 20px;
+        margin: 0;
+        font-size: 13px;
+        color: var(--danger);
+      }
+      footer {
+        margin-top: 20px;
+        font-size: 12px;
+        color: var(--muted);
+        text-align: center;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="page">
+      <div class="brand">零屿笔记 · 只读分享</div>
+
+      <section class="card" id="share-loading">
+        <div class="center">
+          <div class="spinner" aria-hidden="true"></div>
+          <p class="hint" role="status">正在加载分享…</p>
+        </div>
+      </section>
+
+      <section class="card" id="share-error" hidden>
+        <div class="center">
+          <p class="error" id="share-error-message" role="alert">
+            分享不可用
+          </p>
+          <button type="button" id="share-retry">重试</button>
+        </div>
+      </section>
+
+      <section class="card" id="share-password" hidden>
+        <div class="center">
+          <h2 style="margin: 0; font-size: 20px">该分享受密码保护</h2>
+          <p class="hint">输入分享者提供的密码后查看笔记</p>
+          <form id="share-password-form">
+            <input
+              type="password"
+              id="share-password-input"
+              placeholder="访问密码"
+              autocomplete="off"
+              aria-label="访问密码"
+            />
+            <p class="field-error" id="share-password-error" role="alert"></p>
+            <button type="submit" id="share-password-submit">查看笔记</button>
+          </form>
+        </div>
+      </section>
+
+      <article class="card" id="share-content" hidden>
+        <h1 id="share-note-title">未命名笔记</h1>
+        <p class="meta" id="share-note-meta"></p>
+        <p class="note-body" id="share-note-body"></p>
+        <p class="hint" id="share-unsupported" hidden>
+          该类型笔记暂不支持只读预览，请在零屿笔记应用中打开原始笔记。
+        </p>
+      </article>
+
+      <footer>本页只读展示分享内容，不提供编辑与下载。</footer>
+    </main>
+    <script src="/js/share.js"></script>
+  </body>
+</html>

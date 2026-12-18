@@ -54,7 +54,14 @@ const CategoryManagement = () => {
   const fetchCategoryStats = async () => {
     try {
       const data = await getCategoryStats();
-      setCategoryStats(data);
+      // AUD-H-016：服务返回 {total, list}，此前整个对象被当作 id->统计 的
+      // map 使用，categoryStats[id] 恒为 undefined，页面永远显示 0。
+      const list = Array.isArray(data) ? data : data?.list || [];
+      const statsMap = {};
+      list.forEach(item => {
+        statsMap[item.id] = item;
+      });
+      setCategoryStats(statsMap);
     } catch (error) {
       console.error('获取分类统计数据失败:', error);
     }
@@ -182,8 +189,8 @@ const CategoryManagement = () => {
     },
     {
       title: '创建时间',
-      dataIndex: 'createdAt',
-      key: 'createdAt',
+      dataIndex: 'created_at',
+      key: 'created_at',
     },
     {
       title: '操作',

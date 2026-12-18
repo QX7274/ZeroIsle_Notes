@@ -1,12 +1,15 @@
 import React from 'react';
 import { View, StyleSheet, Text, TouchableOpacity } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRoute, useNavigation } from '@react-navigation/native';
 import MIIcon from 'react-native-vector-icons/MaterialIcons';
 import ScreenShare from '../../components/groups/ScreenShare';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { COLORS } from '../../utils/constants/colors';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const ScreenShareScreen = () => {
+  const insets = useSafeAreaInsets();
   const route = useRoute();
   const navigation = useNavigation();
   const groupId = route?.params?.groupId || null;
@@ -18,7 +21,7 @@ const ScreenShareScreen = () => {
         <View testID="state.group.screenShareScreen.visibility.visible" />
         <View testID="state.group.screenShareScreen.groupId.visibility.hidden" />
 
-        <View style={styles.headerBar}>
+        <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, 12) }]}>
           <ScreenHeaderBackButton
             onPress={() => navigation.goBack()}
             testID="action.group.screenShareScreen.backFromInvalid"
@@ -50,7 +53,7 @@ const ScreenShareScreen = () => {
       <View testID="state.group.screenShareScreen.visibility.visible" />
       <View testID="state.group.screenShareScreen.groupId.visibility.visible" />
 
-      <View style={styles.headerBar} testID="panel.group.screenShareScreen.header">
+      <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, 12) }]} testID="panel.group.screenShareScreen.header">
         <ScreenHeaderBackButton
           onPress={() => navigation.goBack()}
           testID="action.group.screenShareScreen.back"
@@ -141,4 +144,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default ScreenShareScreen;
+export default withHorizontalSafeArea(ScreenShareScreen);

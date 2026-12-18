@@ -248,6 +248,7 @@ const PerformantMarkdownEditor = memo(({
       {!readOnly && (
         <MarkdownToolbar
           onInsert={handleMarkdownInsert}
+          onReplaceContent={handleContentChange}
           selection={selection}
           content={content}
           disabled={readOnly}

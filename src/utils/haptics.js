@@ -3,7 +3,12 @@
  * 提供触感反馈功能
  */
 import { Platform } from 'react-native';
-import { Haptics, ImpactFeedbackStyle, NotificationFeedbackType } from './expoCompatibility';
+// 直接依赖 nativeHaptics，避免为了触觉反馈把文件/加密兼容层拉进编辑器
+// （expoCompatibility 顶部会引入 fileService，测试与首屏都不需要这条链）。
+import nativeHaptics, {
+  ImpactFeedbackStyle,
+  NotificationFeedbackType,
+} from './nativeHaptics';
 
 /**
  * 轻触反馈
@@ -11,7 +16,7 @@ import { Haptics, ImpactFeedbackStyle, NotificationFeedbackType } from './expoCo
  */
 export const lightFeedback = () => {
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
-    Haptics.impactAsync(ImpactFeedbackStyle.Light);
+    nativeHaptics.impactAsync(ImpactFeedbackStyle.Light);
   }
 };
 
@@ -21,7 +26,7 @@ export const lightFeedback = () => {
  */
 export const mediumFeedback = () => {
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
-    Haptics.impactAsync(ImpactFeedbackStyle.Medium);
+    nativeHaptics.impactAsync(ImpactFeedbackStyle.Medium);
   }
 };
 
@@ -31,7 +36,7 @@ export const mediumFeedback = () => {
  */
 export const heavyFeedback = () => {
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
-    Haptics.impactAsync(ImpactFeedbackStyle.Heavy);
+    nativeHaptics.impactAsync(ImpactFeedbackStyle.Heavy);
   }
 };
 
@@ -41,7 +46,7 @@ export const heavyFeedback = () => {
  */
 export const successFeedback = () => {
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
-    Haptics.notificationAsync(NotificationFeedbackType.Success);
+    nativeHaptics.notificationAsync(NotificationFeedbackType.Success);
   }
 };
 
@@ -51,7 +56,7 @@ export const successFeedback = () => {
  */
 export const warningFeedback = () => {
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
-    Haptics.notificationAsync(NotificationFeedbackType.Warning);
+    nativeHaptics.notificationAsync(NotificationFeedbackType.Warning);
   }
 };
 
@@ -61,7 +66,7 @@ export const warningFeedback = () => {
  */
 export const errorFeedback = () => {
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
-    Haptics.notificationAsync(NotificationFeedbackType.Error);
+    nativeHaptics.notificationAsync(NotificationFeedbackType.Error);
   }
 };
 
@@ -71,7 +76,7 @@ export const errorFeedback = () => {
  */
 export const selectionFeedback = () => {
   if (Platform.OS === 'ios' || Platform.OS === 'android') {
-    Haptics.selectionAsync();
+    nativeHaptics.selectionAsync();
   }
 };
 

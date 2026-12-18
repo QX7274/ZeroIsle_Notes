@@ -65,6 +65,43 @@ export const resolveReminderNotificationPolicy = (settings = {}, at = new Date()
   };
 };
 
+const formatClockValue = (value) => {
+  if (!value) {
+    return null;
+  }
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+};
+
+/**
+ * AUD-D-006：把本地设置映射成服务端 `notification_preferences` 的既定 schema
+ * （类别 -> 渠道）。服务端提醒发送器按同一份字段决定是否推送/发邮件，
+ * 因此总开关、提醒开关与免打扰时段必须在每次修改后同步过去。
+ */
+export const toRemoteNotificationPreferences = (settings = {}) => {
+  const masterEnabled =
+    settings.notificationEnabled !== false && settings.notifications !== false;
+  const reminderEnabled = settings.reminderNotification !== false;
+  const enabled = masterEnabled && reminderEnabled;
+
+  return {
+    reminders: {
+      push: enabled && settings.pushNotificationEnabled !== false,
+      email: enabled && settings.emailNotificationEnabled !== false,
+      quiet_hours: {
+        enabled: settings.notificationQuietHoursEnabled === true,
+        start: formatClockValue(settings.notificationQuietHoursStart),
+        end: formatClockValue(settings.notificationQuietHoursEnd),
+      },
+    },
+  };
+};
+
 const readSettings = () => {
   try {
     // 惰性 require：reminderSlice -> reminderNotificationService -> store 的循环
@@ -78,4 +115,8 @@ const readSettings = () => {
 export const getReminderNotificationPolicy = (at = new Date()) =>
   resolveReminderNotificationPolicy(readSettings(), at);
 
-export default { resolveReminderNotificationPolicy, getReminderNotificationPolicy };
+export default {
+  resolveReminderNotificationPolicy,
+  getReminderNotificationPolicy,
+  toRemoteNotificationPreferences,
+};

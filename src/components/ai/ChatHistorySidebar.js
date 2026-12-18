@@ -12,6 +12,7 @@ import {
 import realmService from '../../services/database/realmService';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { Text } from '../common/Typography';
+import { motionDuration } from '../../utils/motion';
 
 // 存储键
 const STORAGE_KEYS = {
@@ -38,7 +39,7 @@ const ChatHistorySidebar = ({
   useEffect(() => {
     Animated.timing(slideAnim, {
       toValue: visible ? 0 : -sidebarWidth,
-      duration: 300,
+      duration: motionDuration(300),
       useNativeDriver: true,
     }).start();
   }, [visible, slideAnim, sidebarWidth]);
@@ -267,7 +268,14 @@ const ChatHistorySidebar = ({
               onBlur={saveSessionTitle}
               onSubmitEditing={saveSessionTitle}
             />
-            <TouchableOpacity onPress={saveSessionTitle} style={styles.saveButton} disabled={interactionDisabled}>
+            <TouchableOpacity
+              onPress={saveSessionTitle}
+              style={styles.saveButton}
+              disabled={interactionDisabled}
+              accessibilityRole="button"
+              accessibilityLabel="保存会话标题"
+              accessibilityState={{ disabled: interactionDisabled }}
+            >
               <Icon name="check" size={20} color={colors.primary} />
             </TouchableOpacity>
           </View>
@@ -302,6 +310,9 @@ const ChatHistorySidebar = ({
                 style={styles.actionButton}
                 onPress={() => startEditingTitle(item)}
                 disabled={interactionDisabled}
+                accessibilityRole="button"
+                accessibilityLabel="编辑会话标题"
+                accessibilityState={{ disabled: interactionDisabled }}
               >
                 <Icon name="edit" size={18} color={colors.textSecondary} />
               </TouchableOpacity>
@@ -309,6 +320,9 @@ const ChatHistorySidebar = ({
                 style={styles.actionButton}
                 onPress={() => confirmDeleteSession(item)}
                 disabled={interactionDisabled}
+                accessibilityRole="button"
+                accessibilityLabel="删除会话"
+                accessibilityState={{ disabled: interactionDisabled }}
               >
                 <Icon name="delete" size={18} color={colors.error} />
               </TouchableOpacity>
@@ -345,6 +359,9 @@ const ChatHistorySidebar = ({
           style={styles.closeButton}
           onPress={handleCloseSidebar}
           disabled={interactionDisabled}
+          accessibilityRole="button"
+          accessibilityLabel="关闭聊天历史"
+          accessibilityState={{ disabled: interactionDisabled }}
         >
           <Icon name="close" size={24} color={colors.text} />
         </TouchableOpacity>

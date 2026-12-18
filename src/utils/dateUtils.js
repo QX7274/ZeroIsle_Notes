@@ -164,9 +164,31 @@ export const isSameDay = (date1, date2) => {
   );
 };
 
+/**
+ * 归一化为 Realm `date` 字段可接受的值。
+ * Realm 的 date 字段只接受 Date 对象；ISO 字符串等会直接抛类型错误，
+ * 因此所有写入本地库的日期都必须先经过这里（AUD-A-011）。
+ * @param {Date|string|number|null|undefined} value - 原始值
+ * @param {Date} [fallback] - 无法解析时使用的日期，默认当前时间
+ * @returns {Date}
+ */
+export const toRealmDate = (value, fallback = new Date()) => {
+  if (value instanceof Date && !isNaN(value.getTime())) {
+    return value;
+  }
+
+  if (value === null || value === undefined || value === '') {
+    return fallback;
+  }
+
+  const parsed = new Date(value);
+  return isNaN(parsed.getTime()) ? fallback : parsed;
+};
+
 export default {
   formatDate,
   formatRelativeTime,
   getDateRange,
   isSameDay,
+  toRealmDate,
 };

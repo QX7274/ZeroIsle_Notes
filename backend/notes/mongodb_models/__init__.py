@@ -15,6 +15,7 @@ from .note_reminder import NoteReminder
 from .note_comment import NoteComment
 from .note_collaboration import NoteCollaboration
 from .note_template import NoteTemplate
+from .note_key_recovery import NoteKeyRecovery
 
 from .whisper_model import WhisperModel
 from .whisper_training_data import WhisperTrainingData
@@ -40,6 +41,7 @@ __all__ = [
     'NoteComment',
     'NoteCollaboration',
     'NoteTemplate',
+    'NoteKeyRecovery',
     'WhisperModel',
     'WhisperTrainingData',
 

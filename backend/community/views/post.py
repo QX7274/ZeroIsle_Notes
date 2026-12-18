@@ -12,8 +12,9 @@ import os
 from django.utils import timezone
 from django.conf import settings
 from mongoengine.queryset.visitor import Q
+from mongoengine.errors import ValidationError as MongoValidationError
 
-from community.mongodb_models import Post, Like, Follow
+from community.mongodb_models import Post, Like, Follow, Category, Tag
 from community.serializers import (
     PostSerializer,
     PostListSerializer,
@@ -23,6 +24,41 @@ from community.serializers import (
 )
 from community.services import PostService, LikeService, FollowService
 from common.permissions import IsOwnerOrReadOnly
+
+
+def _resolve_category_reference(raw_value):
+    """把客户端传来的分类 id/slug 解析为 Category 文档（AUD-E-003）。"""
+    if not raw_value:
+        return None
+    try:
+        category = Category.objects(id=raw_value).first()
+    except (MongoValidationError, ValueError, TypeError):
+        category = None
+    if category is None:
+        category = Category.objects(slug=raw_value).first()
+    return category
+
+
+def _resolve_tag_references(raw_values):
+    """把标签 id/name/slug 列表解析为 Tag 文档；未知标签忽略。"""
+    resolved = []
+    seen = set()
+    for raw_value in raw_values or []:
+        if not raw_value:
+            continue
+        try:
+            tag = Tag.objects(id=raw_value).first()
+        except (MongoValidationError, ValueError, TypeError):
+            tag = None
+        if tag is None:
+            tag = Tag.objects(name=raw_value).first() or Tag.objects(slug=raw_value).first()
+        if tag is None:
+            continue
+        key = str(tag.id)
+        if key not in seen:
+            seen.add(key)
+            resolved.append(tag)
+    return resolved
 from common.pagination import StandardResultsSetPagination
 
 class PostViewSet(viewsets.ModelViewSet):
@@ -45,7 +81,20 @@ class PostViewSet(viewsets.ModelViewSet):
         
         tag = self.request.query_params.get('tag')
         if tag:
-            base_query = base_query.filter(tags=tag)
+            # AUD-E-003：tags 是 ReferenceField 列表，不能直接拿名称过滤；
+            # 先解析成 Tag 文档（支持 id/name/slug）。
+            tag_doc = None
+            try:
+                tag_doc = Tag.objects(id=tag).first()
+            except (MongoValidationError, ValueError, TypeError):
+                tag_doc = None
+            if tag_doc is None:
+                tag_doc = Tag.objects(name=tag).first() or Tag.objects(slug=tag).first()
+            base_query = (
+                base_query.filter(tags=tag_doc)
+                if tag_doc is not None
+                else base_query.filter(pk__in=[])
+            )
 
         user_id_filter = self.request.query_params.get('user')
         if user_id_filter:
@@ -53,7 +102,20 @@ class PostViewSet(viewsets.ModelViewSet):
 
         category_filter = self.request.query_params.get('category')
         if category_filter:
-            base_query = base_query.filter(category=category_filter)
+            # 分类同样是 ReferenceField；支持传分类 id 或 slug，非法值返回空集
+            # 而不是让 MongoEngine 抛 500。
+            category_doc = None
+            try:
+                category_doc = Category.objects(id=category_filter).first()
+            except (MongoValidationError, ValueError, TypeError):
+                category_doc = None
+            if category_doc is None:
+                category_doc = Category.objects(slug=category_filter).first()
+            base_query = (
+                base_query.filter(category=category_doc)
+                if category_doc is not None
+                else base_query.filter(pk__in=[])
+            )
 
         status_filter = self.request.query_params.get('status')
         if status_filter:
@@ -292,13 +354,13 @@ class PostViewSet(viewsets.ModelViewSet):
             allow_comments = request.data.get('allow_comments', 'true').lower() == 'true'
             is_public = request.data.get('is_public', 'true').lower() == 'true'
 
-            # 处理标签
-            tags = []
+            # 处理标签（先收集原始值，最后解析为 Tag 引用）
+            tag_values = []
             if 'tags' in request.data:
                 if isinstance(request.data.getlist('tags'), list):
-                    tags = request.data.getlist('tags')
+                    tag_values = request.data.getlist('tags')
                 else:
-                    tags = [request.data.get('tags')]
+                    tag_values = [request.data.get('tags')]
 
             # 处理封面图片
             cover_image = ''
@@ -365,8 +427,8 @@ class PostViewSet(viewsets.ModelViewSet):
                 content=content,
                 excerpt=excerpt,
                 status=status_value,
-                category=category_id,
-                tags=tags,
+                category=_resolve_category_reference(category_id),
+                tags=_resolve_tag_references(tag_values),
                 cover_image=cover_image,
                 attachments=attachments,
                 allow_comments=allow_comments,
@@ -402,8 +464,12 @@ class PostViewSet(viewsets.ModelViewSet):
                 content=serializer.validated_data['content'],
                 excerpt=serializer.validated_data.get('excerpt', ''),
                 status=serializer.validated_data.get('status', 'published'),
-                category=serializer.validated_data.get('category_id'),
-                tags=serializer.validated_data.get('tags', []),
+                category=_resolve_category_reference(
+                    serializer.validated_data.get('category_id')
+                ),
+                tags=_resolve_tag_references(
+                    serializer.validated_data.get('tags', [])
+                ),
                 cover_image=serializer.validated_data.get('cover_image', ''),
                 allow_comments=serializer.validated_data.get('allow_comments', True),
                 is_public=serializer.validated_data.get('is_public', True),

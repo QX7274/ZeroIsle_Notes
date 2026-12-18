@@ -77,11 +77,26 @@ mockRN.FlatList = ({
     ? toElement(ListEmptyComponent, 'empty')
     : null;
 
+  // 下拉刷新在真实 RefreshControl 里不可点；把 onRefresh 暴露成可点击锚点，
+  // 供「空查询刷新」等行为用例触发（不改变业务组件）。
+  const refreshAction = refreshControl?.props?.onRefresh
+    ? React.createElement(mockRN.TouchableOpacity, {
+        key: 'refresh',
+        testID: 'action.searchResults.refresh',
+        onPress: refreshControl.props.onRefresh,
+      })
+    : null;
+
   return React.createElement(
     mockRN.View,
     rest,
-    [toElement(ListHeaderComponent, 'header'), ...rows, emptyRow, toElement(ListFooterComponent, 'footer')]
-      .filter(Boolean),
+    [
+      toElement(ListHeaderComponent, 'header'),
+      refreshAction,
+      ...rows,
+      emptyRow,
+      toElement(ListFooterComponent, 'footer'),
+    ].filter(Boolean),
   );
 };
 
@@ -129,7 +144,8 @@ const mockNavigation = {
   setOptions: jest.fn(),
 };
 
-const mockDispatch = jest.fn((action) => Promise.resolve(action));
+// 与真实 Redux dispatch 一致：同步返回 action，thunk mock 自带 unwrap。
+const mockDispatch = jest.fn(action => action);
 
 jest.mock('../../../context/ThemeContext', () => ({
   useTheme: () => mockUseTheme(),
@@ -177,6 +193,17 @@ jest.mock('../../../services/networkErrorService', () => ({
   default: { showNetworkError: jest.fn() },
 }));
 
+// 空查询刷新会给出非阻塞提示；这里只断言提示内容，不拉起 Redux store/Toast 计时器。
+jest.mock('../../../components/common/ToastHelper', () => ({
+  __esModule: true,
+  showToast: {
+    success: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+    warning: jest.fn(),
+  },
+}));
+
 const mockAsyncHistory = [
   { query: '历史关键词一', mode: 'text', timestamp: '2026-01-01T00:00:00.000Z' },
   { query: '历史关键词二', mode: 'voice', timestamp: '2026-01-02T00:00:00.000Z' },
@@ -191,6 +218,73 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+// NA-SEARCH-09：搜索历史改为 Realm StorageItem 持久化，
+// 弹层与结果页共用 searchHistoryStore；锚点测试只关心历史是否被渲染。
+jest.mock('../../../services/search/searchHistoryStore', () => ({
+  __esModule: true,
+  loadSearchHistory: jest.fn(async () => mockAsyncHistory),
+  saveSearchHistory: jest.fn(async () => mockAsyncHistory),
+  clearSearchHistoryStore: jest.fn(async () => {}),
+}));
+
+// NA-SEARCH-13：保存搜索同样走本地持久化；测试用内存数组模拟。
+const mockSavedSearches = [];
+jest.mock('../../../services/search/savedSearchesStore', () => ({
+  isSavedSearch: (searches, query, mode = 'text') => {
+    const target = String(query || '').trim();
+    if (!target) {
+      return false;
+    }
+    return (Array.isArray(searches) ? searches : []).some(
+      item => item.query === target && (item.mode || 'text') === mode,
+    );
+  },
+  loadSavedSearches: jest.fn(async () => [...mockSavedSearches]),
+  saveSavedSearch: jest.fn(async (scope, search) => {
+    const entry = {
+      query: search.query,
+      mode: search.mode || 'text',
+      scope,
+      filters: search.filters || {},
+      createdAt: '2026-12-09T00:00:00.000Z',
+    };
+    const index = mockSavedSearches.findIndex(
+      item => item.query === entry.query && item.mode === entry.mode,
+    );
+    if (index >= 0) {
+      mockSavedSearches.splice(index, 1);
+    }
+    mockSavedSearches.unshift(entry);
+    return [...mockSavedSearches];
+  }),
+  removeSavedSearch: jest.fn(async (scope, target) => {
+    const query = typeof target === 'string' ? target : target?.query;
+    const mode = typeof target === 'string' ? null : target?.mode;
+    for (let index = mockSavedSearches.length - 1; index >= 0; index -= 1) {
+      const item = mockSavedSearches[index];
+      if (item.query === query && (!mode || item.mode === mode)) {
+        mockSavedSearches.splice(index, 1);
+      }
+    }
+    return [...mockSavedSearches];
+  }),
+}));
+
+// NA-SEARCH-15：长按操作复用 notesSlice 的 updateNote/deleteNote thunk。
+// updateNote 只需返回带 meta 的 action；deleteNote 的调用方会 unwrap。
+jest.mock('../../../redux/slices/notesSlice', () => ({
+  updateNote: jest.fn(payload => ({
+    type: 'notes/updateNote',
+    payload,
+    meta: { requestStatus: 'fulfilled' },
+  })),
+  deleteNote: jest.fn(id => ({
+    type: 'notes/deleteNote',
+    payload: id,
+    unwrap: () => Promise.resolve(id),
+  })),
+}));
+
 jest.mock('../../../components/common/Typography', () => {
   const ReactMock = require('react');
   const RN = require('react-native');
@@ -202,7 +296,32 @@ jest.mock('../../../components/common', () => {
   const ReactMock = require('react');
   const RN = require('react-native');
   const Card = (props) => ReactMock.createElement(RN.View, props, props.children);
-  return { Card, Button: Card, Skeleton: Card, EmptyState: Card };
+  // ScreenState 的 testID 由组件内部按 scope/status 生成，mock 需保持同一约定，
+  // 否则空态/错误态锚点会在测试中消失。
+  const ScreenState = (props) =>
+    ReactMock.createElement(
+      RN.View,
+      {
+        testID: `state.${props.scope}.${props.status}`,
+        title: props.title,
+      },
+      props.onRetry
+        ? ReactMock.createElement(RN.View, {
+            testID: `action.${props.scope}.retry`,
+            onPress: props.onRetry,
+          })
+        : null,
+    );
+  const resolveStateMessage = (error, fallback = '请稍后重试') =>
+    typeof error === 'string' ? error : error?.message || fallback;
+  return {
+    Card,
+    Button: Card,
+    Skeleton: Card,
+    EmptyState: Card,
+    ScreenState,
+    resolveStateMessage,
+  };
 });
 
 jest.mock('../../../components/common/AdvancedMarkdownPreview', () => {
@@ -259,6 +378,14 @@ jest.mock('../../../services/offline/getNotes', () => {
   return { ...actual, markNoteOpenedAt: jest.fn(() => Promise.resolve(true)) };
 });
 
+// 搜索结果点击现在会先按本地 Note 判定真实类型；锚点测试不需要真实 Realm。
+jest.mock('../../../services/database/realmService', () => ({
+  __esModule: true,
+  default: {
+    getRealm: jest.fn(async () => null),
+  },
+}));
+
 jest.mock('../../../services/api/tagApi', () => ({
   __esModule: true,
   default: {
@@ -271,7 +398,14 @@ jest.mock('../../../services/api/tagApi', () => ({
 
 jest.mock('../../../redux/slices/searchSlice', () => ({
   localSearch: mockLocalSearch,
-  search: jest.fn((payload) => ({ type: 'search/search', payload })),
+  search: jest.fn(payload => ({
+    type: 'search/search',
+    payload,
+    unwrap: () =>
+      Promise.resolve({
+        results: [{ id: 'remote-1', type: 'note', title: '远程结果' }],
+      }),
+  })),
   setSearchMode: jest.fn((mode) => ({ type: 'search/setSearchMode', payload: mode })),
   clearSearchResults: jest.fn(() => ({ type: 'search/clearSearchResults' })),
   addToSearchHistory: jest.fn((payload) => ({ type: 'search/addToSearchHistory', payload })),
@@ -304,6 +438,7 @@ const searchSlice = require('../../../redux/slices/searchSlice');
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockSavedSearches.length = 0;
   resetReduxState();
 });
 
@@ -357,7 +492,8 @@ describe('SearchScreen 锚点', () => {
 
 describe('SearchResultsScreen 锚点', () => {
   const results = [
-    { id: 'note-1', type: 'note', title: '示例笔记' },
+    // 离线搜索结果带本地 `_id`；在线结果只有 `object_id`（索引 id 在 `id`）。
+    { _id: 'note-1', id: 'note-1', type: 'note', title: '示例笔记' },
     { id: 'tag-2', type: 'tag', title: '示例标签' },
   ];
 
@@ -374,6 +510,39 @@ describe('SearchResultsScreen 锚点', () => {
     expect(getByTestId('item.searchResult.note-1')).toBeTruthy();
     expect(getByTestId('item.searchResult.tag-2')).toBeTruthy();
     expect(getByTestId('panel.searchResults.stats')).toBeTruthy();
+  });
+
+  it('结果项与头部开关提供无障碍语义（NA-UX-16）', () => {
+    const { getByTestId } = mount({ results, query: '示例' });
+
+    const resultItem = getByTestId('item.searchResult.note-1');
+    expect(resultItem.props.accessibilityRole).toBe('button');
+    expect(resultItem.props.accessibilityLabel).toBe('笔记：示例笔记');
+    expect(resultItem.props.accessibilityHint).toBe('双击打开，长按查看更多操作');
+
+    const savedToggle = getByTestId('action.searchResults.toggleSaved');
+    expect(savedToggle.props.accessibilityRole).toBe('button');
+    expect(savedToggle.props.accessibilityLabel).toBe('保存搜索');
+    expect(savedToggle.props.accessibilityState).toEqual(
+      expect.objectContaining({ selected: false }),
+    );
+
+    const historyToggle = getByTestId('action.searchResults.toggleHistory');
+    expect(historyToggle.props.accessibilityLabel).toBe('搜索历史');
+    expect(historyToggle.props.accessibilityState).toEqual(
+      expect.objectContaining({ expanded: false }),
+    );
+
+    const filterToggle = getByTestId('action.searchResults.toggleFilters');
+    expect(filterToggle.props.accessibilityLabel).toBe('搜索筛选');
+    expect(filterToggle.props.accessibilityState).toEqual(
+      expect.objectContaining({ expanded: false }),
+    );
+
+    fireEvent.press(getByTestId('action.searchResults.toggleHistory'));
+    expect(
+      getByTestId('action.searchResults.toggleHistory').props.accessibilityState,
+    ).toEqual(expect.objectContaining({ expanded: true }));
   });
 
   it('提供页面状态与结果计数锚点', () => {
@@ -395,15 +564,19 @@ describe('SearchResultsScreen 锚点', () => {
     expect(getByTestId('state.searchResults.results.count.0')).toBeTruthy();
   });
 
-  it('打开结果时记录最近访问（WS-U）：笔记类写 last_opened_at，tag 不写', () => {
+  it('打开结果时记录最近访问（WS-U）：笔记类写 last_opened_at，tag 不写', async () => {
     const getNotesModule = require('../../../services/offline/getNotes');
     const { getByTestId } = mount({ results, query: '示例' });
 
     fireEvent.press(getByTestId('item.searchResult.note-1'));
-    expect(getNotesModule.markNoteOpenedAt).toHaveBeenCalledWith('note-1');
-    expect(mockNavigation.navigate).toHaveBeenCalled();
+    // 点击处理要先解析本地 Realm 笔记，记录访问与跳转都是异步完成的。
+    await waitFor(() =>
+      expect(getNotesModule.markNoteOpenedAt).toHaveBeenCalledWith('note-1'),
+    );
+    await waitFor(() => expect(mockNavigation.navigate).toHaveBeenCalled());
 
     fireEvent.press(getByTestId('item.searchResult.tag-2'));
+    await waitFor(() => expect(mockNavigation.navigate).toHaveBeenCalledTimes(2));
     expect(getNotesModule.markNoteOpenedAt).not.toHaveBeenCalledWith('tag-2');
     expect(getNotesModule.markNoteOpenedAt).toHaveBeenCalledTimes(1);
   });
@@ -421,6 +594,282 @@ describe('SearchResultsScreen 锚点', () => {
     fireEvent.press(getByTestId('action.searchResults.toggleFilters'));
     expect(getByTestId('state.searchResults.filters.visibility.visible')).toBeTruthy();
     expect(getByTestId('panel.search.filters')).toBeTruthy();
+  });
+
+  it('本地/离线搜索结果暴露标记并显示「本地搜索」（NA-SEARCH-06）', () => {
+    const { getByTestId, getByText } = mount({
+      results,
+      query: '示例',
+      isOfflineSearch: true,
+    });
+
+    expect(getByTestId('state.searchResults.offline.true')).toBeTruthy();
+    expect(getByText(/本地搜索/)).toBeTruthy();
+  });
+
+  it('结果类型标签按真实笔记类型显示（NA-SEARCH-17）', () => {
+    const typedResults = [
+      { _id: 'note-paged', id: 'note-paged', type: 'paged_note', title: '手写页' },
+      { _id: 'note-pdf', id: 'note-pdf', type: 'note', note_type: 'pdf', title: '资料' },
+    ];
+    const { getByText } = mount({ results: typedResults, query: '示例' });
+
+    expect(getByText('分页手写')).toBeTruthy();
+    expect(getByText('PDF')).toBeTruthy();
+  });
+
+  it('结果片段围绕命中词展示并高亮（NA-SEARCH-04）', () => {
+    const highlighted = [
+      {
+        _id: 'note-hl',
+        id: 'note-hl',
+        type: 'note',
+        title: '周会纪要',
+        content: '很长的正文，不应被直接截断展示',
+        matchDetails: {
+          matches: [{ context: '讨论发布计划与排期', highlight: '计划' }],
+        },
+      },
+    ];
+    const { getByTestId, getByText } = mount({
+      results: highlighted,
+      query: '计划',
+    });
+
+    expect(getByTestId('text.searchResult.excerpt.note-hl')).toBeTruthy();
+    expect(getByText('计划')).toBeTruthy();
+  });
+
+  it('空查询下拉刷新给出提示而不是静默返回（NA-SEARCH-03）', async () => {
+    const { showToast } = require('../../../components/common/ToastHelper');
+    const { getByTestId } = mount({ results: [], query: '' });
+
+    await act(async () => {
+      fireEvent.press(getByTestId('action.searchResults.refresh'));
+    });
+
+    expect(showToast.info).toHaveBeenCalledWith('请输入关键词后再刷新');
+  });
+
+  it('恢复已保存搜索，点击后带筛选重跑（NA-SEARCH-13）', async () => {
+    mockSavedSearches.push({
+      query: '已存',
+      mode: 'text',
+      scope: 'home',
+      filters: {
+        contentType: 'note',
+        tags: [],
+        dateFrom: null,
+        dateTo: null,
+        sortBy: 'relevance',
+      },
+    });
+    const { getByTestId } = mount({ results, query: '示例' });
+
+    await waitFor(() =>
+      expect(getByTestId('state.searchResults.saved.count.1')).toBeTruthy(),
+    );
+    expect(getByTestId('item.searchResult.saved.0')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(getByTestId('item.searchResult.saved.0'));
+    });
+
+    expect(searchSlice.search).toHaveBeenCalledWith({
+      query: '已存',
+      mode: 'text',
+    });
+  });
+
+  it('保存当前搜索并落盘当前筛选条件（NA-SEARCH-13）', async () => {
+    const savedStore = require('../../../services/search/savedSearchesStore');
+    const { getByTestId } = mount({ results, query: '示例' });
+
+    await act(async () => {
+      fireEvent.press(getByTestId('action.searchResults.toggleSaved'));
+    });
+
+    await waitFor(() => expect(savedStore.saveSavedSearch).toHaveBeenCalled());
+    expect(savedStore.saveSavedSearch.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        query: '示例',
+        mode: 'text',
+        filters: expect.objectContaining({ contentType: 'all' }),
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        getByTestId('state.searchResults.saved.current.true'),
+      ).toBeTruthy(),
+    );
+    expect(getByTestId('item.searchResult.saved.0')).toBeTruthy();
+  });
+
+  it('空关键词不保存，只给出提示（NA-SEARCH-13）', async () => {
+    const { getByTestId } = mount({ results: [], query: '' });
+    const { showToast } = require('../../../components/common/ToastHelper');
+
+    await act(async () => {
+      fireEvent.press(getByTestId('action.searchResults.toggleSaved'));
+    });
+
+    expect(showToast.info).toHaveBeenCalledWith('请先输入关键词');
+  });
+
+  it('结果按 20 条增量渲染，加载更多补齐（NA-SEARCH-14）', () => {
+    const many = Array.from({ length: 25 }, (_, index) => ({
+      _id: `note-${index}`,
+      id: `note-${index}`,
+      type: 'note',
+      title: `笔记${index}`,
+    }));
+    const { getByTestId, queryByTestId } = mount({
+      results: many,
+      query: '笔记',
+    });
+
+    expect(getByTestId('state.searchResults.pagination.visible.20')).toBeTruthy();
+    expect(getByTestId('state.searchResults.pagination.hasMore.true')).toBeTruthy();
+    expect(queryByTestId('item.searchResult.note-24')).toBeNull();
+
+    fireEvent.press(getByTestId('action.searchResults.loadMore'));
+
+    expect(getByTestId('state.searchResults.pagination.visible.25')).toBeTruthy();
+    expect(getByTestId('state.searchResults.pagination.hasMore.false')).toBeTruthy();
+    expect(getByTestId('item.searchResult.note-24')).toBeTruthy();
+  });
+
+  it('按创建日期筛选结果，缺日期/区间外结果被排除（NA-SEARCH-05）', async () => {
+    const dated = [
+      {
+        _id: 'old',
+        id: 'old',
+        type: 'note',
+        title: '旧笔记',
+        created_at: new Date('2026-01-05T10:00:00.000Z'),
+      },
+      {
+        _id: 'new',
+        id: 'new',
+        type: 'note',
+        title: '新笔记',
+        created_at: new Date('2026-01-20T10:00:00.000Z'),
+      },
+      { _id: 'undated', id: 'undated', type: 'note', title: '无日期' },
+    ];
+    const { getByTestId, queryByTestId } = mount({
+      results: dated,
+      query: '笔记',
+    });
+
+    fireEvent.press(getByTestId('action.searchResults.toggleFilters'));
+    fireEvent.press(getByTestId('filter.search.filters.dateFrom'));
+    await act(async () => {
+      fireEvent(
+        getByTestId('picker.search.filters.dateFrom'),
+        'onChange',
+        {},
+        new Date('2026-01-10T00:00:00.000Z'),
+      );
+    });
+    fireEvent.press(getByTestId('action.search.filters.apply'));
+
+    await waitFor(() =>
+      expect(getByTestId('state.searchResults.results.count.1')).toBeTruthy(),
+    );
+    expect(getByTestId('item.searchResult.new')).toBeTruthy();
+    expect(queryByTestId('item.searchResult.old')).toBeNull();
+    expect(queryByTestId('item.searchResult.undated')).toBeNull();
+  });
+
+  it('长按本地笔记结果打开操作面板并收藏（NA-SEARCH-15）', async () => {
+    const realmService = require('../../../services/database/realmService').default;
+    const notesSlice = require('../../../redux/slices/notesSlice');
+    const { showToast } = require('../../../components/common/ToastHelper');
+    const localNote = {
+      _id: 'note-1',
+      id: 'note-1',
+      title: '示例笔记',
+      is_favorite: false,
+      is_archived: false,
+    };
+    realmService.getRealm.mockResolvedValueOnce({
+      objectForPrimaryKey: () => localNote,
+    });
+    const { getByTestId, getByText } = mount({ results, query: '示例' });
+
+    fireEvent(getByTestId('item.searchResult.note-1'), 'longPress');
+
+    await waitFor(() =>
+      expect(
+        getByTestId('state.searchResults.actions.visibility.visible'),
+      ).toBeTruthy(),
+    );
+    expect(getByTestId('state.searchResults.action.noteId.note-1')).toBeTruthy();
+    expect(getByText('收藏')).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.press(getByTestId('action.noteActions.favorite'));
+    });
+
+    await waitFor(() =>
+      expect(notesSlice.updateNote).toHaveBeenCalledWith({
+        id: 'note-1',
+        noteData: { is_favorite: true },
+      }),
+    );
+    expect(showToast.success).toHaveBeenCalledWith('已收藏笔记');
+  });
+
+  it('长按删除需二次确认，确认后调用 deleteNote 并移除结果（NA-SEARCH-15）', async () => {
+    const realmService = require('../../../services/database/realmService').default;
+    const notesSlice = require('../../../redux/slices/notesSlice');
+    const localNote = {
+      _id: 'note-1',
+      id: 'note-1',
+      title: '示例笔记',
+      is_favorite: false,
+      is_archived: false,
+    };
+    realmService.getRealm.mockResolvedValueOnce({
+      objectForPrimaryKey: () => localNote,
+    });
+    const { getByTestId, queryByTestId } = mount({ results, query: '示例' });
+
+    fireEvent(getByTestId('item.searchResult.note-1'), 'longPress');
+    await waitFor(() =>
+      expect(getByTestId('action.noteActions.delete')).toBeTruthy(),
+    );
+
+    await act(async () => {
+      fireEvent.press(getByTestId('action.noteActions.delete'));
+    });
+
+    expect(mockRN.Alert.alert).toHaveBeenCalled();
+    const buttons = mockRN.Alert.alert.mock.calls.at(-1)[2];
+
+    await act(async () => {
+      await buttons[1].onPress();
+    });
+
+    expect(notesSlice.deleteNote).toHaveBeenCalledWith('note-1');
+    expect(queryByTestId('item.searchResult.note-1')).toBeNull();
+  });
+
+  it('未同步到本机的笔记长按只提示，不打开空操作面板（NA-SEARCH-15）', async () => {
+    const { showToast } = require('../../../components/common/ToastHelper');
+    const { getByTestId } = mount({ results, query: '示例' });
+
+    fireEvent(getByTestId('item.searchResult.note-1'), 'longPress');
+
+    await waitFor(() =>
+      expect(showToast.info).toHaveBeenCalledWith(
+        '该笔记尚未同步到本机，请先同步后再操作',
+      ),
+    );
+    expect(
+      getByTestId('state.searchResults.actions.visibility.hidden'),
+    ).toBeTruthy();
   });
 
   it('返回锚点仍然只触发 navigation.goBack（行为不变）', () => {
@@ -517,6 +966,9 @@ describe('MultiModalSearch 锚点', () => {
     fireEvent.changeText(getByTestId('input.search.modal.query'), '锚点');
 
     expect(getByTestId('state.search.modal.query.empty.false')).toBeTruthy();
+    // NA-SEARCH-18：输入过程中不得自动提交/跳转，只有显式提交才回调。
+    expect(onSearch).not.toHaveBeenCalled();
+    expect(mockNavigation.navigate).not.toHaveBeenCalled();
 
     await act(async () => {
       fireEvent.press(getByTestId('action.search.modal.submit'));
@@ -590,6 +1042,21 @@ describe('SearchHistory 锚点', () => {
     expect(getByTestId('action.search.history.clear')).toBeTruthy();
     expect(getByTestId('item.searchHistory.0')).toBeTruthy();
     expect(getByTestId('item.searchHistory.1')).toBeTruthy();
+  });
+
+  it('历史项与清除按钮提供无障碍语义（NA-UX-16）', () => {
+    const { getByTestId } = render(
+      React.createElement(SearchHistory, { onHistoryItemPress: jest.fn(), visible: true }),
+    );
+
+    const historyItem = getByTestId('item.searchHistory.0');
+    expect(historyItem.props.accessibilityRole).toBe('button');
+    expect(historyItem.props.accessibilityLabel).toMatch(/^搜索历史：/);
+    expect(historyItem.props.accessibilityHint).toBe('双击重新搜索该关键词');
+
+    const clearButton = getByTestId('action.search.history.clear');
+    expect(clearButton.props.accessibilityRole).toBe('button');
+    expect(clearButton.props.accessibilityLabel).toBe('清除搜索历史');
   });
 
   it('点击历史项仍然回调原始对象（行为不变）', () => {
@@ -691,6 +1158,37 @@ describe('SearchResults 组件锚点', () => {
     expect(getByTestId('state.search.results.filter.all')).toBeTruthy();
   });
 
+  it('筛选按钮与结果项提供无障碍语义（NA-UX-16）', () => {
+    const { getByTestId } = render(
+      React.createElement(SearchResults, {
+        results,
+        isLoading: false,
+        error: null,
+        onResultPress: jest.fn(),
+        navigation: mockNavigation,
+      }),
+    );
+
+    const allFilter = getByTestId('filter.search.results.all');
+    expect(allFilter.props.accessibilityRole).toBe('button');
+    expect(allFilter.props.accessibilityLabel).toBe('筛选全部结果');
+    expect(allFilter.props.accessibilityState).toEqual({ selected: true });
+
+    const noteFilter = getByTestId('filter.search.results.note');
+    expect(noteFilter.props.accessibilityLabel).toBe('筛选笔记结果');
+    expect(noteFilter.props.accessibilityState).toEqual({ selected: false });
+
+    fireEvent.press(noteFilter);
+    expect(
+      getByTestId('filter.search.results.note').props.accessibilityState,
+    ).toEqual({ selected: true });
+
+    const resultItem = getByTestId('item.searchResult.note.note-1');
+    expect(resultItem.props.accessibilityRole).toBe('button');
+    expect(resultItem.props.accessibilityLabel).toBe('笔记：示例笔记');
+    expect(resultItem.props.accessibilityHint).toBe('双击打开搜索结果');
+  });
+
   it('类型筛选仍然只影响展示过滤（行为不变）', () => {
     const { getByTestId, queryByTestId } = render(
       React.createElement(SearchResults, {
@@ -727,6 +1225,22 @@ describe('SearchResults 组件锚点', () => {
     );
     expect(empty.getByTestId('state.search.results.empty')).toBeTruthy();
   });
+
+  it('错误态提供重试锚点并回调 onRetry', () => {
+    const onRetry = jest.fn();
+    const { getByTestId } = render(
+      React.createElement(SearchResults, {
+        results: [],
+        isLoading: false,
+        error: '搜索失败',
+        onRetry,
+      }),
+    );
+
+    fireEvent.press(getByTestId('action.search.results.retry'));
+
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('SearchFilters 锚点', () => {
@@ -745,6 +1259,50 @@ describe('SearchFilters 锚点', () => {
     expect(getByTestId('action.search.filters.apply')).toBeTruthy();
     expect(getByTestId('state.search.filters.contentType.all')).toBeTruthy();
     expect(getByTestId('state.search.filters.sortBy.relevance')).toBeTruthy();
+  });
+
+  it('筛选项提供中文标签、按钮角色与选中状态（NA-UX-16）', () => {
+    const { getByTestId } = render(
+      React.createElement(SearchFilters, { onApplyFilters: jest.fn(), initialFilters: {} }),
+    );
+
+    const typeChip = getByTestId('filter.search.filters.contentType');
+    expect(typeChip.props.accessibilityRole).toBe('button');
+    expect(typeChip.props.accessibilityLabel).toBe('内容类型：全部');
+
+    expect(
+      getByTestId('filter.search.filters.tags').props.accessibilityLabel,
+    ).toBe('标签筛选：未选择');
+    expect(
+      getByTestId('filter.search.filters.dateFrom').props.accessibilityLabel,
+    ).toBe('开始日期：未选择');
+    expect(
+      getByTestId('filter.search.filters.dateTo').props.accessibilityLabel,
+    ).toBe('结束日期：未选择');
+    expect(
+      getByTestId('filter.search.filters.sortBy').props.accessibilityLabel,
+    ).toBe('排序方式：相关度');
+
+    expect(
+      getByTestId('action.search.filters.reset').props.accessibilityRole,
+    ).toBe('button');
+    expect(
+      getByTestId('action.search.filters.reset').props.accessibilityLabel,
+    ).toBe('重置搜索过滤条件');
+    expect(
+      getByTestId('action.search.filters.apply').props.accessibilityLabel,
+    ).toBe('应用搜索过滤条件');
+
+    fireEvent.press(typeChip);
+    const noteOption = getByTestId('option.search.filters.type.note');
+    expect(noteOption.props.accessibilityRole).toBe('button');
+    expect(noteOption.props.accessibilityLabel).toBe('内容类型：笔记');
+    expect(noteOption.props.accessibilityState).toEqual({ selected: false });
+
+    fireEvent.press(noteOption);
+    expect(
+      getByTestId('filter.search.filters.contentType').props.accessibilityLabel,
+    ).toBe('内容类型：笔记');
   });
 
   it('弹窗与选项提供 modal./option. 锚点', async () => {

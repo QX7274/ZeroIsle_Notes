@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState } from 'react';
 import {
   View,
@@ -131,7 +132,7 @@ const CanvasStyleModal = ({ visible, onClose, onSelect }) => {
     <Modal
       visible={visible}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={onClose}
     >
       <View style={styles.overlay}>

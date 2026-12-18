@@ -1,7 +1,5 @@
 import { analyticsService } from '../analytics/analyticsService';
 import { infiniteCanvasStorage } from '../offline';
-// 已移除 offlineStorageService 导入，现在直接使用 realmService
-import realmService from '../database/realmService';
 
 class CanvasService {
   constructor() {
@@ -55,13 +53,9 @@ class CanvasService {
       }
 
       this.canvasData.updatedAt = new Date().toISOString();
+      // infiniteCanvasStorage 已负责写入运行时真实存在的 `canvases` schema；
+      // 旧实现随后再写 `InfiniteCanvas`，而运行时并未注册该 schema，必抛错。
       await infiniteCanvasStorage.saveCanvas(this.canvasData);
-
-      // 同时保存到realmService以保持兼容性
-      const realm = await realmService.getRealm();
-      realm.write(() => {
-        realm.create('InfiniteCanvas', this.canvasData);
-      });
 
       analyticsService.trackCanvasAction('save', { canvasId: this.canvasData.id });
     } catch (error) {

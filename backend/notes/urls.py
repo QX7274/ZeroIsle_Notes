@@ -18,6 +18,7 @@ from .views.collaboration import NoteCollaborationViewSet
 from .views.template import NoteTemplateViewSet
 from .views.backup import NoteBackupViewSet
 from .views.reminder import NoteReminderViewSet
+from .views.recovery import NoteRecoveryView
 from .views.whisper import WhisperModelViewSet, WhisperTrainingDataViewSet
 
 router = DefaultRouter()
@@ -40,5 +41,6 @@ router.register(r'whisper-models', WhisperModelViewSet, basename='whisper-model'
 router.register(r'whisper-training-data', WhisperTrainingDataViewSet, basename='whisper-training-data')
 
 urlpatterns = [
+    path('recovery/', NoteRecoveryView.as_view(), name='note-recovery'),
     path('', include(router.urls)),
 ]

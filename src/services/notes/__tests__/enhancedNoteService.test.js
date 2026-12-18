@@ -86,6 +86,7 @@ jest.mock('../../app/deviceIdentityService', () => ({
 
 const { EnhancedNoteService } = require('../enhancedNoteService');
 const { generateNoteDataHash } = require('../../data/noteDataHash');
+const { toServerNoteId } = require('../noteServerId');
 
 describe('EnhancedNoteService data integrity', () => {
   beforeEach(() => {
@@ -128,7 +129,11 @@ describe('EnhancedNoteService data integrity', () => {
       '/sync/notes/',
       expect.objectContaining({
         notes: [expect.objectContaining({
-          _id: 'note-http-sync',
+          // 服务端主键必须是确定性 UUID，不能把本地 ObjectId 原样发过去。
+          _id: toServerNoteId('note-http-sync'),
+          id: toServerNoteId('note-http-sync'),
+          // 冲突检测必须带本地编辑时间，且不能被「同步状态写入」刷成上传时刻。
+          client_updated_at: new Date(created.updated_at).toISOString(),
           clientOpId: expect.any(String),
           deviceId: 'device-test',
         })],
@@ -141,6 +146,84 @@ describe('EnhancedNoteService data integrity', () => {
         clientOpId: expect.any(String),
       })]),
     );
+    service.destroy();
+  });
+
+  it('离线同步 payload 携带结构化内容、书签与文件元数据', () => {
+    const service = new EnhancedNoteService();
+    const payload = service._toPlainRemoteNote(
+      {
+        _id: 'note-structured-sync',
+        title: '结构化同步',
+        content: '正文',
+        pages: [{ page: 1, elements: [{ text: '分页文本' }] }],
+        strokeData: { elements: [{ text: '画布文本' }] },
+        viewport: { scale: 1.25, offsetX: 10, offsetY: 20 },
+        canvasStyle: '{"background":"grid"}',
+        noteStyle: '{"font":"serif"}',
+        pageStyle: '{"margin":24}',
+        pdfAnnotations: [{ id: 'a1', comment: '批注文本' }],
+        pdfBookmarks: [{ id: 'bm-1', name: '第一章', page: 2 }],
+        pdfCurrentPage: 3,
+        pdfTotalPages: 12,
+        pdfScale: 1.5,
+        currentPage: 2,
+        totalPages: 5,
+        file_name: '手册.pdf',
+        file_type: 'pdf',
+        original_file_name: 'manual.pdf',
+        viewer_type: 'pdf',
+        original_type: 'pdf',
+      },
+      new Date('2026-12-12T00:00:00.000Z'),
+    );
+
+    expect(payload).toMatchObject({
+      pages: '[{"page":1,"elements":[{"text":"分页文本"}]}]',
+      strokeData: '{"elements":[{"text":"画布文本"}]}',
+      viewport: '{"scale":1.25,"offsetX":10,"offsetY":20}',
+      canvasStyle: '{"background":"grid"}',
+      noteStyle: '{"font":"serif"}',
+      pageStyle: '{"margin":24}',
+      pdfAnnotations: '[{"id":"a1","comment":"批注文本"}]',
+      pdfBookmarks: '[{"id":"bm-1","name":"第一章","page":2}]',
+      pdfCurrentPage: 3,
+      pdfTotalPages: 12,
+      pdfScale: 1.5,
+      currentPage: 2,
+      totalPages: 5,
+      file_name: '手册.pdf',
+      file_type: 'pdf',
+      original_file_name: 'manual.pdf',
+      viewer_type: 'pdf',
+      original_type: 'pdf',
+    });
+    // NA-SEARCH-12：这条路径此前不带 search_text，跨设备搜索会漏掉批注/分页文本。
+    expect(payload.search_text).toContain('分页文本');
+    expect(payload.search_text).toContain('画布文本');
+    expect(payload.search_text).toContain('批注文本');
+    service.destroy();
+  });
+
+  it('后端 success=false 时保留待同步状态，不写 is_synced=true', async () => {
+    const service = new EnhancedNoteService();
+    const created = await service.createNote({
+      _id: 'note-http-partial',
+      title: '部分失败',
+      content: '不应被标记为已同步',
+    });
+    mockNetworkService.isOnline.mockReturnValue(true);
+    mockApiClient.post.mockResolvedValue({
+      success: false,
+      partial: true,
+      errors: [{ message: '1 条笔记同步失败' }],
+    });
+
+    await expect(service.syncNoteToServer(created._id)).rejects.toThrow();
+
+    const stored = mockStores.Note.get(created._id);
+    expect(stored.is_synced).toBe(false);
+    expect(stored.syncStatus).toBe('failed');
     service.destroy();
   });
 

@@ -64,9 +64,24 @@ class SyncService:
         try:
             sync_record = SyncRecord.objects.get(sync_id=sync_id)
             end_time = timezone.now()
-            
+
             # 计算持续时间
-            duration = int((end_time - sync_record.start_time).total_seconds())
+            #
+            # AUD-H-011 关联缺陷：MongoDB 返回的 datetime 是 naive UTC，
+            # 而 timezone.now() 是 aware；直接相减抛
+            #   TypeError: can't subtract offset-naive and offset-aware datetimes
+            # 被外层 except 吞掉后 complete_sync 返回 None —— 同步记录永远
+            # 停在 in_progress，下一次同步还会被 409「已有同步进行中」挡住。
+            start_time = sync_record.start_time
+            if start_time is not None and timezone.is_naive(start_time):
+                start_time = timezone.make_aware(
+                    start_time, timezone.get_default_timezone()
+                )
+            duration = (
+                int((end_time - start_time).total_seconds())
+                if start_time is not None
+                else 0
+            )
             
             # 更新同步记录
             sync_record.status = status
@@ -126,154 +141,94 @@ class SyncService:
         """同步用户数据"""
         options = options or {}
         sync_record = self.start_sync("users", options)
-        
+
         try:
-            # 获取上次同步时间
+            # AUD-H-011：原实现只是遍历游标 self.db["users"] 并累加计数，
+            # 没有任何写入 —— 接口返回「同步完成」，数据却一条都没同步。
+            # 现委托 users.services.UserService（已实现真正的 upsert）。
+            from users.services import UserService
+
             last_sync_time = self._get_last_sync_time("users")
-            
-            # 查询条件
-            query = {}
-            if last_sync_time and options.get("incremental", True):
-                query["updated_at"] = {"$gt": last_sync_time}
-            
-            # 从主应用获取用户数据
-            users_collection = self.db["users"]
-            users = list(users_collection.find(query))
-            
-            # 处理用户数据
-            processed_count = 0
-            for user in users:
-                # 这里可以添加用户数据处理逻辑
-                processed_count += 1
-            
+            result_summary = UserService().sync_users(
+                incremental=options.get("incremental", True),
+                last_sync_time=last_sync_time,
+            )
+
             # 更新最后同步时间
             self._update_last_sync_time("users")
-            
-            # 完成同步
-            result_summary = {
-                "total_users": len(users),
-                "processed_users": processed_count
-            }
-            
+
             return self.complete_sync(sync_record.sync_id, "completed", result_summary)
-        
+
         except Exception as e:
             logger.error(f"同步用户数据时出错: {str(e)}")
             return self.complete_sync(sync_record.sync_id, "failed", error_message=str(e))
-    
+
     def sync_notes(self, options=None):
         """同步笔记数据"""
         options = options or {}
         sync_record = self.start_sync("notes", options)
-        
+
         try:
-            # 获取上次同步时间
+            # AUD-H-011：同上，委托 ContentService 执行真实写入。
+            from content.services import ContentService
+
             last_sync_time = self._get_last_sync_time("notes")
-            
-            # 查询条件
-            query = {}
-            if last_sync_time and options.get("incremental", True):
-                query["updated_at"] = {"$gt": last_sync_time}
-            
-            # 从主应用获取笔记数据
-            notes_collection = self.db["notes"]
-            notes = list(notes_collection.find(query))
-            
-            # 处理笔记数据
-            processed_count = 0
-            for note in notes:
-                # 这里可以添加笔记数据处理逻辑
-                processed_count += 1
-            
+            result_summary = ContentService().sync_notes(
+                incremental=options.get("incremental", True),
+                last_sync_time=last_sync_time,
+            )
+
             # 更新最后同步时间
             self._update_last_sync_time("notes")
-            
-            # 完成同步
-            result_summary = {
-                "total_notes": len(notes),
-                "processed_notes": processed_count
-            }
-            
+
             return self.complete_sync(sync_record.sync_id, "completed", result_summary)
-        
+
         except Exception as e:
             logger.error(f"同步笔记数据时出错: {str(e)}")
             return self.complete_sync(sync_record.sync_id, "failed", error_message=str(e))
-    
+
     def sync_categories(self, options=None):
         """同步分类数据"""
         options = options or {}
         sync_record = self.start_sync("categories", options)
-        
+
         try:
-            # 获取上次同步时间
+            from content.services import ContentService
+
             last_sync_time = self._get_last_sync_time("categories")
-            
-            # 查询条件
-            query = {}
-            if last_sync_time and options.get("incremental", True):
-                query["updated_at"] = {"$gt": last_sync_time}
-            
-            # 从主应用获取分类数据
-            categories_collection = self.db["categories"]
-            categories = list(categories_collection.find(query))
-            
-            # 处理分类数据
-            processed_count = 0
-            for category in categories:
-                # 这里可以添加分类数据处理逻辑
-                processed_count += 1
-            
+            result_summary = ContentService().sync_categories(
+                incremental=options.get("incremental", True),
+                last_sync_time=last_sync_time,
+            )
+
             # 更新最后同步时间
             self._update_last_sync_time("categories")
-            
-            # 完成同步
-            result_summary = {
-                "total_categories": len(categories),
-                "processed_categories": processed_count
-            }
-            
+
             return self.complete_sync(sync_record.sync_id, "completed", result_summary)
-        
+
         except Exception as e:
             logger.error(f"同步分类数据时出错: {str(e)}")
             return self.complete_sync(sync_record.sync_id, "failed", error_message=str(e))
-    
+
     def sync_tags(self, options=None):
         """同步标签数据"""
         options = options or {}
         sync_record = self.start_sync("tags", options)
-        
+
         try:
-            # 获取上次同步时间
+            from content.services import ContentService
+
             last_sync_time = self._get_last_sync_time("tags")
-            
-            # 查询条件
-            query = {}
-            if last_sync_time and options.get("incremental", True):
-                query["updated_at"] = {"$gt": last_sync_time}
-            
-            # 从主应用获取标签数据
-            tags_collection = self.db["tags"]
-            tags = list(tags_collection.find(query))
-            
-            # 处理标签数据
-            processed_count = 0
-            for tag in tags:
-                # 这里可以添加标签数据处理逻辑
-                processed_count += 1
-            
+            result_summary = ContentService().sync_tags(
+                incremental=options.get("incremental", True),
+                last_sync_time=last_sync_time,
+            )
+
             # 更新最后同步时间
             self._update_last_sync_time("tags")
-            
-            # 完成同步
-            result_summary = {
-                "total_tags": len(tags),
-                "processed_tags": processed_count
-            }
-            
+
             return self.complete_sync(sync_record.sync_id, "completed", result_summary)
-        
+
         except Exception as e:
             logger.error(f"同步标签数据时出错: {str(e)}")
             return self.complete_sync(sync_record.sync_id, "failed", error_message=str(e))

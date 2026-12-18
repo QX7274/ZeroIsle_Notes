@@ -1,6 +1,7 @@
 /**
  * 知识图谱节点编辑组件
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -159,7 +160,7 @@ const NodeEditor = ({
     <Modal
       visible={visible}
       transparent
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={onCancel}
     >
       <View style={styles.modalOverlay}>
@@ -176,6 +177,8 @@ const NodeEditor = ({
             <TouchableOpacity
               style={styles.closeButton}
               onPress={onCancel}
+              accessibilityRole="button"
+              accessibilityLabel="关闭节点编辑"
             >
               <Icon name="close" size={24} color={colors.text} />
             </TouchableOpacity>
@@ -278,6 +281,8 @@ const NodeEditor = ({
                 <TouchableOpacity
                   style={[styles.addPropertyButton, { backgroundColor: colors.primary }]}
                   onPress={addProperty}
+                  accessibilityRole="button"
+                  accessibilityLabel="添加属性"
                 >
                   <Icon name="add" size={20} color="#FFFFFF" />
                 </TouchableOpacity>
@@ -318,6 +323,8 @@ const NodeEditor = ({
                     <TouchableOpacity
                       style={[styles.removePropertyButton, { backgroundColor: colors.error }]}
                       onPress={() => removeProperty(index)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`删除属性 ${index + 1}`}
                     >
                       <Icon name="remove" size={20} color="#FFFFFF" />
                     </TouchableOpacity>

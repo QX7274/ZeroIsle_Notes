@@ -1,0 +1,9 @@
+{
+  "rewrites": [{ "source": "/share/:code", "destination": "/share.html?code=:code" }],
+  "headers": [
+    {
+      "source": "/share.html",
+      "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }]
+    }
+  ]
+}

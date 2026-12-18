@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Keyboard,
   KeyboardAvoidingView,
@@ -12,55 +12,35 @@ import { useNavigation } from '@react-navigation/native';
 import { Button, HelperText, Text, TextInput } from 'react-native-paper';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import {
+  clearCreateError,
   createGroup,
-  selectGroupsError,
-  selectGroupsLoading,
-  upsertLocalGroup,
+  selectGroupCreateError,
+  selectGroupCreateStatus,
 } from '../../redux/slices/groupsSlice';
 import { SPACING } from '../../utils/constants/dimensions';
 import { COLORS } from '../../utils/constants/colors';
-import networkErrorService from '../../services/networkErrorService';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const CreateGroup = () => {
   const dispatch = useDispatch();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
-  const isLoading = useSelector(selectGroupsLoading);
-  const error = useSelector(selectGroupsError);
+  const createStatus = useSelector(selectGroupCreateStatus);
+  const error = useSelector(selectGroupCreateError);
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [nameError, setNameError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const submitBusy = isLoading || isSubmitting;
-  const pageState = submitBusy ? 'busy' : error ? 'error' : 'ready';
+  const submitBusy = createStatus === 'loading';
+  const errorText = typeof error === 'string' ? error : error?.message || '';
+  const pageState = submitBusy ? 'busy' : errorText ? 'error' : 'ready';
   const submitStateText = submitBusy ? '正在创建群组，请稍候...' : '请确认信息后创建群组';
 
-  const isLikelyNetworkFailure = (err) => {
-    if (networkErrorService.isNetworkError(err)) {
-      return true;
-    }
-    const raw = String(err?.message || err || '').toLowerCase();
-    return raw.includes('network') || raw.includes('timeout') || raw.includes('failed') || raw.includes('网络');
-  };
-
-  const buildLocalGroupFallback = (groupData) => {
-    const nowIso = new Date().toISOString();
-    const randomSuffix = Math.random().toString(16).slice(2, 8);
-    return {
-      id: `local-${Date.now()}-${randomSuffix}`,
-      name: groupData?.name?.trim?.() || '未命名群组',
-      description: groupData?.description?.trim?.() || '',
-      member_count: 1,
-      created_at: nowIso,
-      updated_at: nowIso,
-      local_only: true,
-      can_invite: false,
-      can_generate_join_code: false,
-    };
-  };
+  useEffect(() => {
+    dispatch(clearCreateError());
+    return () => dispatch(clearCreateError());
+  }, [dispatch]);
 
   const validateForm = () => {
     let isValid = true;
@@ -77,7 +57,7 @@ const CreateGroup = () => {
   };
 
   const handleCreateGroup = () => {
-    if (isSubmitting || isLoading) {
+    if (submitBusy) {
       return;
     }
 
@@ -92,28 +72,15 @@ const CreateGroup = () => {
       description: description.trim(),
     };
 
-    setIsSubmitting(true);
     dispatch(createGroup(groupData))
       .unwrap()
       .then((createdGroup) => {
         navigation.replace('GroupDetail', { groupId: createdGroup.id });
       })
       .catch((createError) => {
+        // AUD-E-006：创建失败就停留在表单并展示错误，
+        // 不再伪造 `local_only` 群组把用户带进一个并不存在的详情页。
         console.error('Create group failed:', createError);
-        if (isLikelyNetworkFailure(createError)) {
-          const localGroup = buildLocalGroupFallback(groupData);
-          dispatch(upsertLocalGroup(localGroup));
-          navigation.replace('GroupDetail', { groupId: localGroup.id });
-          networkErrorService.handleApiError(createError, {
-            context: '创建群组',
-            customMessage: '网络不稳定，已创建本地群组草稿，可先继续验证功能',
-            suppressGlobalUI: true,
-          });
-          return;
-        }
-      })
-      .finally(() => {
-        setIsSubmitting(false);
       });
   };
 
@@ -182,13 +149,13 @@ const CreateGroup = () => {
             <Text style={styles.charCount}>{description.length}/500</Text>
           </View>
 
-          {error ? (
+          {errorText ? (
             <View style={styles.errorContainer} testID="state.group.createError">
               <Icon name="alert-circle" size={20} color={COLORS.ERROR} />
-              <Text style={styles.errorText}>{error}</Text>
+              <Text style={styles.errorText}>{errorText}</Text>
             </View>
           ) : null}
-          <View testID={`state.group.create.error.visibility.${error ? 'visible' : 'hidden'}`} />
+          <View testID={`state.group.create.error.visibility.${errorText ? 'visible' : 'hidden'}`} />
 
           <View style={styles.buttonContainer}>
             <Button

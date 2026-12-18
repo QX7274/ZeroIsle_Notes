@@ -1,15 +1,23 @@
-from rest_framework import serializers
+"""第三方账户关联序列化器（RISK/G-006）。
+
+历史缺陷：这里用 DRF 的 ModelSerializer 序列化 mongoengine Document，
+运行时抛 ``AttributeError: 'MetaDict' object has no attribute 'concrete_model'``；
+fields 里的 platform/openid/unionid 也不是 ThirdPartyAccount 的真实字段
+（真实字段为 provider/uid），因此 /auth/third-party/ 系列端点在序列化阶段必定 500。
+
+现在改用 rest_framework_mongoengine 的 DocumentSerializer，只暴露解绑与展示
+所需的字段，不返回 access_token / refresh_token。
+"""
+
+from rest_framework_mongoengine import serializers as mongo_serializers
+
 from users.models import ThirdPartyAccount
 
-class ThirdPartyAccountSerializer(serializers.ModelSerializer):
-    """第三方账户关联序列化器
-    用于处理微信、QQ等第三方登录的账户关联信息
-    """
+
+class ThirdPartyAccountSerializer(mongo_serializers.DocumentSerializer):
+    """第三方账户关联序列化器（mongoengine Document）。"""
+
     class Meta:
         model = ThirdPartyAccount
-        fields = ['id', 'platform', 'openid', 'unionid', 'access_token', 'expires_at', 'created_at']
-        read_only_fields = ['id', 'created_at']
-        extra_kwargs = {
-            'access_token': {'write_only': True},
-            'expires_at': {'write_only': True}
-        }
+        fields = ['id', 'provider', 'uid', 'created_at']
+        read_only_fields = ['id', 'provider', 'uid', 'created_at']

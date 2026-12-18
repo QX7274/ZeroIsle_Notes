@@ -39,6 +39,7 @@ const { width, height } = Dimensions.get('window');
  * @param {Function} onAddEdge - 添加边回调
  * @param {Function} onDeleteNode - 删除节点回调
  * @param {Function} onDeleteEdge - 删除边回调
+ * @param {Function} onEditEdge - 编辑边回调（AUD-C-005：EdgeEdit 入口）
  * @param {boolean} isEditable - 是否可编辑
  */
 const GraphVisualization = ({
@@ -57,6 +58,7 @@ const GraphVisualization = ({
   onAddEdge,
   onDeleteNode,
   onDeleteEdge,
+  onEditEdge,
   isEditable = false,
 }) => {
   // 使用静态颜色
@@ -277,6 +279,15 @@ const GraphVisualization = ({
           },
         ]
       );
+    }
+  };
+
+  // 处理编辑边
+  const handleEditEdge = () => {
+    if (selectedEdge && onEditEdge) {
+      onEditEdge(selectedEdge);
+      setSelectedEdge(null);
+      setShowEdgeMenu(false);
     }
   };
 
@@ -534,6 +545,8 @@ const GraphVisualization = ({
         <TouchableOpacity
           style={styles.toolbarButton}
           onPress={resetView}
+          accessibilityRole="button"
+          accessibilityLabel="重置视图"
         >
           <Icon name="center-focus-strong" size={24} color={colors.text} />
         </TouchableOpacity>
@@ -541,6 +554,9 @@ const GraphVisualization = ({
         <TouchableOpacity
           style={styles.toolbarButton}
           onPress={() => setLayoutType('force')}
+          accessibilityRole="button"
+          accessibilityLabel="力导向布局"
+          accessibilityState={{ selected: layoutType === 'force' }}
         >
           <Icon name="scatter-plot" size={24} color={layoutType === 'force' ? colors.primary : colors.text} />
         </TouchableOpacity>
@@ -548,6 +564,9 @@ const GraphVisualization = ({
         <TouchableOpacity
           style={styles.toolbarButton}
           onPress={() => setLayoutType('radial')}
+          accessibilityRole="button"
+          accessibilityLabel="环形布局"
+          accessibilityState={{ selected: layoutType === 'radial' }}
         >
           <Icon name="radio-button-checked" size={24} color={layoutType === 'radial' ? colors.primary : colors.text} />
         </TouchableOpacity>
@@ -555,6 +574,9 @@ const GraphVisualization = ({
         <TouchableOpacity
           style={styles.toolbarButton}
           onPress={() => setLayoutType('hierarchical')}
+          accessibilityRole="button"
+          accessibilityLabel="层级布局"
+          accessibilityState={{ selected: layoutType === 'hierarchical' }}
         >
           <Icon name="account-tree" size={24} color={layoutType === 'hierarchical' ? colors.primary : colors.text} />
         </TouchableOpacity>
@@ -563,6 +585,8 @@ const GraphVisualization = ({
           <TouchableOpacity
             style={styles.toolbarButton}
             onPress={handleAddNode}
+            accessibilityRole="button"
+            accessibilityLabel="添加节点"
           >
             <Icon name="add-circle" size={24} color={colors.success} />
           </TouchableOpacity>
@@ -598,6 +622,8 @@ const GraphVisualization = ({
               setShowNodeMenu(false);
               setSelectedNode(null);
             }}
+            accessibilityRole="button"
+            accessibilityLabel="关闭节点菜单"
           >
             <Icon name="close" size={20} color={colors.text} />
           </TouchableOpacity>
@@ -683,6 +709,8 @@ const GraphVisualization = ({
               setShowEdgeMenu(false);
               setSelectedEdge(null);
             }}
+            accessibilityRole="button"
+            accessibilityLabel="关闭关系菜单"
           >
             <Icon name="close" size={20} color={colors.text} />
           </TouchableOpacity>
@@ -733,22 +761,41 @@ const GraphVisualization = ({
             {selectedEdge.description || '暂无描述'}
           </Text>
 
-          {isEditable && (
+          {(onEditEdge || (isEditable && onDeleteEdge)) && (
             <View style={styles.edgeMenuActions}>
-              <TouchableOpacity
-                style={[styles.edgeMenuButton, { backgroundColor: colors.error }]}
-                onPress={handleDeleteEdge}
-              >
-                <Icon name="delete" size={20} color="#FFFFFF" />
-                <Text
-                  variant="body"
-                  size="small"
-                  color="card"
-                  style={styles.edgeMenuButtonText}
+              {onEditEdge && (
+                <TouchableOpacity
+                  style={[styles.edgeMenuButton, { backgroundColor: colors.primary }]}
+                  onPress={handleEditEdge}
+                  testID="action.knowledgeGraph.editEdge"
                 >
-                  删除关系
-                </Text>
-              </TouchableOpacity>
+                  <Icon name="edit" size={20} color="#FFFFFF" />
+                  <Text
+                    variant="body"
+                    size="small"
+                    color="card"
+                    style={styles.edgeMenuButtonText}
+                  >
+                    编辑关系
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {isEditable && onDeleteEdge && (
+                <TouchableOpacity
+                  style={[styles.edgeMenuButton, { backgroundColor: colors.error }]}
+                  onPress={handleDeleteEdge}
+                >
+                  <Icon name="delete" size={20} color="#FFFFFF" />
+                  <Text
+                    variant="body"
+                    size="small"
+                    color="card"
+                    style={styles.edgeMenuButtonText}
+                  >
+                    删除关系
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
           )}
         </View>
@@ -793,6 +840,9 @@ const GraphVisualization = ({
         <TouchableOpacity
           style={[styles.floatingButton, { backgroundColor: colors.primary }]}
           onPress={() => setShowToolbar(!showToolbar)}
+          accessibilityRole="button"
+          accessibilityLabel={showToolbar ? '收起图谱工具栏' : '展开图谱工具栏'}
+          accessibilityState={{ expanded: showToolbar }}
         >
           <Icon name={showToolbar ? 'expand-more' : 'expand-less'} size={24} color="#FFFFFF" />
         </TouchableOpacity>

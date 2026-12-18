@@ -15,6 +15,7 @@
  */
 
 import SearchIndex from '../../models/SearchIndex';
+import { buildNoteSearchText } from './noteSearchText';
 
 /** SearchIndex.entity_type 取值 */
 export const NOTE_INDEX_ENTITY_TYPE = 'note';
@@ -126,7 +127,9 @@ export const upsertNoteIndex = (realm, note) => {
     entity_type: NOTE_INDEX_ENTITY_TYPE,
     user_id: String((note && note.user_id) || FALLBACK_INDEX_USER_ID),
     title,
-    content: clip(note && note.content, MAX_INDEXED_CONTENT_LENGTH),
+    // NA-SEARCH-12：正文之外，分页文本元素（含 OCR 插入文本）、PDF 批注文本与
+    // 附件名称也进入索引；口径与全量重建 / 上行 search_text 一致。
+    content: clip(buildNoteSearchText(note), MAX_INDEXED_CONTENT_LENGTH),
     keywords: buildKeywords(title),
     tags: normalizeTags(note && note.tags),
     category: note && note.category_id ? String(note.category_id) : null,

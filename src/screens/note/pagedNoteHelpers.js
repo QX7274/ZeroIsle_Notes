@@ -39,7 +39,8 @@ export const buildPagedNoteRecord = ({
     type: 'paged_note',
     noteType: 'paged_note',
     file_type: 'paged_note',
-    noteStyle: noteStyle || 'blank',
+    // NA-PAGED-04：落库统一用 pageStyle；noteStyle 只作为调用参数名保留。
+    pageStyle: noteStyle || 'blank',
     pages: JSON.stringify(pages),
     totalPages,
     currentPage,
@@ -60,6 +61,38 @@ export const buildPagedNoteRecord = ({
 
   record.dataHash = generateNoteDataHash(record);
   return record;
+};
+
+/**
+ * 分页笔记的页数上限。
+ *
+ * 原生侧没有硬上限；JS 之前把「>=100 页」当成损坏数据直接重置为 1 页，
+ * 用户会以为页面丢失。改为保留可见上限，并由调用方提示。
+ */
+export const MAX_PAGED_NOTE_PAGES = 200;
+
+/**
+ * 把原生 onReady 上报的页数/页码归一为 UI 可用的 1 基状态。
+ *
+ * @param {number} reportedTotal 原生上报的总页数
+ * @param {number} reportedIndex 原生上报的 0 基当前页索引
+ * @returns {{total:number,index:number,uiPage:number,capped:boolean}}
+ */
+export const resolvePagedNotePageState = (reportedTotal, reportedIndex) => {
+  const numericTotal = Number(reportedTotal);
+  const validTotal = Number.isFinite(numericTotal) && numericTotal > 0
+    ? Math.floor(numericTotal)
+    : 1;
+  const total = Math.min(validTotal, MAX_PAGED_NOTE_PAGES);
+  const numericIndex = Number(reportedIndex);
+  const index = Number.isFinite(numericIndex) ? Math.floor(numericIndex) : 0;
+  const safeIndex = Math.min(Math.max(index, 0), total - 1);
+  return {
+    total,
+    index: safeIndex,
+    uiPage: safeIndex + 1,
+    capped: validTotal > MAX_PAGED_NOTE_PAGES,
+  };
 };
 
 export const buildPagedNoteStoragePayload = ({
@@ -83,7 +116,35 @@ export const buildPagedNoteStoragePayload = ({
   updated_at: updatedAt,
 });
 
+/**
+ * 把原生 exportNote 上报的 0 基当前页索引归一为 1 基 UI 页码。
+ *
+ * 导出 JSON 的 `currentPage` 与 onReady/onPageChange 一样是 0 基；Realm 的
+ * `currentPage` 列和 JS state 是 1 基。旧代码把导出值直接落库，导致
+ * 「第 3 页保存后重新打开落在第 2 页」（NA-PAGED-06 顺带修复）。
+ *
+ * @param {number} reportedIndex 原生 0 基索引（可能缺失/非法）
+ * @param {number} reportedTotal 总页数（可能缺失/非法）
+ * @param {number} fallbackPage 上报非法时使用的 1 基页码
+ * @returns {number} 1 基页码，收敛在 [1, total]
+ */
+export const resolveExportedUiPage = (reportedIndex, reportedTotal, fallbackPage = 1) => {
+  const totalValue = Number(reportedTotal);
+  const total = Number.isFinite(totalValue) && totalValue > 0
+    ? Math.floor(totalValue)
+    : Math.max(Math.floor(Number(fallbackPage) || 1), 1);
+  const indexValue = Number(reportedIndex);
+  const fallback = Math.min(Math.max(Math.floor(Number(fallbackPage) || 1), 1), total);
+  if (!Number.isFinite(indexValue)) {
+    return fallback;
+  }
+  return Math.min(Math.max(Math.floor(indexValue) + 1, 1), total);
+};
+
 export default {
   buildPagedNoteRecord,
   buildPagedNoteStoragePayload,
+  MAX_PAGED_NOTE_PAGES,
+  resolvePagedNotePageState,
+  resolveExportedUiPage,
 };

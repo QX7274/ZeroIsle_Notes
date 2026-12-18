@@ -3,6 +3,7 @@
  * 用于创建和编辑知识图谱中的边（关系）
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useEffect, useState } from 'react';
 import {
   View,
@@ -12,7 +13,6 @@ import {
   Modal,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useDispatch, useSelector } from 'react-redux';
 import { COLORS } from '../../utils/constants/colors';
 import { Text } from 'react-native';
 
@@ -30,27 +30,22 @@ const colors = {
 import { Button, Card, Toast } from '../../components/common';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { EdgeEditor } from '../../components/knowledge';
-import {
-  fetchEdgeById,
-  createEdge,
-  updateEdge,
-  deleteEdge,
-  getAllNodes,
-} from '../../redux/slices/knowledgeGraphSlice';
+// AUD-C-005：slice 只有 createEdge，缺少其余边 CRUD thunk。
+// 旧代码 dispatch(undefined) 一进页面就崩；这里直接调用已有且完整的 API 层。
+import knowledgeGraphApi from '../../services/api/knowledgeGraphApi';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 
 const EdgeEditScreen = ({ route, navigation }) => {
   const { edgeId, sourceNodeId, targetNodeId } = route.params || {};
-  // 使用静态颜色
-  const dispatch = useDispatch();
   const insets = useSafeAreaInsets();
 
-  // 从Redux获取状态
-  const { currentEdge, nodes, loading, error } = useSelector(state => state.knowledgeGraph);
-
-  // 本地状态
+  // 本地状态（API 层已统一返回 {success,data}）
   const [edge, setEdge] = useState(null);
+  const [nodes, setNodes] = useState([]);
+  const [isLoadingEdge, setIsLoadingEdge] = useState(false);
+  const [loadError, setLoadError] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [isCreating] = useState(!edgeId);
   const [toastMessage, setToastMessage] = useState('');
   const [toastType, setToastType] = useState('info');
@@ -71,7 +66,6 @@ const EdgeEditScreen = ({ route, navigation }) => {
     return () => unsubscribe();
   }, []);
 
-  // 加载边数据
   // 显示Toast消息
   const showToast = React.useCallback((message, type = 'info') => {
     setToastMessage(message);
@@ -83,13 +77,34 @@ const EdgeEditScreen = ({ route, navigation }) => {
     }, 3000);
   }, [clearToastMessage]);
 
-  const loadEdgeData = React.useCallback(async () => {
-    try {
-      await dispatch(fetchEdgeById(edgeId)).unwrap();
-    } catch (err) {
-      showToast('加载边数据失败: ' + (err.message || '请稍后重试'), 'error');
+  // KGResponse 形状：{data: {data: payload, error, meta}}（apiClient 已解一层）
+  const unwrapKgPayload = (result) => {
+    const body = result?.data;
+    if (body && typeof body === 'object' && 'data' in body) {
+      return body.data;
     }
-  }, [dispatch, edgeId, showToast]);
+    return body;
+  };
+
+  const loadEdgeData = React.useCallback(async () => {
+    if (!edgeId) {return;}
+    setIsLoadingEdge(true);
+    setLoadError(null);
+    try {
+      const result = await knowledgeGraphApi.getEdgeById(edgeId);
+      const payload = unwrapKgPayload(result);
+      if (!payload || typeof payload !== 'object') {
+        throw new Error('关系数据为空');
+      }
+      setEdge(payload);
+    } catch (err) {
+      const message = err?.message || '加载关系数据失败';
+      setLoadError(message);
+      showToast('加载关系数据失败: ' + message, 'error');
+    } finally {
+      setIsLoadingEdge(false);
+    }
+  }, [edgeId, showToast]);
 
   useEffect(() => {
     if (edgeId) {
@@ -104,19 +119,28 @@ const EdgeEditScreen = ({ route, navigation }) => {
         properties: {},
       });
     }
+  }, [edgeId, loadEdgeData, sourceNodeId, targetNodeId]);
 
-    // 加载所有节点
-    if (nodes.length === 0) {
-      dispatch(getAllNodes());
-    }
-  }, [dispatch, edgeId, loadEdgeData, nodes.length, sourceNodeId, targetNodeId]);
-
-  // 当边数据加载完成后，初始化编辑状态
+  // 加载所有节点（关系编辑器需要节点下拉数据）
   useEffect(() => {
-    if (currentEdge && !isCreating) {
-      setEdge({ ...currentEdge });
-    }
-  }, [currentEdge, isCreating]);
+    let active = true;
+    const loadNodes = async () => {
+      try {
+        const result = await knowledgeGraphApi.getAllNodes({ page_size: 1000 });
+        const payload = unwrapKgPayload(result);
+        if (active && Array.isArray(payload)) {
+          setNodes(payload);
+        }
+      } catch (err) {
+        // 节点列表失败不阻断页面；选择器会显示为空，保存时给出可见错误。
+        console.warn('加载节点列表失败:', err?.message || err);
+      }
+    };
+    loadNodes();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // 处理保存
   const handleSave = async () => {
@@ -139,11 +163,12 @@ const EdgeEditScreen = ({ route, navigation }) => {
     }
 
     try {
+      setIsSaving(true);
       if (isCreating) {
-        await dispatch(createEdge(edge)).unwrap();
+        await knowledgeGraphApi.createEdge(edge);
         showToast('创建成功', 'success');
       } else {
-        await dispatch(updateEdge({ id: edgeId, edgeData: edge })).unwrap();
+        await knowledgeGraphApi.updateEdge(edgeId, edge);
         showToast('保存成功', 'success');
       }
 
@@ -151,6 +176,8 @@ const EdgeEditScreen = ({ route, navigation }) => {
       goBackAfterDelay();
     } catch (err) {
       showToast('保存失败: ' + (err.message || '请稍后重试'), 'error');
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -162,7 +189,7 @@ const EdgeEditScreen = ({ route, navigation }) => {
     }
 
     try {
-      await dispatch(deleteEdge(edgeId)).unwrap();
+      await knowledgeGraphApi.deleteEdge(edgeId);
       handleGoBack();
       showToast('关系已删除', 'success');
     } catch (err) {
@@ -176,7 +203,7 @@ const EdgeEditScreen = ({ route, navigation }) => {
   };
 
   // 渲染加载状态
-  if (loading && !edge && !isCreating) {
+  if (isLoadingEdge && !edge && !isCreating) {
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         <View style={styles.loadingContainer}>
@@ -195,7 +222,7 @@ const EdgeEditScreen = ({ route, navigation }) => {
   }
 
   // 渲染错误状态
-  if (error && !edge && !isCreating) {
+  if (loadError && !edge && !isCreating) {
     return (
       <View style={[styles.container, { backgroundColor: colors.background }]}>
         <View style={styles.errorContainer}>
@@ -206,7 +233,7 @@ const EdgeEditScreen = ({ route, navigation }) => {
             color="error"
             style={styles.errorText}
           >
-            {error}
+            {loadError}
           </Text>
           <Button
             title="重试"
@@ -283,7 +310,7 @@ const EdgeEditScreen = ({ route, navigation }) => {
               title={isCreating ? '创建' : '保存'}
               onPress={handleSave}
               style={styles.actionButton}
-              disabled={isOffline}
+              disabled={isOffline || isSaving}
             />
           </View>
         </Card>
@@ -292,7 +319,7 @@ const EdgeEditScreen = ({ route, navigation }) => {
       <Modal
         visible={showDeleteConfirm}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeDeleteConfirm}
       >
         <View style={styles.modalOverlay}>

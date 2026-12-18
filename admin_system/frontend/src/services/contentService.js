@@ -57,10 +57,14 @@ export const getUserComments = async (userId, params) => {
     const response = await api.get('/content/comments/', {
       params: {
         ...params,
-        userId: userId
+        // AUD-H-004：后端只认 user_id；此前传 userId 被静默忽略，
+        // 用户详情页的评论列表实际拉的是全站评论。
+        user_id: userId
       }
     });
-    return response.data;
+    // 后端返回分页对象 {count, results}，调用方按数组使用，这里统一解包。
+    const results = response.data?.results ?? response.data ?? [];
+    return Array.isArray(results) ? results : [];
   } catch (error) {
     console.error('获取用户评论错误:', error);
     throw error;
@@ -73,10 +77,12 @@ export const getNoteComments = async (noteId, params) => {
     const response = await api.get('/content/comments/', {
       params: {
         ...params,
-        noteId: noteId
+        // AUD-H-004：同上，后端只认 note_id。
+        note_id: noteId
       }
     });
-    return response.data;
+    const results = response.data?.results ?? response.data ?? [];
+    return Array.isArray(results) ? results : [];
   } catch (error) {
     console.error('获取笔记评论错误:', error);
     throw error;
@@ -100,7 +106,8 @@ export const getNoteAttachments = async (noteId, params) => {
     const response = await api.get('/content/attachments/', {
       params: {
         ...params,
-        noteId: noteId
+        // AUD-H-004：后端只认 note_id。
+        note_id: noteId
       }
     });
     return response.data;

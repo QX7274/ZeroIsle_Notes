@@ -341,6 +341,49 @@ describe('getNoteSummariesFromOfflineStorage 列表字段裁剪', () => {
     expect(userCall.query).toContain('user_id = "dev-account-001"');
     expect(userCall.query).toContain('user_id = ""');
   });
+
+  test('收藏视图把 is_archived=false 与 is_favorite=true 下推到 Realm', async () => {
+    noteRecords = [makeNote(1, { is_favorite: true, is_archived: false })];
+
+    await getNoteSummariesFromOfflineStorage({
+      skip: 0,
+      limit: 10,
+      is_archived: false,
+      is_favorite: true,
+    });
+
+    const query = filteredCalls.map(call => String(call.query)).join(' ');
+    expect(query).toContain('is_archived = false');
+    expect(query).toContain('is_favorite = true');
+  });
+
+  test('归档视图只查询已归档笔记', async () => {
+    noteRecords = [makeNote(1, { is_archived: true })];
+
+    await getNoteSummariesFromOfflineStorage({
+      skip: 0,
+      limit: 10,
+      is_archived: true,
+    });
+
+    const query = filteredCalls.map(call => String(call.query)).join(' ');
+    expect(query).toContain('is_archived = true');
+    // 未显式传 is_favorite 时不得附加收藏过滤（避免归档视图漏掉非收藏笔记）
+    expect(query).not.toContain('is_favorite =');
+  });
+
+  test('NA-ORG-06：分类筛选下推到 Realm，而不是先取一页再过滤', async () => {
+    noteRecords = [makeNote(1, { category_id: 'cat-1' })];
+
+    await getNoteSummariesFromOfflineStorage({
+      skip: 0,
+      limit: 10,
+      category_id: 'cat-1',
+    });
+
+    const query = filteredCalls.map(call => String(call.query)).join(' ');
+    expect(query).toContain('category_id = "cat-1"');
+  });
 });
 
 /**

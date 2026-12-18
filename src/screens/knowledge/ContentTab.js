@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useCallback, useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -11,7 +11,8 @@ import { useDispatch, useSelector } from 'react-redux';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
 import { UnifiedSearchBar } from '../../components/search';
-import { EmptyState } from '../../components/common';
+import { ScreenState } from '../../components/common';
+import { resolveStateMessage } from '../../components/common/ScreenState';
 import { SkeletonListCards } from '../../components/common/Skeleton';
 import { SPACING, FONT_SIZES, BORDER_RADIUS } from '../../utils/constants/dimensions';
 import { fetchKnowledgeBaseNodes } from '../../redux/slices/knowledgeBaseSlice';
@@ -22,8 +23,14 @@ const ContentTab = ({ kbId }) => {
   const { theme } = useTheme();
   const styles = getStyles(theme);
 
-  const { nodes, nodesStatus } = useSelector((state) => state.knowledgeBase);
+  const { nodes, nodesStatus, error } = useSelector((state) => state.knowledgeBase);
   const [searchQuery, setSearchQuery] = useState('');
+
+  const reloadNodes = useCallback(() => {
+    if (kbId) {
+      dispatch(fetchKnowledgeBaseNodes(kbId));
+    }
+  }, [kbId, dispatch]);
 
   useEffect(() => {
     if (kbId) {
@@ -72,9 +79,21 @@ const ContentTab = ({ kbId }) => {
     );
   };
 
-  if (nodesStatus === 'loading') {
+  if (nodesStatus === 'failed') {
     return (
-      <View style={styles.loader}>
+      <ScreenState
+        status="error"
+        scope="knowledgeBase.content"
+        title="内容加载失败"
+        message={resolveStateMessage(error, '请检查网络后重试')}
+        onRetry={reloadNodes}
+      />
+    );
+  }
+
+  if (nodesStatus === 'idle' || nodesStatus === 'loading') {
+    return (
+      <View style={styles.loader} testID="state.knowledgeBase.content.loading">
         <SkeletonListCards count={6} cardHeight={80} />
       </View>
     );
@@ -84,18 +103,34 @@ const ContentTab = ({ kbId }) => {
     <View style={styles.container}>
       <UnifiedSearchBar
         placeholder="在知识库中搜索内容..."
-        onSearch={setSearchQuery}
+        onSearch={(_, query) => setSearchQuery(query || '')}
         style={styles.searchBar}
       />
       <FlatList
         data={filteredNodes}
         renderItem={renderNodeItem}
         keyExtractor={item => item.id}
-        ListEmptyComponent={<EmptyState message="知识库中还没有内容，点击右下角 + 开始创建吧" icon="menu-book" />}
+        ListEmptyComponent={
+          <ScreenState
+            status="empty"
+            scope="knowledgeBase.content"
+            icon="menu-book"
+            title="知识库中还没有内容"
+            message="点击右下角 + 开始创建第一条内容。"
+            actionLabel="新建内容"
+            onAction={openKnowledgeNodeEdit}
+          />
+        }
         contentContainerStyle={styles.listContainer}
         ItemSeparatorComponent={() => <View style={{ height: SPACING.small }} />}
       />
-      <TouchableOpacity style={styles.fab} onPress={openKnowledgeNodeEdit}>
+      <TouchableOpacity
+        style={styles.fab}
+        onPress={openKnowledgeNodeEdit}
+        testID="action.knowledgeBase.content.create"
+        accessibilityRole="button"
+        accessibilityLabel="新建知识库内容"
+      >
         <Icon name="add" size={30} color={theme.colors.onPrimary} />
       </TouchableOpacity>
     </View>

@@ -9,6 +9,9 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.decorators import action
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from datetime import timezone as dt_timezone
+from email.utils import parsedate_to_datetime
 # 导入模型
 from notes.mongodb_models import Note, Category, Tag
 import uuid
@@ -16,6 +19,12 @@ from django.utils import timezone
 from notes.serializers import NoteSerializer, NoteListSerializer, NoteDetailSerializer
 from common.permissions import IsOwnerOrReadOnly
 from common.mongo_user import get_mongo_user
+from common.error_codes import RESOURCE_CONFLICT
+from common.note_encryption import (
+    ENCRYPTED_NOTE_CLEARED_FIELDS,
+    ENCRYPTED_NOTE_TITLE,
+    NOTE_ENCRYPTION_VERSION,
+)
 # 如果需要mongodb_service，请确保正确导入
 # from mongodb_service import mongodb_service
 import uuid
@@ -23,6 +32,60 @@ import logging
 from mongoengine.queryset.visitor import Q
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_conditional_timestamp(request):
+    """解析 If-Match / If-Unmodified-Since。
+
+    客户端用 ``If-Match: "<updated_at ISO>"`` 做乐观并发控制。ETag 允许弱校验前缀
+    与引号；同时兼容 HTTP-date（If-Unmodified-Since 的标准形式）。无版本头返回 None，
+    保持旧客户端的 last-write-wins 行为。
+    """
+    raw = request.headers.get('If-Match')
+    if raw is None:
+        raw = request.headers.get('If-Unmodified-Since')
+    if not raw:
+        return None
+
+    value = str(raw).strip()
+    if value.startswith('W/'):
+        value = value[2:].strip()
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        value = value[1:-1].strip()
+    if not value or value == '*':
+        return None
+
+    parsed = parse_datetime(value)
+    if parsed is None:
+        try:
+            parsed = parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+    if parsed is None:
+        return None
+
+    if timezone.is_naive(parsed):
+        parsed = parsed.replace(tzinfo=dt_timezone.utc)
+    return parsed.astimezone(dt_timezone.utc)
+
+
+def _timestamp_millis(value):
+    """统一到 UTC 毫秒精度：MongoDB 只存毫秒，客户端序列化值可能带微秒。"""
+    if value is None:
+        return None
+    if timezone.is_naive(value):
+        value = value.replace(tzinfo=dt_timezone.utc)
+    value = value.astimezone(dt_timezone.utc)
+    return value.replace(microsecond=(value.microsecond // 1000) * 1000)
+
+
+def _iso_utc(value):
+    if value is None:
+        return None
+    if timezone.is_naive(value):
+        value = value.replace(tzinfo=dt_timezone.utc)
+    return value.astimezone(dt_timezone.utc).isoformat()
+
 
 class RealmNoteViewSet(viewsets.ViewSet):
     """
@@ -77,6 +140,26 @@ class RealmNoteViewSet(viewsets.ViewSet):
         # 关键：DRF 会自动调用此方法来检查对象级权限
         self.check_object_permissions(self.request, obj)
         return obj
+
+    def _get_owned_note_including_deleted(self, pk):
+        """按主键取当前用户自己的笔记（含回收站内已软删除的）。
+
+        默认 ``get_queryset`` 会过滤 ``is_deleted=False``，因此恢复/彻底删除
+        不能复用它；这里显式校验 owner，避免借回收站端点读写他人笔记。
+        """
+        mongo_user = self._get_mongo_user(self.request)
+        if not mongo_user:
+            raise Http404("用户未认证或未找到")
+
+        try:
+            note_uuid = uuid.UUID(str(pk))
+        except (ValueError, TypeError):
+            raise Http404("无效的笔记ID格式")
+
+        note = Note.objects(id=note_uuid, user=mongo_user).first()
+        if note is None:
+            raise Http404("笔记不存在或无权访问")
+        return note
 
     def list(self, request):
         """获取笔记列表"""
@@ -199,15 +282,50 @@ class RealmNoteViewSet(viewsets.ViewSet):
                 user=mongo_user,
                 title=validated_data['title'],
                 content=validated_data['content'],
+                search_text=validated_data.get('search_text') or '',
+                note_type=validated_data.get('note_type') or 'text',
                 realm_id=validated_data.get('realm_id') or None,
                 category=category,
                 tags=tags,
                 is_favorite=validated_data.get('is_favorite', False),
+                is_archived=validated_data.get('is_archived', False),
+                is_pinned=validated_data.get('is_pinned', False),
+                attachments=validated_data.get('attachments') or [],
+                # 结构化内容：原样落库，客户端拉取时恢复分页/画布/PDF 批注与阅读位置。
+                pages=validated_data.get('pages'),
+                stroke_data=validated_data.get('strokeData'),
+                viewport=validated_data.get('viewport'),
+                canvas_style=validated_data.get('canvasStyle'),
+                note_style=validated_data.get('noteStyle'),
+                page_style=validated_data.get('pageStyle'),
+                pdf_annotations=validated_data.get('pdfAnnotations'),
+                pdf_bookmarks=validated_data.get('pdfBookmarks'),
+                pdf_current_page=validated_data.get('pdfCurrentPage'),
+                pdf_total_pages=validated_data.get('pdfTotalPages'),
+                pdf_scale=validated_data.get('pdfScale'),
+                current_page=validated_data.get('currentPage'),
+                total_pages=validated_data.get('totalPages'),
+                file_name=validated_data.get('file_name'),
+                file_type=validated_data.get('file_type'),
+                original_file_name=validated_data.get('original_file_name'),
+                viewer_type=validated_data.get('viewer_type'),
+                original_type=validated_data.get('original_type'),
                 is_public=validated_data.get('is_public', False),
                 is_encrypted=validated_data.get('is_encrypted', False),
-                encryption_key=validated_data.get('encryption_key'),
+                encrypted_payload=validated_data.get('encrypted_payload') or {},
+                encryption_version=(
+                    NOTE_ENCRYPTION_VERSION
+                    if validated_data.get('is_encrypted')
+                    else 0
+                ),
                 realm_sync_status='pending'
             )
+            # NA-EXT-06：加密笔记落库前强制清空所有明文字段，标题用占位。
+            # 序列化器已拒绝非占位明文，这里再做一次纵深防御。
+            if note.is_encrypted:
+                for attr, value in ENCRYPTED_NOTE_CLEARED_FIELDS.items():
+                    setattr(note, attr, value)
+                note.title = ENCRYPTED_NOTE_TITLE
             note.save()
             logger.debug(f"笔记创建成功, ID: {note.id}")
 
@@ -231,6 +349,40 @@ class RealmNoteViewSet(viewsets.ViewSet):
             note = self.get_object()  # get_object 已经处理了权限和存在性检查
             mongo_user = self._get_mongo_user(request)
 
+            # NA-EXT-06：加密笔记不能被一次「没带 is_encrypted」的旧客户端 PUT
+            # 静默降级成明文；也不支持服务端直接解密（没有密钥）。
+            if note.is_encrypted and request.data.get('is_encrypted') is not True:
+                return response.Response(
+                    {
+                        'is_encrypted': (
+                            '该笔记已加密；更新必须显式携带 is_encrypted=true 与信封。'
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # NA-SYNC-09：乐观并发控制。客户端带 If-Match 时，只有服务端版本仍是
+            # 客户端上次看到的 updated_at 才允许写入；否则返回 409 + 服务端快照，
+            # 由客户端先保留服务端副本再决定是否覆盖，避免两端同时编辑静默丢失。
+            expected_updated_at = _parse_conditional_timestamp(request)
+            if expected_updated_at is not None:
+                current_updated_at = _timestamp_millis(note.updated_at)
+                if (
+                    current_updated_at is not None
+                    and current_updated_at != _timestamp_millis(expected_updated_at)
+                ):
+                    return response.Response(
+                        {
+                            'code': RESOURCE_CONFLICT,
+                            'detail': '笔记已在其他设备更新',
+                            'server_updated_at': _iso_utc(note.updated_at),
+                            'server_note': NoteDetailSerializer(
+                                note, context={'request': request}
+                            ).data,
+                        },
+                        status=status.HTTP_409_CONFLICT,
+                    )
+
             serializer = NoteSerializer(data=request.data, context={'request': request})
             if not serializer.is_valid():
                 logger.warning(f"笔记更新失败, 验证错误: {serializer.errors}")
@@ -238,6 +390,10 @@ class RealmNoteViewSet(viewsets.ViewSet):
 
             validated_data = serializer.validated_data
             category = note.category
+            # NA-ORG-07：区分「显式传 null（取消分类）」与「没传（保持原分类）」。
+            category_provided = (
+                'category_id' in request.data or 'category' in request.data
+            )
 
             category_id = validated_data.get('category_id')
             if not category_id:
@@ -245,11 +401,13 @@ class RealmNoteViewSet(viewsets.ViewSet):
                 if isinstance(category_obj, dict):
                     category_id = category_obj.get('id')
 
-            if category_id:
-                try:
-                    category = Category.objects.get(id=category_id, user=mongo_user)
-                except Category.DoesNotExist:
-                    return response.Response({"detail": "分类不存在"}, status=status.HTTP_400_BAD_REQUEST)
+            if category_provided:
+                category = None
+                if category_id:
+                    try:
+                        category = Category.objects.get(id=category_id, user=mongo_user)
+                    except Category.DoesNotExist:
+                        return response.Response({"detail": "分类不存在"}, status=status.HTTP_400_BAD_REQUEST)
 
             # 只有请求里显式带了标签字段才替换，避免「更新正文」把服务端标签清空。
             # 客户端上行 payload 目前只包含标题/正文/收藏，不带 tags；旧实现会把
@@ -269,12 +427,61 @@ class RealmNoteViewSet(viewsets.ViewSet):
             # 更新字段
             note.title = validated_data['title']
             note.content = validated_data['content']
+            # NA-SEARCH-12：只有显式携带时才覆盖，旧客户端不会清空既有索引文本。
+            if 'search_text' in validated_data:
+                note.search_text = validated_data.get('search_text') or ''
+            note.note_type = validated_data.get('note_type', note.note_type)
             note.category = category
             note.tags = tags
             note.is_favorite = validated_data.get('is_favorite', note.is_favorite)
+            note.is_archived = validated_data.get('is_archived', note.is_archived)
+            note.is_pinned = validated_data.get('is_pinned', note.is_pinned)
+            if 'attachments' in validated_data:
+                note.attachments = validated_data.get('attachments') or []
+            # 结构化内容：只有请求显式携带时才覆盖，避免「只改标题」清空分页/画布/PDF
+            # 批注或阅读位置。键名是客户端契约（camelCase），模型列名由 db_field 对齐。
+            structured_fields = {
+                'pages': 'pages',
+                'strokeData': 'stroke_data',
+                'viewport': 'viewport',
+                'canvasStyle': 'canvas_style',
+                'noteStyle': 'note_style',
+                'pageStyle': 'page_style',
+                'pdfAnnotations': 'pdf_annotations',
+                'pdfBookmarks': 'pdf_bookmarks',
+                'pdfCurrentPage': 'pdf_current_page',
+                'pdfTotalPages': 'pdf_total_pages',
+                'pdfScale': 'pdf_scale',
+                'currentPage': 'current_page',
+                'totalPages': 'total_pages',
+                'file_name': 'file_name',
+                'file_type': 'file_type',
+                'original_file_name': 'original_file_name',
+                'viewer_type': 'viewer_type',
+                'original_type': 'original_type',
+            }
+            for payload_key, model_attr in structured_fields.items():
+                if payload_key in validated_data:
+                    setattr(note, model_attr, validated_data.get(payload_key))
             note.is_public = validated_data.get('is_public', note.is_public)
-            note.is_encrypted = validated_data.get('is_encrypted', note.is_encrypted)
-            note.encryption_key = validated_data.get('encryption_key', note.encryption_key)
+            if validated_data.get('is_encrypted') is True:
+                note.is_encrypted = True
+                note.encrypted_payload = (
+                    validated_data.get('encrypted_payload')
+                    or note.encrypted_payload
+                    or {}
+                )
+                note.encryption_version = NOTE_ENCRYPTION_VERSION
+                # 纵深防御：无论请求里夹带什么明文，落库前统一清空。
+                for attr, value in ENCRYPTED_NOTE_CLEARED_FIELDS.items():
+                    setattr(note, attr, value)
+                note.title = ENCRYPTED_NOTE_TITLE
+            else:
+                note.is_encrypted = False
+                note.encrypted_payload = {}
+                note.encryption_version = 0
+            # 历史明文密钥字段永不写入。
+            note.encryption_key = None
             note.updated_at = timezone.now()
             note.realm_sync_status = 'pending'
             note.save()
@@ -315,6 +522,88 @@ class RealmNoteViewSet(viewsets.ViewSet):
         except Exception as e:
             logger.error(f"删除笔记时发生内部错误: {str(e)}", exc_info=True)
             return response.Response({"detail": "删除笔记时发生内部错误"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    @action(detail=False, methods=['get'], url_path='trash')
+    def trash(self, request):
+        """回收站列表：当前用户已软删除的笔记（按删除时间倒序）。
+
+        客户端 ``GET /notes/notes/trash/``。默认 ``list``/``get_queryset`` 会排除
+        软删除记录，因此这里单独查询；分页口径与列表接口一致。
+        """
+        mongo_user = self._get_mongo_user(request)
+        if not mongo_user:
+            return response.Response(
+                {"detail": "用户未认证或未找到"},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        queryset = Note.objects(user=mongo_user, is_deleted=True).order_by(
+            '-deleted_at', '-updated_at'
+        )
+        paginator = PageNumberPagination()
+        page_size = request.query_params.get('page_size')
+        if page_size:
+            try:
+                paginator.page_size = int(page_size)
+            except (TypeError, ValueError):
+                pass
+        page_qs = paginator.paginate_queryset(queryset, request)
+        serializer = NoteDetailSerializer(page_qs, many=True, context={'request': request})
+        return paginator.get_paginated_response(serializer.data)
+
+    @action(detail=True, methods=['post'])
+    def restore(self, request, pk=None):
+        """从回收站恢复笔记（幂等：未删除时直接返回当前内容）。"""
+        try:
+            note = self._get_owned_note_including_deleted(pk)
+        except Http404 as e:
+            return response.Response({"detail": str(e)}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            if note.is_deleted:
+                note.is_deleted = False
+                note.deleted_at = None
+                note.realm_sync_status = 'pending'
+                note.updated_at = timezone.now()
+                note.save()
+                logger.debug(f"笔记已从回收站恢复, ID: {note.id}")
+            serializer = NoteDetailSerializer(note, context={'request': request})
+            return response.Response(serializer.data)
+        except Exception as e:
+            logger.error(f"恢复笔记时发生内部错误: {str(e)}", exc_info=True)
+            return response.Response(
+                {"detail": "恢复笔记时发生内部错误"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+    @action(detail=True, methods=['delete'], url_path='permanent')
+    def permanent(self, request, pk=None):
+        """彻底删除回收站中的笔记，不可恢复。
+
+        只允许删除已进入回收站的记录；活跃笔记必须先走 ``DELETE`` 软删除，
+        避免误调用把正常笔记直接抹掉。
+        """
+        try:
+            note = self._get_owned_note_including_deleted(pk)
+        except Http404 as e:
+            return response.Response({"detail": str(e)}, status=status.HTTP_404_NOT_FOUND)
+
+        if not note.is_deleted:
+            return response.Response(
+                {"detail": "只能彻底删除回收站中的笔记"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            note.delete()
+            logger.debug(f"笔记已彻底删除, ID: {pk}")
+            return response.Response(status=status.HTTP_204_NO_CONTENT)
+        except Exception as e:
+            logger.error(f"彻底删除笔记时发生内部错误: {str(e)}", exc_info=True)
+            return response.Response(
+                {"detail": "彻底删除笔记时发生内部错误"},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
 
     @action(detail=True, methods=['post'])
     def favorite(self, request, pk=None):

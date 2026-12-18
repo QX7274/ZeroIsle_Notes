@@ -2,6 +2,7 @@
  * 分类选择器组件
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -126,6 +127,8 @@ const CategorySelector = ({
           <TouchableOpacity
             style={dynamicStyles.clearButton}
             onPress={clearSelection}
+            accessibilityRole="button"
+            accessibilityLabel="清除已选分类"
           >
             <Icon name="close" size={16} color={colors.text} />
           </TouchableOpacity>
@@ -135,7 +138,7 @@ const CategorySelector = ({
       {/* 分类选择模态框 */}
       <Modal
         visible={isModalVisible}
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         transparent={true}
         onRequestClose={() => setIsModalVisible(false)}
       >
@@ -146,6 +149,8 @@ const CategorySelector = ({
               <TouchableOpacity
                 onPress={() => setIsModalVisible(false)}
                 style={dynamicStyles.closeButton}
+                accessibilityRole="button"
+                accessibilityLabel="关闭分类选择"
               >
                 <Icon name="close" size={24} color={colors.text} />
               </TouchableOpacity>

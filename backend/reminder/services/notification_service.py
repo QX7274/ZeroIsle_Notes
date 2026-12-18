@@ -133,24 +133,33 @@ class NotificationService:
 
             # 获取用户通知偏好
             notification_preferences = self._get_user_notification_preferences(user)
+            quiet_hours_active = self._is_in_quiet_hours(notification_preferences)
 
             # 根据用户偏好发送通知
             success = False
 
-            # 发送邮件通知
+            # 发送邮件通知（免打扰时段不影响邮件）
             if notification_preferences.get('email_enabled', True) and user.email:
                 email_success = self._send_email_notification(user, reminder)
                 success = success or email_success
 
-            # 发送推送通知
+            # 发送推送通知：免打扰时段内除高优先级外一律不推送（AUD-D-006）
             if notification_preferences.get('push_enabled', True):
-                push_success = self._send_push_notification(user, reminder)
-                success = success or push_success
+                if quiet_hours_active and reminder.priority != 'high':
+                    logger.info(
+                        "用户 %s 处于免打扰时段，跳过推送: %s",
+                        user.username,
+                        reminder.title,
+                    )
+                else:
+                    push_success = self._send_push_notification(user, reminder)
+                    success = success or push_success
 
-            # 发送短信通知
+            # 发送短信通知：同样受免打扰时段约束
             if notification_preferences.get('sms_enabled', False) and hasattr(user, 'phone_number') and user.phone_number:
-                sms_success = self._send_sms_notification(user, reminder)
-                success = success or sms_success
+                if not quiet_hours_active or reminder.priority == 'high':
+                    sms_success = self._send_sms_notification(user, reminder)
+                    success = success or sms_success
 
             # 发送WebSocket通知（实时通知）
             websocket_success = self._send_websocket_notification(user, reminder)
@@ -169,36 +178,96 @@ class NotificationService:
 
     def _get_user_notification_preferences(self, user):
         """
-        获取用户通知偏好
+        获取用户通知偏好（AUD-D-006）。
 
-        Args:
-            user: 用户对象
-
-        Returns:
-            dict: 通知偏好
+        偏好以 `UserSettings.notification_preferences` 为唯一数据源：
+        总开关对应 `system.push`，提醒开关/渠道对应 `reminders.*`，
+        免打扰时段存放在 `reminders.quiet_hours`。旧实现读取
+        `user.notification_preferences`（User 文档上没有该字段），
+        导致设置页的开关对服务端推送完全无效。
         """
+        default_preferences = {
+            'email_enabled': True,
+            'push_enabled': True,
+            'sms_enabled': False,
+            'websocket_enabled': True,
+            'reminder_notification_enabled': True,
+            'reminder_notification_advance_time': 15,  # 提前15分钟通知
+            'quiet_hours': {},
+        }
+
         try:
-            # 默认偏好
-            default_preferences = {
-                'email_enabled': True,
-                'push_enabled': True,
-                'sms_enabled': False,
-                'websocket_enabled': True,
-                'reminder_notification_enabled': True,
-                'reminder_notification_advance_time': 15,  # 提前15分钟通知
+            from users.mongodb_models import UserSettings
+
+            user_settings = UserSettings.objects(user=user).first()
+            if not user_settings:
+                return default_preferences
+
+            preferences = user_settings.notification_preferences or {}
+            system_preferences = preferences.get('system') or {}
+            reminder_preferences = preferences.get('reminders') or {}
+            if not isinstance(reminder_preferences, dict):
+                return default_preferences
+
+            # 总开关与提醒开关都打开才推送；邮件只看提醒渠道（前端没有独立邮件总开关，
+            # 关闭提醒或总开关时会一并写入 reminders.email=False）。
+            master_push = system_preferences.get('push', True)
+            reminder_push = reminder_preferences.get('push', True)
+            push_enabled = bool(master_push and reminder_push)
+
+            quiet_hours = reminder_preferences.get('quiet_hours')
+            if not isinstance(quiet_hours, dict):
+                quiet_hours = {}
+
+            return {
+                'email_enabled': bool(reminder_preferences.get('email', True)),
+                'push_enabled': push_enabled,
+                'sms_enabled': bool(reminder_preferences.get('sms', False)),
+                'websocket_enabled': push_enabled,
+                'reminder_notification_enabled': bool(reminder_push),
+                'reminder_notification_advance_time': reminder_preferences.get(
+                    'advance_time', 15
+                ),
+                'quiet_hours': quiet_hours,
             }
-
-            # 如果用户有通知偏好设置，使用用户设置
-            if hasattr(user, 'notification_preferences'):
-                user_preferences = user.notification_preferences
-                if user_preferences:
-                    # 合并默认偏好和用户偏好
-                    return {**default_preferences, **user_preferences}
-
-            return default_preferences
         except Exception as e:
             logger.error(f"获取用户通知偏好失败: {e}")
             return default_preferences
+
+    @staticmethod
+    def _parse_quiet_hour(value):
+        """把 "HH:MM" 解析为当天分钟数；非法值返回 None。"""
+        if not isinstance(value, str):
+            return None
+        parts = value.split(':')
+        if len(parts) < 2:
+            return None
+        try:
+            hours = int(parts[0])
+            minutes = int(parts[1])
+        except (TypeError, ValueError):
+            return None
+        if not (0 <= hours < 24 and 0 <= minutes < 60):
+            return None
+        return hours * 60 + minutes
+
+    @classmethod
+    def _is_in_quiet_hours(cls, preferences, now=None):
+        """判断当前时间是否处于用户免打扰时段（支持跨天，如 22:00-07:00）。"""
+        config = (preferences or {}).get('quiet_hours') or {}
+        if not isinstance(config, dict) or not config.get('enabled'):
+            return False
+
+        start = cls._parse_quiet_hour(config.get('start'))
+        end = cls._parse_quiet_hour(config.get('end'))
+        if start is None or end is None or start == end:
+            return False
+
+        current_time = timezone.localtime(now or timezone.now())
+        current = current_time.hour * 60 + current_time.minute
+        if start < end:
+            return start <= current < end
+        return current >= start or current < end
 
     def _send_email_notification(self, user, reminder):
         """

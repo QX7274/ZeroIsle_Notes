@@ -109,6 +109,8 @@ backend/data/
 data/mongo/
 *.realm
 *.realm.lock
+*.realm.management
+*.realm.note
 studio_java_status.txt
 where_*.txt
 window_dump*.xml
@@ -141,3 +143,5 @@ android/*.log
 android/app/src/main/assets/index.android.bundle
 android/app/src/main/res/drawable-mdpi/node_modules_*.png
 android/app/src/main/res/drawable-mdpi/src_assets_*.png
+android/link-assets-manifest.json
+android/deps.txt

@@ -7,6 +7,7 @@
  * - 手绘风格形状
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useMemo } from 'react';
 import {
     View,
@@ -309,7 +310,7 @@ const ShapeToolSelector = ({
         <Modal
             visible={visible}
             transparent
-            animationType="slide"
+            animationType={modalAnimationType('slide')}
             onRequestClose={onClose}
         >
             <View style={styles.modalOverlay}>

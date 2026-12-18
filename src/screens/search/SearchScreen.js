@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { modalAnimationType } from '../../utils/motion';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   View,
   StyleSheet,
-  SafeAreaView,
   KeyboardAvoidingView,
   Platform,
   TouchableOpacity,
@@ -10,6 +10,7 @@ import {
   Text,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { useDispatch, useSelector } from 'react-redux';
 import {
@@ -60,6 +61,7 @@ const SearchScreen = ({ navigation, route }) => {
 
   // 本地状态
   const initialQuery = route.params?.query || '';
+  const lastSearchRef = useRef(initialQuery ? { query: initialQuery, mode: 'text' } : null);
   const [searchPerformed, setSearchPerformed] = useState(false);
   const [showHistory, setShowHistory] = useState(!initialQuery);
   const [showHelpModal, setShowHelpModal] = useState(false);
@@ -73,6 +75,8 @@ const SearchScreen = ({ navigation, route }) => {
 
   // 处理搜索
   const handleSearch = (searchData) => {
+    // 记住本次搜索参数，供失败后重试
+    lastSearchRef.current = searchData;
     // 添加到搜索历史
     if (searchData.query) {
       dispatch(addToSearchHistory({
@@ -91,9 +95,16 @@ const SearchScreen = ({ navigation, route }) => {
   // 处理历史项点击
   const handleHistoryItemPress = (query, mode) => {
     // 执行搜索
+    lastSearchRef.current = { query, mode };
     dispatch(search({ query, mode }));
     setSearchPerformed(true);
     setShowHistory(false);
+  };
+
+  // 处理搜索失败后的重试
+  const handleRetry = () => {
+    if (!lastSearchRef.current) {return;}
+    dispatch(search(lastSearchRef.current));
   };
 
   // 处理取消
@@ -142,7 +153,13 @@ const SearchScreen = ({ navigation, route }) => {
             onCancel={handleCancel}
             initialQuery={initialQuery}
           />
-          <TouchableOpacity onPress={() => setShowHelpModal(true)} style={styles.helpButton} testID="action.search.openHelp">
+          <TouchableOpacity
+            onPress={() => setShowHelpModal(true)}
+            style={styles.helpButton}
+            accessibilityRole="button"
+            accessibilityLabel="搜索语法帮助"
+            testID="action.search.openHelp"
+          >
             <Icon name="help-outline" size={24} color={colors.textSecondary} />
           </TouchableOpacity>
         </View>
@@ -153,6 +170,7 @@ const SearchScreen = ({ navigation, route }) => {
               results={results}
               isLoading={isLoading}
               error={error}
+              onRetry={handleRetry}
               onResultPress={handleResultPress}
               navigation={navigation}
             />
@@ -169,16 +187,27 @@ const SearchScreen = ({ navigation, route }) => {
         <Modal
           visible={showHelpModal}
           transparent={true}
-          animationType="fade"
+          animationType={modalAnimationType('fade')}
           onRequestClose={() => setShowHelpModal(false)}
         >
-          <TouchableOpacity style={styles.modalOverlay} onPress={() => setShowHelpModal(false)} testID="action.search.help.close">
-            <View style={[styles.helpModalContainer, { backgroundColor: colors.card }]} testID="modal.search.help">
-              <Text style={styles.helpTitle}>Advanced Search</Text>
-              <Text style={styles.helpText}>You can use the following operators to refine your search:</Text>
-              <Text style={styles.helpExample}><Text style={styles.operator}>is:</Text>note, pdf, etc.</Text>
-              <Text style={styles.helpExample}><Text style={styles.operator}>tag:</Text>#project-name</Text>
-              <Text style={styles.helpExample}><Text style={styles.operator}>linked-to:</Text>[[Note Title]]</Text>
+          <TouchableOpacity
+            style={styles.modalOverlay}
+            onPress={() => setShowHelpModal(false)}
+            accessible={false}
+            testID="action.search.help.close"
+          >
+            <View
+              style={[styles.helpModalContainer, { backgroundColor: colors.card }]}
+              testID="modal.search.help"
+              accessible
+              accessibilityRole="alert"
+              accessibilityLabel="搜索语法帮助：可用 is: 限定类型，tag: 限定标签，linked-to: 限定链接笔记。双击关闭"
+            >
+              <Text style={styles.helpTitle}>高级搜索</Text>
+              <Text style={styles.helpText}>可使用以下语法缩小搜索范围：</Text>
+              <Text style={styles.helpExample}><Text style={styles.operator}>is:</Text>note、pdf 等类型</Text>
+              <Text style={styles.helpExample}><Text style={styles.operator}>tag:</Text>#项目名</Text>
+              <Text style={styles.helpExample}><Text style={styles.operator}>linked-to:</Text>[[笔记标题]]</Text>
             </View>
           </TouchableOpacity>
         </Modal>

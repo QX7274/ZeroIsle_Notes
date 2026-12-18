@@ -2,6 +2,7 @@
  * 思维导图列表屏幕
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useState } from 'react';
 import {
   View,
@@ -9,7 +10,6 @@ import {
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  ActivityIndicator,
   Alert,
   Modal,
   TextInput,
@@ -21,7 +21,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
-import { Button, EmptyState } from '../../components/common';
+import { ScreenState } from '../../components/common';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { UnifiedSearchBar } from '../../components/search';
 import analyticsService from '../../services/analytics/analyticsService';
@@ -42,9 +42,11 @@ const MindMapScreen = () => {
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newMindMapTitle, setNewMindMapTitle] = useState('');
   const [error, setError] = useState(null);
+  const [inlineHint, setInlineHint] = useState('');
 
   const notifyNonBlocking = (message) => {
-    setError(message);
+    // 校验/创建/删除失败只做非阻塞提示，不能污染列表加载错误态。
+    setInlineHint(message);
     if (Platform.OS === 'android') {
       ToastAndroid.show(message, ToastAndroid.SHORT);
     }
@@ -159,6 +161,8 @@ const MindMapScreen = () => {
         style={styles.deleteButton}
         onPress={() => handleDeleteMindMap(item)}
         hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        accessibilityRole="button"
+        accessibilityLabel={`删除思维导图 ${item.title}`}
       >
         <Icon name="delete-outline" size={22} color={colors.error} />
       </TouchableOpacity>
@@ -192,32 +196,52 @@ const MindMapScreen = () => {
         />
       </View>
 
-      <FlatList
-        data={mindMaps}
-        renderItem={renderMindMapItem}
-        keyExtractor={(item) => item.id}
-        contentContainerStyle={styles.listContent}
-        refreshing={refreshing}
-        onRefresh={handleRefresh}
-        ListEmptyComponent={loading ? null : (
-          <EmptyState
-            icon="brain"
-            title="还没有思维导图"
-            message={searchQuery ? '没有找到匹配结果，请尝试其他关键词' : '点击下方按钮创建第一张本地思维导图'}
-          />
-        )}
-      />
+      {inlineHint ? (
+        <Text style={styles.inlineHintText} testID="state.mindMap.list.inlineHint">
+          {inlineHint}
+        </Text>
+      ) : null}
 
       {loading && !refreshing ? (
-        <ActivityIndicator style={styles.loader} size="large" color={colors.primary} />
-      ) : null}
-
-      {error ? (
-        <View style={styles.errorContainer}>
-          <Text style={styles.errorText}>{error}</Text>
-          <Button title="重试" onPress={() => loadMindMaps(searchQuery)} />
-        </View>
-      ) : null}
+        <ScreenState
+          status="loading"
+          scope="mindMap.list"
+          loadingText="加载思维导图..."
+          style={styles.stateContainer}
+          skeleton
+        />
+      ) : error ? (
+        <ScreenState
+          status="error"
+          scope="mindMap.list"
+          title="思维导图加载失败"
+          message={error}
+          onRetry={() => loadMindMaps(searchQuery)}
+          style={styles.stateContainer}
+        />
+      ) : (
+        <FlatList
+          data={mindMaps}
+          renderItem={renderMindMapItem}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.listContent}
+          refreshing={refreshing}
+          onRefresh={handleRefresh}
+          ListEmptyComponent={
+            <ScreenState
+              status="empty"
+              scope="mindMap.list"
+              icon="brain"
+              title="还没有思维导图"
+              message={
+                searchQuery
+                  ? '没有找到匹配结果，请尝试其他关键词'
+                  : '点击下方按钮创建第一张本地思维导图'
+              }
+            />
+          }
+        />
+      )}
 
       <View style={styles.bottomBar}>
         <TouchableOpacity
@@ -240,7 +264,7 @@ const MindMapScreen = () => {
       <Modal
         visible={showCreateModal}
         transparent
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         onRequestClose={() => setShowCreateModal(false)}
       >
         <View style={styles.modalContainer}>
@@ -362,6 +386,17 @@ const getStyles = (colors) => StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     backgroundColor: 'rgba(0, 0, 0, 0.08)',
+  },
+  stateContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  inlineHintText: {
+    marginHorizontal: 16,
+    marginTop: 8,
+    color: colors.warning || '#FF9800',
+    fontSize: 13,
   },
   errorContainer: {
     paddingHorizontal: 16,

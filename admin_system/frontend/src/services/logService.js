@@ -1,4 +1,5 @@
 import api from './authService';
+import { downloadUrlWithAuth } from './downloadService';
 
 // 获取管理员操作日志
 export const getAdminLogs = async (params) => {
@@ -47,12 +48,13 @@ export const clearAdminLogs = async () => {
 // 导出管理员操作日志
 export const exportAdminLogs = async (params) => {
   try {
-    // 构建URL
+    // AUD-H-006：window.open 不带 Bearer Token，导出接口必 401。
+    // 改为 axios 取 blob（拦截器自动带 token）后本地保存。
     const queryParams = new URLSearchParams(params).toString();
-    const url = `/api/logs/admin-logs/export/?${queryParams}`;
-
-    // 打开新窗口下载
-    window.open(url, '_blank');
+    await downloadUrlWithAuth(
+      `/logs/admin-logs/export/?${queryParams}`,
+      `admin-logs-${Date.now()}.${params.format || 'csv'}`
+    );
 
     // 记录导出历史
     try {
@@ -97,12 +99,12 @@ export const clearSystemLogs = async () => {
 // 导出系统日志
 export const exportSystemLogs = async (params) => {
   try {
-    // 构建URL
+    // AUD-H-006：同上，改为带鉴权的 blob 下载。
     const queryParams = new URLSearchParams(params).toString();
-    const url = `/api/logs/system-logs/export/?${queryParams}`;
-
-    // 打开新窗口下载
-    window.open(url, '_blank');
+    await downloadUrlWithAuth(
+      `/logs/system-logs/export/?${queryParams}`,
+      `system-logs-${Date.now()}.${params.format || 'csv'}`
+    );
 
     // 记录导出历史
     try {
@@ -136,8 +138,17 @@ export const syncAdminLogs = async (options = {}) => {
 // 获取日志导出历史
 export const getExportHistory = async (params = {}) => {
   try {
-    const response = await api.get('/logs/export-history/', { params });
-    return response.data;
+    // AUD-H-005：后端是分页响应 {count, results}，页面读 response.data，
+    // 此前把整个分页对象塞进 setExportHistory，表格永远为空。
+    // 这里统一解包为 data 数组，并保留 count 等分页字段。
+    const response = await api.get('/logs/export-history/', {
+      params: { page_size: 100, ...params },
+    });
+    const payload = response.data || {};
+    if (Array.isArray(payload)) {
+      return { data: payload, count: payload.length };
+    }
+    return { ...payload, data: payload.results || [] };
   } catch (error) {
     console.error('获取日志导出历史错误:', error);
     throw error;

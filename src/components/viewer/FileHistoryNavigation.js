@@ -229,6 +229,8 @@ const FileHistoryNavigation = ({
                 style={styles.removeButton}
                 onPress={() => handleRemoveFile(file.id, file.fileName)}
                 hitSlop={{ top: 3, bottom: 3, left: 3, right: 3 }}
+                accessibilityRole="button"
+                accessibilityLabel={`从历史记录移除 ${file.fileName || '文件'}`}
               >
                 <Icon name="close" size={8} color={colors.onSurfaceVariant} />
               </TouchableOpacity>

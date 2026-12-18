@@ -40,6 +40,17 @@ export const NoteSchema = {
     color: 'string?',
     is_pinned: { type: 'bool', default: false },
     is_archived: { type: 'bool', default: false },
+    // 收藏状态：notePull/noteUplink 与 models/Note.js 已使用该字段。
+    // 运行时 schema 缺失会让下行写入带 is_favorite 的服务端笔记直接失败。
+    is_favorite: { type: 'bool', default: false },
+    // 公开状态（NA-EXT-06）：服务端 is_public；公开笔记允许匿名只读访问。
+    is_public: { type: 'bool', default: false },
+    // 笔记级加密（NA-EXT-06）：服务端只存信封；本地保留可解密明文供编辑。
+    // encryptedPayload 是 JSON 字符串（与服务端 encrypted_payload 同构），
+    // 未加密笔记为 null。
+    is_encrypted: { type: 'bool', default: false },
+    encryptionVersion: 'int?',
+    encryptedPayload: 'string?',
     is_locked: { type: 'bool', default: false },
     password: 'string?',
     metadata: 'string?', // JSON 字符串
@@ -75,8 +86,17 @@ export const NoteSchema = {
     pdfTotalPages: 'int?', // PDF总页数
     pdfScale: 'double?', // PDF缩放比例
     pdfAnnotations: 'string?', // PDF注释数据（JSON字符串）
+    // PDF 正文提取结果（NA-SEARCH-12）：iOS 读 PDFKit 文本层，Android 走 OCR。
+    // 只用于搜索索引与上行 search_text，不展示给用户；打开 PDF 时写入一次。
+    pdfText: 'string?',
     pdfScrollPosition: 'double?', // PDF滚动位置
     pdfBookmarks: 'string?', // PDF书签（JSON字符串）
+    // 卡片笔记相关字段（NA-CARD-03/07）：此前 CardNoteScreen 直接写这些字段，
+    // 但运行时 schema 未声明；补声明后卡片样式/录音元数据才能真正落库。
+    cardStyle: 'string?',
+    cardData: 'string?',
+    word_count: 'int?',
+    audioFiles: 'string?', // 录音元数据数组的 JSON 字符串
   },
 };
 

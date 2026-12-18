@@ -23,7 +23,12 @@ import { checkAuthState } from './redux/slices/authSlice';
 
 // 导入导航
 import AppNavigator from './navigation/AppNavigator';
+// NA-EXT-07：应用锁遮罩包住导航树，锁定时保留页面状态。
+import AppLockGate from './components/security/AppLockGate';
+// NA-EXT-07：截屏/剪贴板保护与内容水印的全局执行层。
+import ContentProtectionLayer from './components/security/ContentProtectionLayer';
 import { navigationRef, processNavigationQueue } from './navigation/navigationRef';
+import { linking } from './navigation/linking';
 
 // 导入上下文提供者
 import { ThemeProvider, useTheme } from './context/ThemeContext';
@@ -38,6 +43,7 @@ import realmService from './services/database/realmService';
 // 导入屏幕组件
 import SplashScreen from './screens/common/SplashScreen';
 import GlobalNetworkErrorHandler from './components/common/GlobalNetworkErrorHandler';
+import Toast from './components/common/Toast';
 
 // 导入令牌服务
 import tokenService from './services/auth/tokenService';
@@ -45,6 +51,11 @@ import { handleUnauthorizedError } from './services/auth/authUtils';
 import { DEV_MODE_CONFIG } from './config';
 import tryRestoreDevSession from './services/auth/devSessionRestore';
 import debugLog from './native/debugLog';
+// NA-UX-09：给所有 RN Text/TextInput 一个默认字体缩放上限（1.3），
+// 组件上显式传入的 maxFontSizeMultiplier 仍然优先。
+import { applyGlobalFontScaleLimits } from './utils/globalFontScaling';
+
+applyGlobalFontScaleLimits();
 
 // ---------------------------------------------------------------------------
 // 首屏计时基线（WS-R / 10 万条性能验收）
@@ -278,6 +289,15 @@ const useAppInitialization = () => {
         // 初始化画布存储
         await infiniteCanvasStorage.initialize();
         console.log('✓ 画布存储初始化成功');
+
+        // 初始化网络服务：注册 NetInfo 长期监听并拿到真实在线状态。
+        // 启动同步与网络恢复后的队列重放都依赖它（NA-SYNC-11）；
+        // 之前从未调用 initialize，isOnline() 恒为 false，启动同步被误跳过。
+        const networkModule = require('./services/network/networkService');
+        const networkService =
+          networkModule.networkService || networkModule.default;
+        await networkService.initialize();
+        console.log('✓ 网络服务初始化成功');
       } catch (serviceError) {
         console.error('服务初始化警告:', serviceError);
         // 不阻塞启动
@@ -381,6 +401,15 @@ const useAppInitialization = () => {
             console.error('处理认证错误失败:', handleError);
           }
         }
+      }
+
+      // 阶段3.5: 启动同步（非阻塞）
+      // 新设备/清缓存后需要自动拉取服务端笔记并重放离线队列；失败不阻断启动。
+      try {
+        const { runStartupSync } = require('./services/sync/startupSync');
+        Promise.resolve(runStartupSync()).catch(() => {});
+      } catch (syncBootstrapError) {
+        console.warn('启动同步初始化失败，稍后由设置页/网络恢复重试', syncBootstrapError);
       }
 
       // 阶段4: 完成
@@ -538,8 +567,11 @@ const AppContainer = () => {
         backgroundColor={theme.colors.background}
         translucent={false}
       />
+      <ContentProtectionLayer>
+      <AppLockGate>
       <NavigationContainer
         ref={navigationRef}
+        linking={linking}
         onReady={() => {
           console.log('NavigationContainer已准备就绪');
           debugLog('info', 'AppRoot', {
@@ -566,7 +598,11 @@ const AppContainer = () => {
       >
         <AppNavigator />
         <GlobalNetworkErrorHandler />
+        {/* AUD-G-005：Toast 之前没有挂载宿主，showToast.* 只改 Redux 不显示。 */}
+        <Toast />
       </NavigationContainer>
+      </AppLockGate>
+      </ContentProtectionLayer>
     </PaperProvider>
   );
 };

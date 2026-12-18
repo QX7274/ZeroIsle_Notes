@@ -23,6 +23,7 @@ import { launchImageLibrary, launchCamera } from 'react-native-image-picker';
 import { useTheme } from '../../context/ThemeContext';
 import { spacing, borderRadius } from '../../utils/constants/dimensions';
 import { uploadImage } from '../../redux/slices/notesSlice';
+import notesApi from '../../services/api/notesApi';
 import { UPLOAD_LIMITS } from '../../utils/constants/config';
 
 /**
@@ -243,7 +244,7 @@ const RichTextEditor = ({
               {text: '取消', style: 'cancel', onPress: () => setImagePreview(null)},
               {text: '插入本地图片', onPress: () => {
                 // 直接插入本地图片路径，标记为离线图片
-                insertImage(asset.uri);
+                insertOfflineImage(asset);
                 // 清除预览状态
                 setTimeout(() => setImagePreview(null), 300);
               }},
@@ -266,7 +267,7 @@ const RichTextEditor = ({
               }},
               {text: '插入本地图片', onPress: () => {
                 // 直接插入本地图片路径，标记为离线图片
-                insertImage(asset.uri);
+                insertOfflineImage(asset);
                 // 清除预览状态
                 setTimeout(() => setImagePreview(null), 300);
               }},
@@ -311,7 +312,7 @@ const RichTextEditor = ({
                 [
                   {text: '取消', style: 'cancel', onPress: () => setImagePreview(null)},
                   {text: '继续上传', onPress: () => continueUpload()},
-                  {text: '插入本地图片', onPress: () => insertImage(asset.uri)},
+                  {text: '插入本地图片', onPress: () => insertOfflineImage(asset)},
                 ]
               );
               return;
@@ -389,7 +390,7 @@ const RichTextEditor = ({
         {text: '插入本地图片', onPress: () => {
           if (imagePreview) {
             // 直接插入本地图片路径，标记为离线图片
-            insertImage(imagePreview.uri);
+            insertOfflineImage(imagePreview);
           }
         }},
       ];
@@ -404,7 +405,7 @@ const RichTextEditor = ({
         }},
         {text: '插入本地图片', onPress: () => {
           if (imagePreview) {
-            insertImage(imagePreview.uri);
+            insertOfflineImage(imagePreview);
           }
         }},
       ];
@@ -414,7 +415,7 @@ const RichTextEditor = ({
         {text: '确定', onPress: () => setImagePreview(null)},
         {text: '插入本地图片', onPress: () => {
           if (imagePreview) {
-            insertImage(imagePreview.uri);
+            insertOfflineImage(imagePreview);
           }
         }},
       ];
@@ -429,7 +430,7 @@ const RichTextEditor = ({
         {text: '插入本地图片', onPress: () => {
           if (imagePreview) {
             // 直接插入本地图片路径，标记为离线图片
-            insertImage(imagePreview.uri);
+            insertOfflineImage(imagePreview);
           }
         }},
       ];
@@ -474,6 +475,28 @@ const RichTextEditor = ({
     }
   }, [content, handleContentChange, onImageUpload, selection, showToast]);
 
+  /**
+   * 离线/上传失败时插入本地图片，并把文件本体放入 OfflineQueue。
+   * 此前只插入本地 URI 且不重试，换机后图片永久丢失（NA-DATA-01）。
+   */
+  const insertOfflineImage = useCallback((asset) => {
+    if (!asset?.uri) {
+      return;
+    }
+    insertImage(asset.uri);
+    if (!noteId) {
+      return;
+    }
+    notesApi
+      .queueAttachmentUpload(noteId, {
+        uri: asset.uri,
+        name: asset.fileName || `image_${Date.now()}.jpg`,
+        type: asset.type || 'image/jpeg',
+        replaceUri: asset.uri,
+      })
+      .catch(error => console.warn('离线图片入队失败:', error));
+  }, [insertImage, noteId]);
+
   // 监听图片上传结果
   useEffect(() => {
     if (imageUploadResult && imagePreview && !isImageUploading) {
@@ -517,6 +540,9 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={[styles.toolbarButton, isBold && styles.activeButton]}
               onPress={() => applyFormat('bold')}
+              accessibilityRole="button"
+              accessibilityLabel="粗体"
+              accessibilityState={{ selected: isBold }}
             >
               <Icon name="format-bold" size={20} color={isBold ? colors.primary : colors.text} />
             </TouchableOpacity>
@@ -524,6 +550,9 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={[styles.toolbarButton, isItalic && styles.activeButton]}
               onPress={() => applyFormat('italic')}
+              accessibilityRole="button"
+              accessibilityLabel="斜体"
+              accessibilityState={{ selected: isItalic }}
             >
               <Icon name="format-italic" size={20} color={isItalic ? colors.primary : colors.text} />
             </TouchableOpacity>
@@ -531,6 +560,9 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={[styles.toolbarButton, isUnderline && styles.activeButton]}
               onPress={() => applyFormat('underline')}
+              accessibilityRole="button"
+              accessibilityLabel="下划线"
+              accessibilityState={{ selected: isUnderline }}
             >
               <Icon name="format-underlined" size={20} color={isUnderline ? colors.primary : colors.text} />
             </TouchableOpacity>
@@ -540,6 +572,8 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('h1')}
+              accessibilityRole="button"
+              accessibilityLabel="一级标题"
             >
               <Text style={styles.headingText}>H1</Text>
             </TouchableOpacity>
@@ -547,6 +581,8 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('h2')}
+              accessibilityRole="button"
+              accessibilityLabel="二级标题"
             >
               <Text style={styles.headingText}>H2</Text>
             </TouchableOpacity>
@@ -554,6 +590,8 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('h3')}
+              accessibilityRole="button"
+              accessibilityLabel="三级标题"
             >
               <Text style={styles.headingText}>H3</Text>
             </TouchableOpacity>
@@ -563,6 +601,8 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('list')}
+              accessibilityRole="button"
+              accessibilityLabel="无序列表"
             >
               <Icon name="format-list-bulleted" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -570,6 +610,8 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={() => applyFormat('quote')}
+              accessibilityRole="button"
+              accessibilityLabel="引用"
             >
               <Icon name="format-quote" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -577,6 +619,8 @@ const RichTextEditor = ({
             <TouchableOpacity
               style={styles.toolbarButton}
               onPress={handleImageOptions}
+              accessibilityRole="button"
+              accessibilityLabel="插入图片"
             >
               <Icon name="image" size={20} color={colors.text} />
             </TouchableOpacity>
@@ -606,6 +650,8 @@ const RichTextEditor = ({
           <TouchableOpacity
             style={styles.imageOptionClose}
             onPress={() => setShowImageOptions(false)}
+            accessibilityRole="button"
+            accessibilityLabel="关闭图片选项"
           >
             <Icon name="close" size={24} color={colors.text} />
           </TouchableOpacity>

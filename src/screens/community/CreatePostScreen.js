@@ -1,6 +1,7 @@
 /**
  * 创建社区帖子页面
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -22,10 +23,15 @@ import { useTheme } from '../../context/ThemeContext';
 import { Button } from '../../components/common';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import * as Haptics from '../../utils/haptics';
-import { createPost } from '../../redux/slices/communitySlice';
-import { fetchCategories } from '../../redux/slices/notesSlice';
-import { fetchTags, selectAllTags } from '../../redux/slices/tagsSlice';
+import {
+  createPost,
+  fetchCommunityCategories,
+  fetchCommunityTags,
+  selectCommunityCategories,
+  selectCommunityTags,
+} from '../../redux/slices/communitySlice';
 import useHideMainTabBar from './useHideMainTabBar';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const EMPTY_ARRAY = [];
 
@@ -83,8 +89,8 @@ const CreatePostScreen = ({ navigation }) => {
 
   useHideMainTabBar();
 
-  const categories = useSelector((state) => state.notes.categories) ?? EMPTY_ARRAY;
-  const availableTags = useSelector(selectAllTags) ?? EMPTY_ARRAY;
+  const categories = useSelector(selectCommunityCategories) ?? EMPTY_ARRAY;
+  const availableTags = useSelector(selectCommunityTags) ?? EMPTY_ARRAY;
   const communityLoading = useSelector((state) => state.community.isLoading);
 
   const [title, setTitle] = useState('');
@@ -134,8 +140,8 @@ const CreatePostScreen = ({ navigation }) => {
   };
 
   useEffect(() => {
-    dispatch(fetchCategories());
-    dispatch(fetchTags());
+    dispatch(fetchCommunityCategories());
+    dispatch(fetchCommunityTags());
   }, [dispatch]);
 
   const selectedCategoryName = useMemo(() => {
@@ -367,7 +373,7 @@ const CreatePostScreen = ({ navigation }) => {
         : 'info-outline';
 
     return (
-      <Modal visible={dialogState.visible} transparent animationType="fade" onRequestClose={closeDialog}>
+      <Modal visible={dialogState.visible} transparent animationType={modalAnimationType('fade')} onRequestClose={closeDialog}>
         <View style={styles.dialogOverlay}>
           <View style={styles.dialogCard} testID="modal.community.createPost.dialog">
             <View style={[styles.dialogIconWrap, { backgroundColor: `${accentColor}14` }]}>
@@ -517,7 +523,13 @@ const CreatePostScreen = ({ navigation }) => {
                     </Text>
                     <Text style={[styles.attachmentSize, { color: colors.textHint }]}>{getReadableFileSize(file.size)}</Text>
                   </View>
-                  <TouchableOpacity onPress={() => handleRemoveAttachment(index)} style={styles.attachmentRemove} testID={`action.community.removeAttachment.${index}`}>
+                  <TouchableOpacity
+                    onPress={() => handleRemoveAttachment(index)}
+                    style={styles.attachmentRemove}
+                    accessibilityRole="button"
+                    accessibilityLabel={`移除附件 ${file.name}`}
+                    testID={`action.community.removeAttachment.${index}`}
+                  >
                     <Icon name="close" size={19} color={colors.error} />
                   </TouchableOpacity>
                 </View>
@@ -1021,4 +1033,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default CreatePostScreen;
+export default withHorizontalSafeArea(CreatePostScreen);

@@ -99,6 +99,25 @@ describe('noteIndexService 笔记增量索引', () => {
     expect(SearchIndex.createOrUpdate.mock.calls[0][1].tags).toEqual(['标签A', '标签B']);
   });
 
+  it('正文之外的页面文本元素也入索引（NA-SEARCH-12）', () => {
+    const realm = createRealm();
+    SearchIndex.createOrUpdate.mockReturnValue({ is_deleted: false });
+
+    upsertNoteIndex(realm, {
+      _id: 'note-paged',
+      title: '手写',
+      content: '',
+      pages: JSON.stringify([{ elements: [{ type: 'text', text: '手写识别文本' }] }]),
+      pdfAnnotations: JSON.stringify([{ comment: '批注关键词' }]),
+      attachments: [{ name: '附件名.pdf' }],
+    });
+
+    const data = SearchIndex.createOrUpdate.mock.calls[0][1];
+    expect(data.content).toContain('手写识别文本');
+    expect(data.content).toContain('批注关键词');
+    expect(data.content).toContain('附件名.pdf');
+  });
+
   it('正文超长时截断后再入索引', () => {
     const realm = createRealm();
     SearchIndex.createOrUpdate.mockReturnValue({ is_deleted: false });

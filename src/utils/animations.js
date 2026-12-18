@@ -4,6 +4,7 @@
  * 包含现代化的UI动画和交互效果
  */
 import { Animated, Easing } from 'react-native';
+import { motionDuration, getReduceMotionEnabled } from './motion';
 
 /**
  * 淡入动画
@@ -14,6 +15,7 @@ import { Animated, Easing } from 'react-native';
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const fadeIn = (value, toValue = 1, duration = 300, callback) => {
+  duration = motionDuration(duration);
   return Animated.timing(value, {
     toValue,
     duration,
@@ -32,6 +34,7 @@ export const fadeIn = (value, toValue = 1, duration = 300, callback) => {
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const fadeOut = (value, toValue = 0, duration = 300, callback) => {
+  duration = motionDuration(duration);
   return Animated.timing(value, {
     toValue,
     duration,
@@ -51,6 +54,7 @@ export const fadeOut = (value, toValue = 0, duration = 300, callback) => {
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const slideIn = (value, fromValue, toValue = 0, duration = 300, callback) => {
+  duration = motionDuration(duration);
   value.setValue(fromValue);
   return Animated.timing(value, {
     toValue,
@@ -70,6 +74,7 @@ export const slideIn = (value, fromValue, toValue = 0, duration = 300, callback)
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const slideOut = (value, toValue, duration = 300, callback) => {
+  duration = motionDuration(duration);
   return Animated.timing(value, {
     toValue,
     duration,
@@ -88,6 +93,7 @@ export const slideOut = (value, toValue, duration = 300, callback) => {
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const scale = (value, toValue, duration = 300, callback) => {
+  duration = motionDuration(duration);
   return Animated.timing(value, {
     toValue,
     duration,
@@ -106,6 +112,11 @@ export const scale = (value, toValue, duration = 300, callback) => {
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const bounce = (value, toValue = 1, duration = 800, callback) => {
+  if (getReduceMotionEnabled()) {
+    value.setValue(toValue);
+    callback?.();
+    return;
+  }
   return Animated.spring(value, {
     toValue,
     friction: 3,
@@ -124,6 +135,11 @@ export const bounce = (value, toValue = 1, duration = 800, callback) => {
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const pulse = (value, minValue = 0.97, maxValue = 1.03, duration = 1000) => {
+  if (getReduceMotionEnabled()) {
+    value.setValue(maxValue);
+    return;
+  }
+  duration = motionDuration(duration);
   value.setValue(minValue);
   Animated.loop(
     Animated.sequence([
@@ -154,6 +170,12 @@ export const pulse = (value, minValue = 0.97, maxValue = 1.03, duration = 1000) 
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const shake = (value, intensity = 10, duration = 500, callback) => {
+  if (getReduceMotionEnabled()) {
+    value.setValue(0);
+    callback?.();
+    return;
+  }
+  duration = motionDuration(duration);
   value.setValue(0);
   Animated.sequence([
     Animated.timing(value, {
@@ -199,6 +221,8 @@ export const shake = (value, intensity = 10, duration = 500, callback) => {
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const stagger = (values, toValue, duration = 300, delay = 100, callback) => {
+  duration = motionDuration(duration);
+  delay = motionDuration(delay);
   return Animated.stagger(
     delay,
     values.map((value) =>
@@ -258,6 +282,11 @@ export const interpolate = (value, inputRange, outputRange) => {
  * @returns {Animated.CompositeAnimation} - 动画对象
  */
 export const blink = (value, minOpacity = 0.2, maxOpacity = 1, duration = 1000) => {
+  if (getReduceMotionEnabled()) {
+    value.setValue(maxOpacity);
+    return;
+  }
+  duration = motionDuration(duration);
   value.setValue(maxOpacity);
   Animated.loop(
     Animated.sequence([
@@ -288,6 +317,13 @@ export const blink = (value, minOpacity = 0.2, maxOpacity = 1, duration = 1000) 
  * @param {function} callback - 动画完成回调
  */
 export const ripple = (scaleValue, opacityValue, duration = 1000, loop = false, callback) => {
+  if (getReduceMotionEnabled()) {
+    scaleValue.setValue(1);
+    opacityValue.setValue(0);
+    callback?.();
+    return;
+  }
+  duration = motionDuration(duration);
   scaleValue.setValue(0);
   opacityValue.setValue(1);
 
@@ -324,6 +360,11 @@ export const ripple = (scaleValue, opacityValue, duration = 1000, loop = false, 
  * @param {function} callback - 动画完成回调
  */
 export const elasticSlideIn = (value, fromValue, toValue = 0, duration = 500, callback) => {
+  if (getReduceMotionEnabled()) {
+    value.setValue(toValue);
+    callback?.();
+    return;
+  }
   value.setValue(fromValue);
   Animated.spring(value, {
     toValue,
@@ -342,6 +383,7 @@ export const elasticSlideIn = (value, fromValue, toValue = 0, duration = 500, ca
  * @param {function} callback - 动画完成回调
  */
 export const flipCard = (value, duration = 500, callback) => {
+  duration = motionDuration(duration);
   Animated.timing(value, {
     toValue: value._value === 0 ? 180 : 0,
     duration,

@@ -3,6 +3,7 @@
  * 用于显示文件处理进度，避免用户感觉UI卡顿
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React from 'react';
 import {
   View,
@@ -143,7 +144,7 @@ const ProcessingProgressModal = ({
     <Modal
       visible={visible}
       transparent={true}
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       statusBarTranslucent={true}
     >
       <View style={styles.overlay}>

@@ -13,22 +13,27 @@ import { useDispatch, useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import ScreenState, {resolveStateMessage} from '../../components/common/ScreenState';
 import {
   fetchFollowing,
   selectFollowing,
   selectFollowingPagination,
-  selectIsLoading,
-  selectError,
+  selectFollowingStatus,
+  selectFollowingError,
 } from '../../redux/slices/communitySlice';
 import useHideMainTabBar from './useHideMainTabBar';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const FollowingScreen = ({ route, navigation }) => {
   const { userId } = route.params || {};
   const dispatch = useDispatch();
   const following = useSelector(selectFollowing) || [];
   const pagination = useSelector(selectFollowingPagination) || {};
-  const isLoading = useSelector(selectIsLoading);
-  const error = useSelector(selectError);
+  const followingStatus = useSelector(selectFollowingStatus);
+  const isLoading =
+    Boolean(userId) &&
+    (followingStatus === 'idle' || followingStatus === 'loading');
+  const error = useSelector(selectFollowingError);
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
 
@@ -141,19 +146,39 @@ const FollowingScreen = ({ route, navigation }) => {
     </TouchableOpacity>
   );
 
-  const renderEmpty = () => (
-    <View style={styles.emptyWrap} testID="state.community.following.empty">
-      <Icon name="favorite-border" size={34} color={theme.colors?.textSecondary || '#8A99A8'} />
-      <Text style={[styles.emptyText, { color: theme.colors?.textSecondary || '#8A99A8' }]}>暂无关注对象</Text>
-      <TouchableOpacity
-        style={[styles.retryButton, { borderColor: `${theme.colors?.primary || '#2196F3'}66` }]}
-        onPress={handleRefresh}
-        testID="action.community.following.retryEmpty"
-      >
-        <Text style={[styles.retryButtonText, { color: theme.colors?.primary || '#2196F3' }]}>刷新</Text>
-      </TouchableOpacity>
-    </View>
-  );
+  const renderEmpty = () => {
+    if (isLoading) {
+      return (
+        <ScreenState
+          status="loading"
+          scope="community.following"
+          loadingText="加载关注列表..."
+          skeleton
+        />
+      );
+    }
+    if (error) {
+      return (
+        <ScreenState
+          status="error"
+          scope="community.following"
+          title="关注列表加载失败"
+          message={resolveStateMessage(error)}
+          onRetry={handleRefresh}
+        />
+      );
+    }
+    return (
+      <ScreenState
+        status="empty"
+        scope="community.following"
+        icon="favorite-border"
+        title="暂无关注对象"
+        actionLabel="刷新"
+        onAction={handleRefresh}
+      />
+    );
+  };
 
   const renderFooter = () => {
     if (!hasData) {return null;}
@@ -231,7 +256,7 @@ const FollowingScreen = ({ route, navigation }) => {
             tintColor={theme.colors?.primary || '#2196F3'}
           />
         )}
-        ListEmptyComponent={!isLoading ? renderEmpty : null}
+        ListEmptyComponent={renderEmpty}
         ListFooterComponent={renderFooter}
         onEndReached={handleLoadMore}
         onEndReachedThreshold={0.4}
@@ -332,28 +357,6 @@ const styles = StyleSheet.create({
   time: {
     fontSize: 12,
   },
-  emptyWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 26,
-  },
-  emptyText: {
-    marginTop: 8,
-    fontSize: 14,
-  },
-  retryButton: {
-    marginTop: 10,
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    backgroundColor: 'rgba(255,255,255,0.82)',
-  },
-  retryButtonText: {
-    fontWeight: '600',
-  },
   footerWrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -367,4 +370,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default FollowingScreen;
+export default withHorizontalSafeArea(FollowingScreen);

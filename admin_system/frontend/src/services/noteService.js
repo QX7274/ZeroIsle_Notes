@@ -103,14 +103,19 @@ export const getNoteVersions = async (id) => {
 
 // 恢复笔记到指定版本
 //
-// 后端**没有**恢复端点（主后端有 NoteVersionViewSet，但管理后台未接入写操作）。
-// 版本恢复会改写笔记正文，属高风险写操作，不应由前端拼接口模拟。
-// 因此明确抛错，让调用方提示"暂不支持"，而不是假装成功。
-export const restoreNoteVersion = async () => {
-  throw new Error(
-    "版本恢复暂未实现：后端缺少 restore 接口。" +
-      "该操作会改写笔记正文，需要服务端实现并做权限校验。"
-  );
+// 后端 `POST /content/notes/{id}/restore_version/` 与主后端
+// `NoteVersionViewSet.restore` 同一语义：改写笔记正文并生成新的当前版本，
+// 历史版本仍保留，可再次回退。
+export const restoreNoteVersion = async (id, versionId) => {
+  try {
+    const response = await api.post(`${BASE}${id}/restore_version/`, {
+      version_id: versionId,
+    });
+    return response.data;
+  } catch (error) {
+    console.error('恢复笔记版本错误:', error);
+    throw error;
+  }
 };
 
 // 获取笔记统计数据

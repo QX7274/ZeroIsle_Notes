@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React from 'react';
 import {
   View,
@@ -149,7 +150,7 @@ const FontSettings = ({ navigation }) => {
       <Modal
         visible={dialogState.visible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeDialog}
       >
         <View style={styles.dialogOverlay}>

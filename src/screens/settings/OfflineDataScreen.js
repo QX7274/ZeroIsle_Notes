@@ -1,6 +1,7 @@
 /**
  * 离线数据管理屏幕
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -560,7 +561,7 @@ const OfflineDataScreen = ({ navigation }) => {
   };
 
   const renderDialog = () => (
-    <Modal visible={dialogState.visible} transparent animationType="fade" onRequestClose={closeDialog}>
+    <Modal visible={dialogState.visible} transparent animationType={modalAnimationType('fade')} onRequestClose={closeDialog}>
       <View style={styles.dialogOverlay}>
         <View style={styles.dialogCard}>
           <View

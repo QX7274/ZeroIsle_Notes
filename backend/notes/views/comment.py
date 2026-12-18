@@ -11,6 +11,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from common.pagination import StandardResultsSetPagination
+from common.mongo_user import get_mongo_user, mongo_user_required_response
 from notes.mongodb_models import NoteComment, Note
 from notes.serializers import NoteCommentSerializer
 from notes.services.comment_service import CommentService
@@ -56,9 +57,16 @@ class NoteCommentViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        mongo_user = get_mongo_user(request)
+        if mongo_user is None:
+            return mongo_user_required_response()
+
         try:
             note = Note.objects.get(id=note_id)
-            comments = CommentService.get_comments_for_note(note, request.user)
+            # 无权查看时明确 403，不静默返回空列表（NA-EXT-01）。
+            if not CommentService.can_view_comments(mongo_user, note):
+                raise PermissionError("您没有权限查看此笔记的评论")
+            comments = CommentService.get_comments_for_note(note, mongo_user)
 
             # 分页
             page = self.paginate_queryset(comments)
@@ -93,9 +101,13 @@ class NoteCommentViewSet(viewsets.ViewSet):
 
     def retrieve(self, request, pk=None):
         """获取单个评论详情（使用CommentService）"""
+        mongo_user = get_mongo_user(request)
+        if mongo_user is None:
+            return mongo_user_required_response()
+
         try:
             comment = NoteComment.objects.get(id=pk, is_deleted=False)
-            if not CommentService.can_view_comments(request.user, comment.note):
+            if not CommentService.can_view_comments(mongo_user, comment.note):
                 raise PermissionError("您没有权限查看此评论")
 
             serializer = self.get_serializer(comment)
@@ -120,6 +132,10 @@ class NoteCommentViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
+        mongo_user = get_mongo_user(request)
+        if mongo_user is None:
+            return mongo_user_required_response()
+
         try:
             note = Note.objects.get(id=note_id)
             parent = None
@@ -128,7 +144,7 @@ class NoteCommentViewSet(viewsets.ViewSet):
 
             comment = CommentService.create_comment(
                 note=note,
-                user=request.user,
+                user=mongo_user,
                 content=content,
                 parent=parent,
                 request_meta=request.META
@@ -161,9 +177,12 @@ class NoteCommentViewSet(viewsets.ViewSet):
 
         try:
             comment = NoteComment.objects.get(id=pk, is_deleted=False)
+            mongo_user = get_mongo_user(request)
+            if mongo_user is None:
+                return mongo_user_required_response()
             updated_comment = CommentService.update_comment(
                 comment=comment,
-                user=request.user,
+                user=mongo_user,
                 content=content
             )
             serializer = self.get_serializer(updated_comment)
@@ -186,7 +205,10 @@ class NoteCommentViewSet(viewsets.ViewSet):
         """删除评论（软删除，使用CommentService）"""
         try:
             comment = NoteComment.objects.get(id=pk, is_deleted=False)
-            CommentService.delete_comment(comment, request.user)
+            mongo_user = get_mongo_user(request)
+            if mongo_user is None:
+                return mongo_user_required_response()
+            CommentService.delete_comment(comment, mongo_user)
             return Response(status=status.HTTP_204_NO_CONTENT)
         except NoteComment.DoesNotExist:
             return Response(
@@ -202,6 +224,60 @@ class NoteCommentViewSet(viewsets.ViewSet):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
+    @action(detail=False, methods=['get'])
+    def counts(self, request):
+        """批量获取笔记评论数（NA-EXT-08）。
+
+        GET /notes/comments/counts/?note_ids=<uuid>,<uuid>
+        只返回当前用户有权查看的笔记，未授权/不存在的 id 不返回，避免泄露存在性。
+        """
+        raw_ids = request.query_params.get('note_ids') or ''
+        note_ids = []
+        for value in str(raw_ids).split(','):
+            value = value.strip()
+            if value and value not in note_ids:
+                note_ids.append(value)
+        if not note_ids:
+            return Response(
+                {"detail": "缺少note_ids参数"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        if len(note_ids) > 100:
+            return Response(
+                {"detail": "单次最多查询100条笔记"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        mongo_user = get_mongo_user(request)
+        if mongo_user is None:
+            return mongo_user_required_response()
+
+        try:
+            notes = list(Note.objects(id__in=note_ids, is_deleted=False))
+        except Exception:
+            return Response(
+                {"detail": "笔记ID格式不正确"},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        visible_notes = [
+            note for note in notes
+            if CommentService.can_view_comments(mongo_user, note)
+        ]
+        counts = {str(note.id): 0 for note in visible_notes}
+        if visible_notes:
+            # only('note') 后不再访问 comment.note（会逐条解引用），从 _data 取 DBRef。
+            comments = NoteComment.objects(
+                note__in=visible_notes, is_deleted=False
+            ).only('note')
+            for comment in comments:
+                ref = getattr(comment, '_data', {}).get('note')
+                key = str(getattr(ref, 'id', ref))
+                if key in counts:
+                    counts[key] += 1
+
+        return Response({"counts": counts})
+
     @action(detail=True, methods=['post'])
     def reply(self, request, pk=None):
         """回复评论（使用CommentService）"""
@@ -214,10 +290,13 @@ class NoteCommentViewSet(viewsets.ViewSet):
 
         try:
             parent_comment = NoteComment.objects.get(id=pk, is_deleted=False)
+            mongo_user = get_mongo_user(request)
+            if mongo_user is None:
+                return mongo_user_required_response()
 
             reply = CommentService.create_comment(
                 note=parent_comment.note,
-                user=request.user,
+                user=mongo_user,
                 content=content,
                 parent=parent_comment,
                 request_meta=request.META
@@ -241,7 +320,10 @@ class NoteCommentViewSet(viewsets.ViewSet):
     def my_comments(self, request):
         """获取我的评论（使用CommentService，支持分页）"""
         try:
-            comments = CommentService.get_user_comments(request.user)
+            mongo_user = get_mongo_user(request)
+            if mongo_user is None:
+                return mongo_user_required_response()
+            comments = CommentService.get_user_comments(mongo_user)
 
             # 分页
             page = self.paginate_queryset(comments)
@@ -263,9 +345,12 @@ class NoteCommentViewSet(viewsets.ViewSet):
         """点赞评论"""
         try:
             comment = NoteComment.objects.get(id=pk, is_deleted=False)
+            mongo_user = get_mongo_user(request)
+            if mongo_user is None:
+                return mongo_user_required_response()
 
             # 检查是否有权查看
-            if not CommentService.can_view_comments(request.user, comment.note):
+            if not CommentService.can_view_comments(mongo_user, comment.note):
                 raise PermissionError("您没有权限与此评论互动")
 
             CommentService.like_comment(comment)
@@ -280,9 +365,12 @@ class NoteCommentViewSet(viewsets.ViewSet):
         """取消点赞评论"""
         try:
             comment = NoteComment.objects.get(id=pk, is_deleted=False)
+            mongo_user = get_mongo_user(request)
+            if mongo_user is None:
+                return mongo_user_required_response()
 
             # 检查是否有权查看
-            if not CommentService.can_view_comments(request.user, comment.note):
+            if not CommentService.can_view_comments(mongo_user, comment.note):
                 raise PermissionError("您没有权限与此评论互动")
 
             CommentService.unlike_comment(comment)

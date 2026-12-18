@@ -1,12 +1,22 @@
 /**
- * 分类选择器组件
- * 用于选择分类的对话框
+ * 分类选择器组件（NA-ORG-07）
+ *
+ * 历史缺陷：此前从 `../common` 导入的是「全局 Redux Modal」（只认 uiSlice 的
+ * modal.visible，不接收 visible/title/children），所以这个选择器实际渲染的是
+ * 一个与调用方无关的弹窗，分类项永远不可见。这里改为自管 RN Modal。
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React from 'react';
-import { View, FlatList, TouchableOpacity, StyleSheet } from 'react-native';
+import {
+  View,
+  FlatList,
+  TouchableOpacity,
+  StyleSheet,
+  Modal as RNModal,
+  TouchableWithoutFeedback,
+} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { Modal } from '../common';
 import { Text } from '../common/Typography';
 import { useTheme } from '../../context/ThemeContext';
 
@@ -30,57 +40,50 @@ const CategoryPicker = ({
   const { colors } = useTheme();
   const styles = getStyles(colors);
 
-  // 渲染单个分类项
   const renderCategoryItem = ({ item }) => {
-    const isSelected = selectedId === item.id;
+    const itemId = item && (item.id || item._id);
+    const isSelected = selectedId != null && String(selectedId) === String(itemId);
 
     return (
       <TouchableOpacity
-        style={[
-          styles.categoryItem,
-          isSelected && styles.categoryItemSelected,
-        ]}
-        onPress={() => onSelect && onSelect(item.id)}
+        style={[styles.categoryItem, isSelected && styles.categoryItemSelected]}
+        onPress={() => onSelect && onSelect(itemId)}
+        accessibilityRole="button"
+        accessibilityState={{ selected: isSelected }}
+        accessibilityLabel={`选择分类 ${item.name || ''}`}
+        testID={`item.categoryPicker.${itemId}`}
       >
-        {/* 分类图标 */}
         <View
           style={[
             styles.iconContainer,
             { backgroundColor: `${item.color || colors.primary}20` },
           ]}
         >
-          <Icon
-            name={item.icon || 'folder'}
-            size={20}
-            color={item.color || colors.primary}
-          />
+          <Icon name={item.icon || 'folder'} size={20} color={item.color || colors.primary} />
         </View>
 
-        {/* 分类信息 */}
         <View style={styles.infoContainer}>
           <Text style={styles.name} numberOfLines={1}>
             {item.name}
           </Text>
-          {item.description && (
+          {item.description ? (
             <Text style={styles.description} numberOfLines={1}>
               {item.description}
             </Text>
-          )}
+          ) : null}
         </View>
 
-        {/* 选中指示器 */}
-        {isSelected && (
-          <Icon name="check-circle" size={24} color={colors.primary} />
-        )}
+        {isSelected ? <Icon name="check-circle" size={24} color={colors.primary} /> : null}
       </TouchableOpacity>
     );
   };
 
-  // 渲染"无"选项
   const renderNoneOption = () => {
-    if (!allowNone) {return null;}
+    if (!allowNone) {
+      return null;
+    }
 
-    const isSelected = selectedId === null;
+    const isSelected = selectedId == null;
 
     return (
       <TouchableOpacity
@@ -90,6 +93,10 @@ const CategoryPicker = ({
           styles.noneOption,
         ]}
         onPress={() => onSelect && onSelect(null)}
+        accessibilityRole="button"
+        accessibilityState={{ selected: isSelected }}
+        accessibilityLabel="选择无分类"
+        testID="item.categoryPicker.none"
       >
         <View style={[styles.iconContainer, { backgroundColor: colors.border }]}>
           <Icon name="block" size={20} color={colors.textSecondary} />
@@ -100,43 +107,79 @@ const CategoryPicker = ({
           <Text style={styles.description}>不选择任何分类</Text>
         </View>
 
-        {isSelected && (
-          <Icon name="check-circle" size={24} color={colors.primary} />
-        )}
+        {isSelected ? <Icon name="check-circle" size={24} color={colors.primary} /> : null}
       </TouchableOpacity>
     );
   };
 
   return (
-    <Modal
-      visible={visible}
-      onClose={onCancel}
-      title="选择分类"
-      maxHeight={500}
+    <RNModal
+      visible={Boolean(visible)}
+      transparent
+      animationType={modalAnimationType('fade')}
+      onRequestClose={onCancel}
     >
-      <View style={styles.container}>
-        <FlatList
-          data={categories}
-          renderItem={renderCategoryItem}
-          keyExtractor={(item) => item.id || item._id}
-          ListHeaderComponent={renderNoneOption}
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={styles.listContent}
-        />
-      </View>
-    </Modal>
+      <TouchableWithoutFeedback onPress={onCancel}>
+        <View style={styles.overlay}>
+          <TouchableWithoutFeedback onPress={event => event.stopPropagation()}>
+            <View style={[styles.card, { backgroundColor: colors.card || colors.background }]}>
+              <View style={styles.header}>
+                <Text style={styles.title}>选择分类</Text>
+                <TouchableOpacity
+                  onPress={onCancel}
+                  accessibilityRole="button"
+                  accessibilityLabel="关闭分类选择"
+                  testID="action.categoryPicker.close"
+                >
+                  <Icon name="close" size={24} color={colors.text} />
+                </TouchableOpacity>
+              </View>
+
+              <FlatList
+                data={Array.isArray(categories) ? categories : []}
+                renderItem={renderCategoryItem}
+                keyExtractor={item => String((item && (item.id || item._id)) || item?.name || '')}
+                ListHeaderComponent={renderNoneOption}
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={styles.listContent}
+                ListEmptyComponent={
+                  <View style={styles.empty}>
+                    <Text style={styles.description}>还没有分类</Text>
+                  </View>
+                }
+              />
+            </View>
+          </TouchableWithoutFeedback>
+        </View>
+      </TouchableWithoutFeedback>
+    </RNModal>
   );
 };
 
-const getStyles = (colors) =>
+const getStyles = colors =>
   StyleSheet.create({
-    container: {
+    overlay: {
       flex: 1,
-      maxHeight: 400,
+      backgroundColor: 'rgba(0, 0, 0, 0.45)',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: 24,
     },
-    listContent: {
-      paddingVertical: 8,
+    card: {
+      width: '100%',
+      maxWidth: 460,
+      maxHeight: '70%',
+      borderRadius: 14,
+      padding: 16,
     },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: 8,
+    },
+    title: { fontSize: 18, fontWeight: '700', color: colors.text },
+    listContent: { paddingVertical: 4 },
     categoryItem: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -145,9 +188,7 @@ const getStyles = (colors) =>
       marginVertical: 4,
       backgroundColor: colors.background,
     },
-    categoryItemSelected: {
-      backgroundColor: colors.primaryLight,
-    },
+    categoryItemSelected: { backgroundColor: colors.primaryLight || `${colors.primary}18` },
     noneOption: {
       marginBottom: 12,
       borderBottomWidth: 1,
@@ -162,24 +203,10 @@ const getStyles = (colors) =>
       justifyContent: 'center',
       marginRight: 12,
     },
-    infoContainer: {
-      flex: 1,
-    },
-    name: {
-      fontSize: 15,
-      fontWeight: '500',
-      color: colors.text,
-      marginBottom: 2,
-    },
-    description: {
-      fontSize: 13,
-      color: colors.textSecondary,
-    },
+    infoContainer: { flex: 1 },
+    name: { fontSize: 15, fontWeight: '500', color: colors.text, marginBottom: 2 },
+    description: { fontSize: 13, color: colors.textSecondary },
+    empty: { paddingVertical: 24, alignItems: 'center' },
   });
 
 export default CategoryPicker;
-
-
-
-
-

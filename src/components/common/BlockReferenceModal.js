@@ -1,8 +1,10 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import { View, Modal, TextInput, FlatList, TouchableOpacity, StyleSheet } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { Text } from './Typography';
 import realmService from '../../services/database/realmService';
+import { buildBlockIndex } from '../../utils/markdownBlockUtils';
 
 const BlockReferenceModal = ({ visible, onClose, onSelectBlock }) => {
   const { theme } = useTheme();
@@ -11,24 +13,33 @@ const BlockReferenceModal = ({ visible, onClose, onSelectBlock }) => {
   const [results, setResults] = useState([]);
 
   useEffect(() => {
+    if (!visible) {
+      setResults([]);
+      setQuery('');
+      return;
+    }
     if (query.length > 2) {
       const searchBlocks = async () => {
         const realm = await realmService.getRealm();
         const allNotes = realm.objects('Note');
         const searchResults = [];
+        const normalizedQuery = query.toLowerCase();
 
         allNotes.forEach(note => {
-          if (note.content) {
-            const lines = note.content.split('\n');
-            lines.forEach(line => {
-              const blockIdMatch = line.match(/\^([a-zA-Z0-9]+)$/);
-              if (blockIdMatch && line.toLowerCase().includes(query.toLowerCase())) {
-                const blockId = blockIdMatch[1];
-                const content = line.replace(/\s\^([a-zA-Z0-9]+)$/, '').trim();
-                searchResults.push({ id: blockId, content, noteTitle: note.title });
-              }
-            });
+          if (!note.content) {
+            return;
           }
+          // NA-EDIT-04：块索引由正文派生，不依赖 ^id 标记，旧标记仍兼容。
+          buildBlockIndex(note.content, String(note._id)).forEach(block => {
+            if (block.content.toLowerCase().includes(normalizedQuery)) {
+              searchResults.push({
+                id: block.id,
+                noteId: String(note._id),
+                content: block.content,
+                noteTitle: note.title,
+              });
+            }
+          });
         });
         setResults(searchResults);
       };
@@ -36,32 +47,44 @@ const BlockReferenceModal = ({ visible, onClose, onSelectBlock }) => {
     } else {
       setResults([]);
     }
-  }, [query]);
+  }, [query, visible]);
 
   const renderItem = ({ item }) => (
-    <TouchableOpacity style={styles.resultItem} onPress={() => onSelectBlock(item.id)}>
+    <TouchableOpacity
+      style={styles.resultItem}
+      onPress={() => onSelectBlock(item.id)}
+      accessibilityRole="button"
+      accessibilityLabel={`引用块 ${item.content}`}
+      testID={`item.blockReference.${item.noteId}.${item.id}`}
+    >
       <Text style={styles.resultContent}>{item.content}</Text>
-      <Text style={styles.resultNoteTitle}>in: {item.noteTitle}</Text>
+      <Text style={styles.resultNoteTitle}>来自：{item.noteTitle}</Text>
     </TouchableOpacity>
   );
 
   return (
-    <Modal visible={visible} transparent={true} animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent={true} animationType={modalAnimationType('slide')} onRequestClose={onClose}>
       <View style={styles.modalContainer}>
         <View style={[styles.modalContent, { backgroundColor: theme.colors.card }]}>
           <TextInput
             style={styles.searchInput}
-            placeholder="Search for a block..."
+            placeholder="搜索要引用的段落..."
             placeholderTextColor={theme.colors.textSecondary}
             value={query}
             onChangeText={setQuery}
             autoFocus
+            accessibilityLabel="搜索块引用"
+            testID="input.blockReference.search"
           />
           <FlatList
             data={results}
             renderItem={renderItem}
-            keyExtractor={(item) => item.id}
-            ListEmptyComponent={<Text style={styles.emptyText}>No blocks found.</Text>}
+            keyExtractor={(item) => `${item.noteId}-${item.id}`}
+            ListEmptyComponent={
+              <Text style={styles.emptyText} testID="state.blockReference.empty">
+                没有找到可引用的段落。
+              </Text>
+            }
           />
         </View>
       </View>

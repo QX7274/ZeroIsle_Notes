@@ -5,12 +5,14 @@
 
 from rest_framework import viewsets, permissions, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from django.contrib.auth import get_user_model
 from users.models import ThirdPartyAccount
 from users.serializers import ThirdPartyAccountSerializer
 from users.permissions import IsOwnerOrAdmin
 from users.services.auth_service import AuthService
+from common.mongo_user import get_mongo_user, mongo_user_required_response
 
 User = get_user_model()
 
@@ -23,6 +25,10 @@ class ThirdPartyAuthViewSet(viewsets.ModelViewSet):
     queryset = None
     serializer_class = ThirdPartyAccountSerializer
     permission_classes = [permissions.IsAuthenticated, IsOwnerOrAdmin]
+    # ThirdPartyAccount.id 是 UUID 主键；DRF 默认用 Django 的 pk 查询，
+    # 对 mongoengine QuerySet 会抛 InvalidQueryError。
+    lookup_field = 'id'
+    lookup_url_kwarg = 'pk'
 
     def get_queryset(self):
         """根据用户角色过滤查询集"""
@@ -30,19 +36,55 @@ class ThirdPartyAuthViewSet(viewsets.ModelViewSet):
         # 管理员可以查看所有第三方账号
         if user.is_staff or user.is_superuser:
             return ThirdPartyAccount.objects.all()
-        # 普通用户只能查看自己的第三方账号
-        return ThirdPartyAccount.objects.filter(user=user)
+        # 普通用户只能查看自己的第三方账号（request.user 是 Django User，
+        # 必须解析成 MongoUser 才能匹配 mongoengine ReferenceField）
+        mongo_user = get_mongo_user(self.request)
+        if not mongo_user:
+            return ThirdPartyAccount.objects.none()
+        return ThirdPartyAccount.objects.filter(user=mongo_user)
 
     def perform_create(self, serializer):
         """创建时自动关联当前用户"""
-        serializer.save(user=self.request.user)
+        mongo_user = get_mongo_user(self.request)
+        if not mongo_user:
+            raise PermissionDenied('用户未认证或未找到')
+        serializer.save(user=mongo_user)
 
     @action(detail=False, methods=['get'])
     def my_accounts(self, request):
         """获取当前用户的所有第三方账号"""
-        accounts = ThirdPartyAccount.objects.filter(user=request.user)
+        mongo_user = get_mongo_user(request)
+        if not mongo_user:
+            return mongo_user_required_response()
+        accounts = ThirdPartyAccount.objects.filter(user=mongo_user)
         serializer = self.get_serializer(accounts, many=True)
         return Response(serializer.data)
+
+    @action(detail=False, methods=['post'], url_path='unbind')
+    def unbind_current(self, request):
+        """按 provider 解绑当前用户的第三方账号（AUD-G-006）。
+
+        前端只知道自己绑没绑 QQ/微信，并不知道绑定记录主键；
+        原接口只支持 DELETE /auth/third-party/{pk}/unbind/，导致解绑必失败。
+        """
+        provider = str(request.data.get('provider') or '').strip().lower()
+        if provider not in ('qq', 'wechat'):
+            return Response(
+                {'error': 'provider 参数无效（仅支持 qq / wechat）'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        mongo_user = get_mongo_user(request)
+        if not mongo_user:
+            return mongo_user_required_response()
+
+        account = ThirdPartyAccount.objects(user=mongo_user, provider=provider).first()
+        if not account:
+            return Response(
+                {'error': '未找到绑定记录'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        account.delete()
+        return Response({'status': '账号已解绑'})
 
     @action(detail=False, methods=['post'])
     def login(self, request):

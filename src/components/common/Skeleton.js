@@ -15,6 +15,7 @@
 import React, { useRef, useEffect } from 'react';
 import { View, StyleSheet, Animated, Easing, Dimensions } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
+import { useReduceMotion } from '../../hooks/useReduceMotion';
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
@@ -36,9 +37,10 @@ export const SkeletonBlock = ({
   animated = true,
 }) => {
   const shimmer = useRef(new Animated.Value(0)).current;
+  const { isReduceMotionEnabled } = useReduceMotion();
 
   useEffect(() => {
-    if (!animated) {return;}
+    if (!animated || isReduceMotionEnabled) {return;}
 
     const loop = Animated.loop(
       Animated.timing(shimmer, {
@@ -50,7 +52,7 @@ export const SkeletonBlock = ({
     );
     loop.start();
     return () => loop.stop();
-  }, [shimmer, animated]);
+  }, [shimmer, animated, isReduceMotionEnabled]);
 
   const translateX = shimmer.interpolate({
     inputRange: [0, 1],

@@ -31,7 +31,7 @@ export const storage = {
           realm.create('StorageItem', {
             key: safeKey,
             value: JSON.stringify(value),
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }

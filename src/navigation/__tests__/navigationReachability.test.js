@@ -36,10 +36,16 @@ const collectSourceFiles = (dir) => {
 
 const registeredRouteNames = () => {
   const names = new Set();
-  for (const entry of fs.readdirSync(NAV_DIR)) {
-    if (!entry.endsWith('.js') || entry === 'navigationRef.js') {
-      continue;
-    }
+  // AUD-G-014：只扫描真实被 App 渲染的导航器，避免未挂载文件里的路由
+  // 把「实际不可达」的路由伪装成已注册。
+  const renderedNavigators = [
+    'AppNavigator.js',
+    'AuthNavigator.js',
+    'SettingsNavigator.js',
+    'ReminderNavigator.js',
+    'GroupsNavigator.js',
+  ];
+  for (const entry of renderedNavigators) {
     const source = readFile(path.join(NAV_DIR, entry));
     const matcher = /name="([A-Za-z_][A-Za-z0-9_]*)"/g;
     let match = matcher.exec(source);
@@ -70,16 +76,28 @@ const literalNavigateTargets = () => {
 describe('导航可达性（RISK-NAV-001）', () => {
   it('未被渲染的 MainNavigator 不得回归', () => {
     expect(fs.existsSync(path.join(NAV_DIR, 'MainNavigator.js'))).toBe(false);
+    // AUD-G-014：知识库路由已由 SettingsNavigator 登记，孤儿 KnowledgeNavigator 已删除。
+    expect(fs.existsSync(path.join(NAV_DIR, 'KnowledgeNavigator.js'))).toBe(false);
 
     const barrel = readFile(path.join(NAV_DIR, 'index.js'));
-    expect(barrel).not.toMatch(/MainNavigator/);
+    expect(barrel).not.toMatch(/MainNavigator|KnowledgeNavigator/);
   });
 
   it('AppNavigator 必须登记关键笔记路由', () => {
     const appNavigator = readFile(path.join(NAV_DIR, 'AppNavigator.js'));
-    for (const routeName of ['Home', 'NoteEditor', 'NoteList', 'TagNotes', 'FluidPagedNote', 'CardNote']) {
+    for (const routeName of ['Home', 'NoteEditor', 'NoteList', 'TagNotes', 'FluidPagedNote', 'CardNote', 'Search', 'NoteComments']) {
       expect(appNavigator).toContain(`name="${routeName}"`);
     }
+  });
+
+  it('NA-SEARCH-07：搜索首页有可达入口', () => {
+    const appNavigator = readFile(path.join(NAV_DIR, 'AppNavigator.js'));
+    expect(appNavigator).toContain('SearchScreen');
+    expect(appNavigator).toContain('component={SearchScreen}');
+
+    const home = readFile(path.resolve(SRC_DIR, 'screens/common/HomeScreen.js'));
+    expect(home).toContain('testID="entry.home.search"');
+    expect(home).toContain("guardQuickNavigate('Search')");
   });
 
   it('字面量 navigate 目标必须能在导航器中找到同名路由', () => {

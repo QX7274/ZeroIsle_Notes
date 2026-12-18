@@ -3,13 +3,19 @@
  */
 
 import realmService from '../database/realmService';
+import {
+  buildCanvasRecord,
+  canvasFromRecord,
+} from '../canvas/canvasRecord';
 import { logService } from '../../utils/logService';
 
 class InfiniteCanvasStorage {
   constructor() {
     this.initialized = false;
     this.initializationPromise = null;
-    this.collectionName = 'infinite_canvas';
+    // 运行时 Realm 注册的是 canvases（CanvasCollectionSchema），
+    // 不是 models/InfiniteCanvas.js 里的 InfiniteCanvas。
+    this.collectionName = 'canvases';
   }
 
   /**
@@ -57,30 +63,27 @@ class InfiniteCanvasStorage {
         await this.initialize();
       }
 
-      if (!canvasData || !canvasData.id) {
+      if (!canvasData || (!canvasData.id && !canvasData._id)) {
         throw new Error('画布数据无效：缺少ID');
       }
 
-      // 准备保存的数据
-      const saveData = {
-        _id: canvasData._id || canvasData.id,
-        id: canvasData.id,
-        title: canvasData.title || '无标题画布',
-        type: 'canvas',
-        canvasStyle: canvasData.canvasStyle || 'white',
-        scale: canvasData.scale || 1,
-        translateX: canvasData.translateX || 0,
-        translateY: canvasData.translateY || 0,
-        paths: canvasData.paths || [],
-        images: canvasData.images || [],
-        created_at: canvasData.created_at || new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-      };
+      const canvasId = String(canvasData.id || canvasData._id);
 
-      // 使用realmService保存数据
-      await realmService.saveData(this.collectionName, saveData);
+      // 旧版 canvasService 只写 elements、不写 created_at；更新时先读旧记录，
+      // 避免把 created_at 重置成当前时间。
+      let existing = null;
+      try {
+        existing = canvasFromRecord(
+          await realmService.findById(this.collectionName, canvasId),
+        );
+      } catch (readError) {
+        console.warn('读取旧画布记录失败，按新建处理:', readError?.message || readError);
+      }
 
-      console.log('画布保存成功:', saveData.title);
+      const record = buildCanvasRecord(canvasData, existing);
+      await realmService.create(this.collectionName, record);
+
+      console.log('画布保存成功:', record.title);
       return true;
     } catch (error) {
       console.error('保存画布失败:', error);
@@ -104,7 +107,9 @@ class InfiniteCanvasStorage {
         throw new Error('画布ID不能为空');
       }
 
-      const canvas = await realmService.getData(this.collectionName, canvasId);
+      const canvas = canvasFromRecord(
+        await realmService.findById(this.collectionName, String(canvasId)),
+      );
 
       if (canvas) {
         console.log('获取画布成功:', canvas.title);
@@ -130,14 +135,20 @@ class InfiniteCanvasStorage {
         await this.initialize();
       }
 
-      const canvases = await realmService.getAllData(this.collectionName);
+      const records = await realmService.find(
+        this.collectionName,
+        { is_deleted: false },
+        { sort: { field: 'updated_at', ascending: false } },
+      );
 
-      // 按更新时间排序
-      const sortedCanvases = canvases.sort((a, b) => {
-        const timeA = new Date(a.updated_at || a.created_at || 0);
-        const timeB = new Date(b.updated_at || b.created_at || 0);
-        return timeB - timeA;
-      });
+      // 按更新时间排序（find 已下推排序，这里保留 JS 兜底以兼容旧 mock/实现）
+      const sortedCanvases = records
+        .map(canvasFromRecord)
+        .sort((a, b) => {
+          const timeA = new Date(a.updated_at || a.created_at || 0);
+          const timeB = new Date(b.updated_at || b.created_at || 0);
+          return timeB - timeA;
+        });
 
       console.log(`获取到 ${sortedCanvases.length} 个画布`);
       return sortedCanvases;
@@ -163,7 +174,7 @@ class InfiniteCanvasStorage {
         throw new Error('画布ID不能为空');
       }
 
-      await realmService.deleteData(this.collectionName, canvasId);
+      await realmService.deleteById(this.collectionName, String(canvasId));
 
       console.log('画布删除成功:', canvasId);
       return true;
@@ -190,10 +201,25 @@ class InfiniteCanvasStorage {
         throw new Error('画布ID和更新数据不能为空');
       }
 
-      // 添加更新时间
-      updateData.updated_at = new Date().toISOString();
+      const id = String(canvasId);
+      const existing = canvasFromRecord(
+        await realmService.findById(this.collectionName, id),
+      );
 
-      await realmService.updateData(this.collectionName, canvasId, updateData);
+      if (!existing) {
+        throw new Error(`画布不存在：${canvasId}`);
+      }
+
+      // 合并更新，保留旧记录里的 elements/paths/created_at 等未显式传入的字段。
+      const merged = {
+        ...existing,
+        ...updateData,
+        id,
+        _id: id,
+      };
+      const record = buildCanvasRecord(merged, existing);
+
+      await realmService.update(this.collectionName, id, record);
 
       console.log('画布更新成功:', canvasId);
       return true;
@@ -214,7 +240,10 @@ class InfiniteCanvasStorage {
         await this.initialize();
       }
 
-      await realmService.clearCollection(this.collectionName);
+      const records = await realmService.find(this.collectionName);
+      for (const record of records) {
+        await realmService.deleteById(this.collectionName, record._id);
+      }
 
       console.log('所有画布数据已清空');
       return true;

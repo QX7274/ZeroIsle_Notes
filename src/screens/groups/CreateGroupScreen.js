@@ -3,19 +3,22 @@
  */
 import React from 'react';
 import { View, StyleSheet, Text } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import CreateGroup from '../../components/groups/CreateGroup';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { COLORS } from '../../utils/constants/colors';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const CreateGroupScreen = () => {
+  const insets = useSafeAreaInsets();
   const navigation = useNavigation();
 
   return (
     <View style={styles.container} testID="state.group.createScreen.state.ready">
       <View testID="state.group.createScreen.visibility.visible" />
       <View testID="panel.group.createScreen.wrapper.visible" />
-      <View style={styles.headerBar}>
+      <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, 12) }]}>
         <ScreenHeaderBackButton
           onPress={() => navigation.goBack()}
           testID="action.group.createScreen.back"
@@ -70,4 +73,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default CreateGroupScreen;
+export default withHorizontalSafeArea(CreateGroupScreen);

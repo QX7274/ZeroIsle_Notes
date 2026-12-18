@@ -20,6 +20,7 @@ export const toFrontendTag = (tag) => {
       id: tag._id,
       name: tag.name || '',
       color: tag.color,
+      parentId: tag.parent_id || null,
       count: tag.count || 0,
       isDeleted: tag.is_deleted || false,
       isSynced: tag.is_synced || false,
@@ -73,6 +74,7 @@ export const createTag = async (tagData, userId) => {
       _id: tagId,
       name: tagData.name || '',
       color: tagData.color,
+      parent_id: tagData.parent || tagData.parent_id || null,
       count: tagData.count || 0,
       is_deleted: false,
       is_synced: false,
@@ -125,6 +127,8 @@ export const updateTag = async (tagId, tagData) => {
     realm.write(() => {
       if (tagData.name !== undefined) {tag.name = tagData.name;}
       if (tagData.color !== undefined) {tag.color = tagData.color;}
+      if (tagData.parent !== undefined) {tag.parent_id = tagData.parent;}
+      if (tagData.parent_id !== undefined) {tag.parent_id = tagData.parent_id;}
       if (tagData.count !== undefined) {tag.count = tagData.count;}
 
       // 更新时间
@@ -295,6 +299,14 @@ export const findOrCreateTag = async (name, userId, options = {}) => {
     let tag = tags.length > 0 ? tags[0] : null;
     let isNew = false;
 
+    if (tag && options.parent_id !== undefined && tag.parent_id !== options.parent_id) {
+      // 服务端已有层级、本地记录刚同步时补齐 parent_id（不新建重复标签）。
+      realm.write(() => {
+        tag.parent_id = options.parent_id;
+        tag.is_synced = true;
+      });
+    }
+
     if (!tag) {
       // 创建新标签
       const now = new Date();
@@ -305,6 +317,7 @@ export const findOrCreateTag = async (name, userId, options = {}) => {
           _id: tagId,
           name: name,
           color: options.color || '#2196F3',
+          parent_id: options.parent_id || options.parent || null,
           count: 0,
           is_deleted: false,
           is_synced: false,

@@ -51,12 +51,25 @@ class VersionService:
     def create_version(note, user, description, is_auto_save=False):
         """
         创建新版本
+
+        自动保存版本按内容去重：与最近一个未删除版本完全相同（标题+正文）时不重复
+        记录，避免客户端每次自动保存/多端轮询都堆出内容相同的版本。
+        显式创建（is_auto_save=False）保持原语义，用户主动要求就记录。
         """
         if not VersionService.can_manage_versions(user, note):
             raise PermissionError("您没有权限创建版本")
 
+        if is_auto_save:
+            latest = (
+                NoteVersion.objects(note=note, is_deleted=False)
+                .order_by('-version_number')
+                .first()
+            )
+            if latest and latest.title == note.title and latest.content == note.content:
+                return latest
+
         version_number = VersionService.get_next_version_number(note)
-        
+
         new_version = NoteVersion(
             note=note,
             user=user,

@@ -5,6 +5,7 @@
 import { createSlice, createAsyncThunk } from '@reduxjs/toolkit';
 import personalActivityDb from '../../services/local/personalActivityDb';
 import personalActivityApi from '../../services/api/personalActivityApi';
+import networkErrorService from '../../services/networkErrorService';
 
 const normalizeActivityListPayload = (payload) => {
   if (Array.isArray(payload?.data?.activities)) {
@@ -57,6 +58,11 @@ export const fetchActivities = createAsyncThunk(
       const response = await personalActivityApi.getActivities({ page: 1, page_size: 100 });
       return normalizeActivityListPayload(response);
     } catch (error) {
+      // AUD-E-010：只有离线/网络错误才回退本地；
+      // 401/400/500 必须 reject，否则页面显示“成功”但数据永不同步。
+      if (!networkErrorService.isNetworkError(error)) {
+        return rejectWithValue(error.message || '获取个人动态失败');
+      }
       try {
         const activities = await personalActivityDb.getActivities();
         return activities;
@@ -76,6 +82,9 @@ export const createActivity = createAsyncThunk(
       const refreshed = await personalActivityApi.getActivities({ page: 1, page_size: 100 });
       return normalizeActivityListPayload(refreshed);
     } catch (error) {
+      if (!networkErrorService.isNetworkError(error)) {
+        return rejectWithValue(error.message || '创建动态失败');
+      }
       try {
         const updatedActivities = await personalActivityDb.saveActivity(activityData);
         return updatedActivities;
@@ -95,6 +104,9 @@ export const updateActivity = createAsyncThunk(
       const refreshed = await personalActivityApi.getActivities({ page: 1, page_size: 100 });
       return normalizeActivityListPayload(refreshed);
     } catch (error) {
+      if (!networkErrorService.isNetworkError(error)) {
+        return rejectWithValue(error.message || '更新动态失败');
+      }
       try {
         const updatedActivities = await personalActivityDb.saveActivity({ ...data, _id: id });
         return updatedActivities;
@@ -114,6 +126,9 @@ export const deleteActivity = createAsyncThunk(
       dispatch(fetchRecycledItems()); // Refresh recycle bin
       return normalizeActivityListPayload(refreshed);
     } catch (error) {
+      if (!networkErrorService.isNetworkError(error)) {
+        return rejectWithValue(error.message || '删除动态失败');
+      }
       try {
         const updatedActivities = await personalActivityDb.deleteActivity(id);
         dispatch(fetchRecycledItems()); // Refresh recycle bin

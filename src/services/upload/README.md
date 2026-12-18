@@ -1,81 +1,46 @@
-# 上传服务
+# 上传服务（已废弃）
 
-本目录包含零屿笔记应用的上传服务，用于提供数据和文件上传功能。
+> 本目录的 `uploadService` 已废弃。历史实现把数据 POST 到后端不存在的 `/upload`、`/{collection}/{recordId}/upload`，线上只会 404。为避免「调用看似成功、实际没有上传」，`uploadData`、`uploadFile`、`processUploadQueue` 现在一律显式抛错。
 
 ## 文件列表
 
-- **uploadService.js**: 上传服务，提供数据和文件上传功能
-- **index.js**: 上传服务索引
+- **uploadService.js**：废弃的旧上传服务，仅保留方法名以兼容潜在调用方；上传类方法抛错。
+- **index.js**：上传服务索引。
 
-## 功能说明
+## 当前行为
 
-上传服务提供以下功能：
+| 方法 | 行为 |
+|---|---|
+| `uploadData()` | 抛出「已废弃」错误，不再提供数据上传 |
+| `uploadFile()` | 抛出「已废弃」错误，不再提供文件上传 |
+| `processUploadQueue()` | 抛出「已废弃」错误 |
+| `getUploadQueue()` | 返回空数组（不再持久化上传队列） |
+| `clearUploadQueue()` | 返回 `true` |
+| `removeFromUploadQueue()` | 返回 `false` |
 
-1. **数据上传**: 将本地数据上传到服务器
-2. **文件上传**: 将本地文件上传到服务器
-3. **上传队列管理**: 管理上传队列，支持离线添加、在线上传
-4. **上传进度跟踪**: 跟踪文件上传进度
-5. **上传错误处理**: 处理上传过程中的错误，支持重试机制
+本服务**不提供**离线上传队列、进度回调或失败自动重试；旧 README 对这些能力的描述与代码不符，已删除。
 
-## 使用方法
+## 真实上传入口
+
+请使用 `src/services/files/chunkedUploadService.js` 的分片上传链路：
 
 ```javascript
-import { uploadService } from '../services/upload';
+import chunkedUploadService from '../services/files/chunkedUploadService';
 
-// 上传数据
-uploadService.uploadData('notes', '123', { title: '测试笔记', content: '内容' }, true).then(result => {
-  if (result.success) {
-    console.log('数据上传成功');
-  } else {
-    console.log('数据上传失败:', result.message);
-  }
-});
-
-// 上传文件
-uploadService.uploadFile('/path/to/file.jpg', 'notes', '123', { type: 'image' }, progress => {
-  console.log(`上传进度: ${progress}%`);
-}).then(result => {
-  if (result.success) {
-    console.log('文件上传成功');
-  } else {
-    console.log('文件上传失败:', result.message);
-  }
-});
-
-// 获取上传队列
-uploadService.getUploadQueue().then(queue => {
-  console.log(`上传队列中有 ${queue.length} 项`);
-});
-
-// 处理上传队列
-uploadService.processUploadQueue().then(result => {
-  console.log(`处理完成，成功: ${result.succeeded}，失败: ${result.failed}`);
-});
-
-// 清空上传队列
-uploadService.clearUploadQueue().then(success => {
-  console.log('上传队列已清空');
-});
-
-// 从上传队列中移除项目
-uploadService.removeFromUploadQueue('item_id').then(success => {
-  console.log('项目已从上传队列中移除');
+const session = await chunkedUploadService.startUpload({
+  uri: localFileUri,
+  size: fileSize,
+  name: fileName,
+  type: mimeType,
+  noteId,
+  onProgress: progress => {
+    console.log(`上传进度: ${progress}%`);
+  },
 });
 ```
 
-## 离线支持
+支持暂停/恢复/取消（`pauseUpload` / `resumeUpload` / `cancelUpload`），后端接口为 `/api/v1/files/upload/init|chunk|complete|cancel|status`（`backend/notes/views/chunked_upload.py`）。
 
-上传服务支持离线操作，当网络不可用时，上传请求会被添加到上传队列中，并在网络恢复后自动处理。
+## 消费方
 
-## 依赖关系
-
-- **网络服务**: 检测网络状态
-- **存储服务**: 存储上传队列
-- **API服务**: 发送上传请求
-
-## 注意事项
-
-1. 上传大文件时，建议使用`uploadFile`方法并提供进度回调函数
-2. 上传敏感数据时，确保使用HTTPS连接
-3. 上传队列中的项目会在应用重启后保留
-4. 上传失败的项目会自动重试，最多重试3次
+`uploadService` 仅被 `src/components/upload/UploadButton.js` 引用，而该组件没有被任何 screen / navigation 渲染，属于死代码；新代码不要接入本目录。

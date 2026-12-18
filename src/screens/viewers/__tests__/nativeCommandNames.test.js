@@ -27,8 +27,10 @@ describe('PDF / 无限画布原生命令名契约', () => {
     expect(source).toContain("'exportAnnotations'");
     expect(source).toContain("'addTextElement'");
     expect(source).toContain("'addText'");
-    expect(source).toContain("UNDO: 'undo'");
-    expect(source).toContain("REDO: 'redo'");
+    // 第七十五批删除了 JS 侧未使用的撤销/重做死代码：这两个动作由原生工具栏承载，
+    // 契约改为「JS 不再发送 UNDO/REDO」，避免测试继续要求已删除的常量。
+    expect(source).not.toMatch(/UNDO:\s*'undo'/);
+    expect(source).not.toMatch(/REDO:\s*'redo'/);
   });
 
   it('bridge 暴露命名命令，避免调用方再拼数字', () => {

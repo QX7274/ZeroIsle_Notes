@@ -51,6 +51,13 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
+        <!-- NA-SHARE-06：外部分享深链 zeroisle://share/<code> → SharedNote -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="zeroisle" android:host="share" />
+        </intent-filter>
       </activity>
 
       <!-- 文件提供者配置 -->

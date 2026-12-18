@@ -15,6 +15,13 @@ const initialState = {
   syncInterval: 30, // 同步间隔（分钟）
   autoSave: true, // 自动保存
   offlineMode: false, // 离线模式
+  // NA-EXT-07：应用锁配置。PIN 哈希不在这里，存 Keychain。
+  security: {
+    appLockEnabled: false,
+    biometricEnabled: false,
+    autoLockEnabled: false,
+    autoLockTimeout: 300000, // 5 分钟
+  },
 };
 
 // 创建设置Slice

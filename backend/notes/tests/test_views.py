@@ -100,6 +100,43 @@ class NoteViewSetTest(APITestCase):
         self.assertEqual(Note.objects.count(), 4)
         self.assertEqual(Note.objects.get(title='新笔记').user, self.mongo_user)
 
+    def test_create_note_persists_search_text(self):
+        """NA-SEARCH-12：创建时落库客户端聚合的可搜索文本。"""
+        url = reverse('note-list')
+        data = {
+            'title': '含索引笔记',
+            'content': '正文',
+            'search_text': '手写识别文本\n批注关键词\n附件名.pdf',
+        }
+
+        response = self.client.post(url, data, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        note = Note.objects.get(title='含索引笔记')
+        self.assertEqual(note.search_text, '手写识别文本\n批注关键词\n附件名.pdf')
+
+    def test_update_note_only_overwrites_search_text_when_provided(self):
+        """NA-SEARCH-12：未携带 search_text 的更新保留旧索引文本，显式携带才覆盖。"""
+        self.note.search_text = '旧索引文本'
+        self.note.save()
+        url = reverse('note-detail', args=[self.note.id])
+
+        response = self.client.put(
+            url, {'title': '更新后', 'content': '新正文'}, format='json'
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.note.reload()
+        self.assertEqual(self.note.search_text, '旧索引文本')
+
+        response = self.client.put(
+            url,
+            {'title': '更新后', 'content': '新正文', 'search_text': '新索引文本'},
+            format='json',
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.note.reload()
+        self.assertEqual(self.note.search_text, '新索引文本')
+
     def test_retrieve_note(self):
         """测试获取笔记详情"""
         url = reverse('note-detail', args=[self.note.id])

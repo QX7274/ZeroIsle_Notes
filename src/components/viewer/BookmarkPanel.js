@@ -1,12 +1,20 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, TouchableOpacity, Modal, TextInput, StyleSheet, FlatList, Alert } from 'react-native';
-import { getBookmarks, addBookmark, updateBookmark, removeBookmark } from '../../services/bookmarkService';
+import {
+  getBookmarks,
+  addBookmark,
+  updateBookmark,
+  removeBookmark,
+  hydrateBookmarksFromNote,
+  syncBookmarksToNote,
+} from '../../services/bookmarkService';
 import { useTheme } from '../../context/ThemeContext';
 import { SPACING, RADIUS, ELEVATION, BORDER } from '../../theme/tokens';
 
 // 书签面板：列表、添加、重命名、删除、跳转（无prompt，使用内联重命名输入框）
 // Refactored with Design Tokens
-export default function BookmarkPanel({ visible, onClose, docId, onJump }) {
+export default function BookmarkPanel({ visible, onClose, docId, noteId, onJump, getPosition }) {
   const { theme } = useTheme();
   // Ensure correct color references
   const colors = theme.colors || theme;
@@ -17,8 +25,13 @@ export default function BookmarkPanel({ visible, onClose, docId, onJump }) {
   const [editName, setEditName] = useState('');
   const [selectedItems, setSelectedItems] = useState([]);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async ({ hydrate = true } = {}) => {
     try {
+      // NA-DATA-09：打开面板时先合并笔记里已同步的书签；本地操作后的刷新
+      // 不再导入，避免同步失败时把刚删除的书签又补回列表。
+      if (hydrate && noteId) {
+        await hydrateBookmarksFromNote(docId, noteId);
+      }
       const response = await getBookmarks(docId);
       console.log('Bookmark data:', response);
       if (typeof response === 'string') {
@@ -32,15 +45,29 @@ export default function BookmarkPanel({ visible, onClose, docId, onJump }) {
       Alert.alert('错误', '加载书签失败，请稍后重试');
       setList([]);
     }
-  }, [docId]);
+  }, [docId, noteId]);
 
   useEffect(() => { if (visible) {reload();} }, [docId, reload, visible]);
 
+  // 本地增删改后把整份列表写回笔记（随笔记同步，见 NA-DATA-09）。
+  const persistToNote = useCallback(async () => {
+    if (!noteId) {
+      return;
+    }
+    await syncBookmarksToNote(docId, noteId);
+  }, [docId, noteId]);
+
   const handleAdd = async () => {
     if (!name.trim()) {return;}
-    const item = await addBookmark(docId, { name: name.trim() });
+    // NA-MDVIEW-05：把正文光标偏移一起存进书签，跳转时才有真实位置。
+    const position = typeof getPosition === 'function' ? getPosition() : null;
+    const item = await addBookmark(
+      docId,
+      position ? { name: name.trim(), position } : { name: name.trim() },
+    );
     setName('');
     setList(prev => [...prev, item]);
+    await persistToNote();
   };
 
   const handleDelete = async (id) => {
@@ -54,7 +81,8 @@ export default function BookmarkPanel({ visible, onClose, docId, onJump }) {
           style: 'destructive',
           onPress: async () => {
             await removeBookmark(docId, id);
-            reload();
+            await persistToNote();
+            reload({ hydrate: false });
           },
         },
       ]
@@ -77,7 +105,8 @@ export default function BookmarkPanel({ visible, onClose, docId, onJump }) {
               await removeBookmark(docId, id);
             }
             setSelectedItems([]);
-            reload();
+            await persistToNote();
+            reload({ hydrate: false });
           },
         },
       ]
@@ -107,11 +136,12 @@ export default function BookmarkPanel({ visible, onClose, docId, onJump }) {
     if (!editId) {return;}
     await updateBookmark(docId, editId, { name: editName.trim() || '未命名书签' });
     setEditId(null); setEditName('');
-    reload();
+    await persistToNote();
+    reload({ hydrate: false });
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType={modalAnimationType('slide')} onRequestClose={onClose}>
       <View style={styles.mask}>
         <View style={[styles.panel, { backgroundColor: colors.card || '#fff' }]}>
           <Text style={[styles.title, { color: colors.text }]}>书签管理</Text>
@@ -212,7 +242,13 @@ export default function BookmarkPanel({ visible, onClose, docId, onJump }) {
                     onPress={() => {
                       try {
                         if (onJump) {
-                          onJump({ id: item.id, page: item.page ?? 1, offsetY: item.offsetY ?? 0, name: item.name });
+                          onJump({
+                            id: item.id,
+                            page: item.page ?? 1,
+                            offsetY: item.offsetY ?? 0,
+                            position: item.position ?? null,
+                            name: item.name,
+                          });
                           onClose(); // Optional: close panel on jump
                         }
                       } catch (err) {

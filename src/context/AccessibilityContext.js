@@ -4,6 +4,7 @@
  */
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import * as Accessibility from '../utils/accessibility';
+import { setReduceMotionEnabled } from '../utils/motion';
 
 // 创建可访问性上下文
 const AccessibilityContext = createContext({
@@ -37,6 +38,7 @@ export const AccessibilityProvider = ({ children }) => {
       // 获取减少动画状态
       const reduceMotionEnabled = await Accessibility.isReduceMotionEnabled();
       setIsReduceMotionEnabled(reduceMotionEnabled);
+      setReduceMotionEnabled(reduceMotionEnabled);
 
       // 获取高对比度状态
       const highContrastEnabled = await Accessibility.isHighContrastEnabled();
@@ -71,6 +73,7 @@ export const AccessibilityProvider = ({ children }) => {
     const reduceMotionListener = Accessibility.addReduceMotionListener(
       (isEnabled) => {
         setIsReduceMotionEnabled(isEnabled);
+        setReduceMotionEnabled(isEnabled);
       }
     );
 

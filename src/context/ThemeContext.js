@@ -46,7 +46,7 @@ const saveTheme = async (theme) => {
         realm.create('StorageItem', {
           key: THEME_KEYS.THEME,
           value: theme,
-          createdAt: new Date(),
+          created_at: new Date(),
           updated_at: new Date(),
         });
       }
@@ -84,7 +84,7 @@ const saveThemeStyle = async (style) => {
         realm.create('StorageItem', {
           key: THEME_KEYS.THEME_STYLE,
           value: style,
-          createdAt: new Date(),
+          created_at: new Date(),
           updated_at: new Date(),
         });
       }
@@ -123,7 +123,7 @@ const saveCustomTheme = async (customTheme) => {
         realm.create('StorageItem', {
           key: THEME_KEYS.CUSTOM_THEME,
           value: customThemeStr,
-          createdAt: new Date(),
+          created_at: new Date(),
           updated_at: new Date(),
         });
       }

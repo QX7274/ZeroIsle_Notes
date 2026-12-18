@@ -1,6 +1,7 @@
 /**
  * 分类管理界面
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -11,13 +12,17 @@ import {
   Modal,
   TextInput,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { Text } from '../../components/common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import personalActivityApi from '../../services/api/personalActivityApi';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import { showToast } from '../../components/common/ToastHelper';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const CategoryManagerScreen = ({ navigation }) => {
+  const insets = useSafeAreaInsets();
   const { colors } = useTheme();
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -39,6 +44,28 @@ const CategoryManagerScreen = ({ navigation }) => {
     'work', 'school', 'fitness-center', 'sports',
     'people', 'home', 'favorite', 'label',
   ];
+
+  const iconLabels = {
+    work: '工作',
+    school: '学习',
+    'fitness-center': '健身',
+    sports: '运动',
+    people: '成员',
+    home: '家庭',
+    favorite: '收藏',
+    label: '标签',
+  };
+
+  const colorLabels = {
+    '#FF6B6B': '珊瑚红',
+    '#4ECDC4': '青绿色',
+    '#45B7D1': '天蓝色',
+    '#96CEB4': '薄荷绿',
+    '#FFEAA7': '鹅黄色',
+    '#DDA0DD': '梅子紫',
+    '#98D8C8': '浅青色',
+    '#F7DC6F': '金黄色',
+  };
 
   useEffect(() => {
     loadCategories();
@@ -76,10 +103,10 @@ const CategoryManagerScreen = ({ navigation }) => {
     try {
       if (editingCategory) {
         await personalActivityApi.updateCategory(editingCategory._id, formData);
-        Alert.alert('成功', '分类更新成功');
+        showToast.success('分类更新成功');
       } else {
         await personalActivityApi.createCategory(formData);
-        Alert.alert('成功', '分类创建成功');
+        showToast.success('分类创建成功');
       }
 
       setModalVisible(false);
@@ -119,7 +146,7 @@ const CategoryManagerScreen = ({ navigation }) => {
           onPress: async () => {
             try {
               await personalActivityApi.deleteCategory(category._id);
-              Alert.alert('成功', '分类删除成功');
+              showToast.success('分类删除成功');
               loadCategories();
             } catch (error) {
               Alert.alert('错误', '删除分类失败');
@@ -155,6 +182,8 @@ const CategoryManagerScreen = ({ navigation }) => {
           <TouchableOpacity
             style={styles.actionButton}
             onPress={() => handleEditCategory(category)}
+            accessibilityRole="button"
+            accessibilityLabel={`编辑分类 ${category.name || '未命名'}`}
           >
             <Icon name="edit" size={20} color={colors.primary} />
           </TouchableOpacity>
@@ -162,6 +191,8 @@ const CategoryManagerScreen = ({ navigation }) => {
             <TouchableOpacity
               style={styles.actionButton}
               onPress={() => handleDeleteCategory(category)}
+              accessibilityRole="button"
+              accessibilityLabel={`删除分类 ${category.name || '未命名'}`}
             >
               <Icon name="delete" size={20} color={colors.error} />
             </TouchableOpacity>
@@ -184,6 +215,9 @@ const CategoryManagerScreen = ({ navigation }) => {
               formData.color === color && styles.selectedColor,
             ]}
             onPress={() => setFormData({ ...formData, color })}
+            accessibilityRole="button"
+            accessibilityLabel={`选择颜色 ${colorLabels[color] || color}`}
+            accessibilityState={{ selected: formData.color === color }}
           />
         ))}
       </View>
@@ -203,6 +237,9 @@ const CategoryManagerScreen = ({ navigation }) => {
               formData.icon === icon && { backgroundColor: colors.primary + '20' },
             ]}
             onPress={() => setFormData({ ...formData, icon })}
+            accessibilityRole="button"
+            accessibilityLabel={`选择分类图标 ${iconLabels[icon] || icon}`}
+            accessibilityState={{ selected: formData.icon === icon }}
           >
             <Icon name={icon} size={24} color={formData.icon === icon ? colors.primary : colors.text} />
           </TouchableOpacity>
@@ -214,7 +251,7 @@ const CategoryManagerScreen = ({ navigation }) => {
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* 头部 */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: Math.max(insets.top, 12) }]}>
         <ScreenHeaderBackButton onPress={() => navigation.goBack()} testID="action.categoryManager.back" style={styles.backButton} />
         <Text variant="h2" style={styles.headerTitle}>分类管理</Text>
         <TouchableOpacity
@@ -224,6 +261,8 @@ const CategoryManagerScreen = ({ navigation }) => {
             setFormData({ name: '', description: '', color: '#4CAF50', icon: 'label' });
             setModalVisible(true);
           }}
+          accessibilityRole="button"
+          accessibilityLabel="新建分类"
         >
           <Icon name="add" size={24} color={colors.primary} />
         </TouchableOpacity>
@@ -244,7 +283,7 @@ const CategoryManagerScreen = ({ navigation }) => {
       {/* 编辑模态框 */}
       <Modal
         visible={modalVisible}
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         presentationStyle="pageSheet"
         onRequestClose={() => setModalVisible(false)}
       >
@@ -441,4 +480,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default CategoryManagerScreen;
+export default withHorizontalSafeArea(CategoryManagerScreen);

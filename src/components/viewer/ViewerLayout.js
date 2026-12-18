@@ -1,5 +1,6 @@
 import React from 'react';
 import { View, StyleSheet, Platform, Text } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import FileHistoryNavigation from './FileHistoryNavigation';
 import AllInOneToolbar from '../common/AllInOneToolbar';
 
@@ -27,11 +28,43 @@ const ViewerLayout = ({
   // 工具栏模式：决定哪些工具组可见（canvas / paged / pdf / markdown / file-viewer）。
   // 不传时沿用 toolbarProps.mode，最后回落到 canvas，避免调用方漏传时静默按 canvas 渲染。
   toolbarMode,
-}) => (
-  <View style={[styles.container, { backgroundColor: colors?.background }, style]}>
+}) => {
+  const insets = useSafeAreaInsets();
+  // 顶部安全区：取设备真实状态栏高度与旧硬编码值的较大者。
+  // 刘海屏（iPhone 47~59）不再被 44 裁切；测试/无 Provider 时 insets 为 0，
+  // 回落 44/24，与历史行为一致。
+  const statusBarTop = Math.max(insets?.top || 0, Platform.OS === 'ios' ? 44 : 24);
+  // 底部安全区：内容区让出 Home Indicator / 手势条，避免画布底边被系统手势截获。
+  const bottomInset = insets?.bottom || 0;
+  // 横屏/分屏时刘海可能位于左右侧，整页让出左右 inset，避免工具栏和内容被挖孔遮挡。
+  const horizontalInsetStyle = {
+    paddingLeft: insets?.left || 0,
+    paddingRight: insets?.right || 0,
+  };
+
+  return (
+  <View
+    testID="viewerLayout.container"
+    style={[
+      styles.container,
+      { backgroundColor: colors?.background },
+      horizontalInsetStyle,
+      style,
+    ]}
+  >
     {/* 工具栏区域 */}
     {showToolbar && (
-      <View style={[styles.toolbar, { height: toolbarHeight, backgroundColor: colors?.surface || colors?.background }]}>
+      <View
+        testID="viewerLayout.toolbar"
+        style={[
+          styles.toolbar,
+          {
+            height: toolbarHeight,
+            paddingTop: statusBarTop,
+            backgroundColor: colors?.surface || colors?.background,
+          },
+        ]}
+      >
         {/* 左侧按钮 */}
         {!!headerLeft && (
           <View style={styles.headerLeftWrap} pointerEvents="box-none">
@@ -85,14 +118,19 @@ const ViewerLayout = ({
     )}
 
     {/* 内容区域 - 使用flex布局自动填充剩余空间 */}
-    <View style={[
-      styles.contentContainer,
-      contentStyle,
-    ]}>
+    <View
+      testID="viewerLayout.content"
+      style={[
+        styles.contentContainer,
+        bottomInset ? { paddingBottom: bottomInset } : null,
+        contentStyle,
+      ]}
+    >
       {children}
     </View>
   </View>
-);
+  );
+};
 
 const styles = StyleSheet.create({
   container: {
@@ -104,7 +142,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingTop: Platform.OS === 'ios' ? 44 : 24, // 状态栏高度
+    // paddingTop 由组件内按 safe-area inset 动态给出（旧值 44/24 作为回落）。
     paddingBottom: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: 'rgba(0,0,0,0.1)',

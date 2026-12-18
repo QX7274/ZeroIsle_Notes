@@ -149,6 +149,7 @@ class GroupDetailSerializer(GroupSerializer):
     join_code_expires_at = serializers.SerializerMethodField()
     can_invite = serializers.SerializerMethodField()
     can_generate_join_code = serializers.SerializerMethodField()
+    is_creator = serializers.SerializerMethodField()
 
     def _get_request_mongo_user(self):
         request = self.context.get('request')
@@ -192,6 +193,13 @@ class GroupDetailSerializer(GroupSerializer):
 
     def get_can_generate_join_code(self, obj):
         return self._can_manage_group(obj)
+
+    def get_is_creator(self, obj):
+        """AUD-E-007：前端据此隐藏「离开群组」并提供「解散群组」。"""
+        mongo_user = self._get_request_mongo_user()
+        if not mongo_user:
+            return False
+        return str(_get_group_creator_id(obj)) == str(getattr(mongo_user, 'id', ''))
 
 
 class GroupMemberSerializer(serializers.Serializer):

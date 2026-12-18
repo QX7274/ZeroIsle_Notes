@@ -165,6 +165,8 @@ const CodeSnippet = ({
           <TouchableOpacity
             style={styles.headerButton}
             onPress={toggleTheme}
+            accessibilityRole="button"
+            accessibilityLabel="切换代码主题"
           >
             <Icon
               name={editorTheme === 'dark' ? 'light-mode' : 'dark-mode'}
@@ -177,6 +179,9 @@ const CodeSnippet = ({
             <TouchableOpacity
               style={styles.headerButton}
               onPress={copyCode}
+              accessibilityRole="button"
+              accessibilityLabel={copied ? '已复制代码' : '复制代码'}
+              accessibilityState={{ selected: copied }}
             >
               <Icon
                 name={copied ? 'check' : 'content-copy'}

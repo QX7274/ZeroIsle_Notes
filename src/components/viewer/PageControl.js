@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, TouchableOpacity, TextInput, StyleSheet, PanResponder, Dimensions, Keyboard } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { selectionFeedback } from '../../utils/haptics';
 
 // 一个可拖拽的页码控件（含输入框、上下页按钮），带“一”形拖拽标记
 const PageControl = ({
@@ -21,10 +23,47 @@ const PageControl = ({
   const offset = useRef({ x: 0, y: 0 });
   // 控件自身高度（从styles.container获取，用于计算底部定位）
   const controlHeight = 24;
-  // 底部安全距离（避免贴紧屏幕边缘，可根据需求调整）
-  const bottomSafeDistance = 24;
+  // 底部安全距离：基础 24 + 设备底部安全区（Home Indicator / 手势条），
+  // 避免页码控件停在被系统手势截获的位置。
+  const insets = useSafeAreaInsets();
+  const bottomSafeDistance = 24 + (insets?.bottom || 0);
   // 新增：记录控件原始位置（用于键盘隐藏后恢复）
   const originalPosRef = useRef({ x: 0, y: 0 });
+
+  // 工具函数1：计算底部居中位置
+  const getBottomCenterPos = useCallback(
+    (screenWidth, screenHeight) => {
+      const centerX = Math.max(bottomSafeDistance, screenWidth / 2 - 60); // 水平居中
+      const bottomY = screenHeight - controlHeight - bottomSafeDistance; // 垂直贴底
+      return { x: centerX, y: bottomY };
+    },
+    [bottomSafeDistance, controlHeight],
+  );
+
+  // 工具函数2：检查并修正位置（避免超出屏幕）
+  const checkAndFixPos = useCallback(
+    (targetPos, screenWidth, screenHeight) => {
+      const maxX = screenWidth - 120 - bottomSafeDistance; // 右边界（控件宽120）
+      const minX = bottomSafeDistance; // 左边界
+      const maxY = screenHeight - controlHeight - bottomSafeDistance; // 下边界（贴底）
+      const minY = bottomSafeDistance; // 上边界（不允许拖到顶部）
+
+      return {
+        x: Math.min(Math.max(targetPos.x, minX), maxX),
+        y: Math.min(Math.max(targetPos.y, minY), maxY),
+      };
+    },
+    [bottomSafeDistance, controlHeight],
+  );
+
+  // PanResponder 只在首次渲染创建，用 ref 持有最新的边界修正函数，
+  // 避免旋转/安全区变化后拖拽仍按旧 inset 夹取。
+  const checkAndFixPosRef = useRef(checkAndFixPos);
+  checkAndFixPosRef.current = checkAndFixPos;
+
+  // 拖拽松手时保存「最新位置」，而不是 PanResponder 首次渲染闭包里的 pos（0,0）。
+  const posRef = useRef(pos);
+  posRef.current = pos;
 
   // 保存位置到缓存
   const persistPos = useCallback(async (p) => {
@@ -82,7 +121,7 @@ const PageControl = ({
       }
     })();
     return () => { cancelled = true; };
-  }, [storageKey]);
+  }, [storageKey, getBottomCenterPos, checkAndFixPos]);
 
   // 屏幕旋转监听：调整位置为底部居中（不影响键盘关联逻辑）
   useEffect(() => {
@@ -101,7 +140,7 @@ const PageControl = ({
     return () => {
       dimensionsListener.remove();
     };
-  }, [isInputFocused, persistPos]);
+  }, [isInputFocused, persistPos, getBottomCenterPos]);
 
   // 键盘监听：仅在「页码输入框聚焦」时响应（核心优化）
   useEffect(() => {
@@ -143,26 +182,6 @@ const PageControl = ({
     };
   }, [isInputFocused, persistPos]); // 仅依赖输入框聚焦状态，避免无关触发
 
-  // 工具函数1：计算底部居中位置
-  const getBottomCenterPos = (screenWidth, screenHeight) => {
-    const centerX = Math.max(bottomSafeDistance, screenWidth / 2 - 60); // 水平居中
-    const bottomY = screenHeight - controlHeight - bottomSafeDistance; // 垂直贴底
-    return { x: centerX, y: bottomY };
-  };
-
-  // 工具函数2：检查并修正位置（避免超出屏幕）
-  const checkAndFixPos = (targetPos, screenWidth, screenHeight) => {
-    const maxX = screenWidth - 120 - bottomSafeDistance; // 右边界（控件宽120）
-    const minX = bottomSafeDistance; // 左边界
-    const maxY = screenHeight - controlHeight - bottomSafeDistance; // 下边界（贴底）
-    const minY = bottomSafeDistance; // 上边界（不允许拖到顶部）
-
-    return {
-      x: Math.min(Math.max(targetPos.x, minX), maxX),
-      y: Math.min(Math.max(targetPos.y, minY), maxY),
-    };
-  };
-
   // 拖拽逻辑：添加位置边界限制
   const pan = useRef(
     PanResponder.create({
@@ -183,7 +202,7 @@ const PageControl = ({
         let nextX = e.nativeEvent.pageX - offset.current.x;
         let nextY = e.nativeEvent.pageY - offset.current.y;
         // 修正位置：确保不超出屏幕边界
-        const fixedPos = checkAndFixPos({ x: nextX, y: nextY }, width, height);
+        const fixedPos = checkAndFixPosRef.current({ x: nextX, y: nextY }, width, height);
         setPos(fixedPos);
         // 拖拽时更新原始位置（避免键盘隐藏后恢复到旧位置）
         originalPosRef.current = fixedPos;
@@ -191,7 +210,7 @@ const PageControl = ({
       onPanResponderRelease: () => {
         if (!dragging.current) {return;}
         dragging.current = false;
-        persistPos(pos);
+        persistPos(posRef.current);
       },
       onPanResponderTerminationRequest: () => true,
       onPanResponderTerminate: () => { dragging.current = false; },
@@ -202,14 +221,27 @@ const PageControl = ({
     <View
       style={[styles.wrapper, { transform: [{ translateX: pos.x }, { translateY: pos.y }] }]}
       pointerEvents="box-none"
+      testID="pageControl.wrapper"
     >
       {/* “一”形拖拽标记（仅拖拽标记可触发拖拽） */}
       <View style={styles.dragHandle} {...pan.panHandlers} />
 
       {/* 控件本体 */}
-      <View style={[styles.container, style]}>
+      <View style={[styles.container, style]} testID="pageControl.container">
         {/* 上一页按钮（禁用时灰色） */}
-        <TouchableOpacity onPress={onPrev} style={styles.navBtn} disabled={current <= 1}>
+        <TouchableOpacity
+          onPress={() => {
+            // NA-UX-14：翻页给一次选择触觉，平板阅读时有确认感。
+            selectionFeedback();
+            if (onPrev) {onPrev();}
+          }}
+          style={styles.navBtn}
+          disabled={current <= 1}
+          accessibilityRole="button"
+          accessibilityLabel="上一页"
+          accessibilityState={{ disabled: current <= 1 }}
+          testID="pageControl.prev"
+        >
           <Text style={[styles.navText, current <= 1 && styles.navTextDisabled]}>{'<'}</Text>
         </TouchableOpacity>
 
@@ -221,6 +253,9 @@ const PageControl = ({
               keyboardType="numeric"
               value={value}
               onChangeText={setValue}
+              accessibilityLabel={`页码，第 ${current} 页，共 ${total} 页`}
+              accessibilityValue={{ min: 1, max: total, now: current }}
+              testID="pageControl.input"
               // 仅点击输入框时，设置聚焦状态
               onFocus={() => setIsInputFocused(true)}
               onSubmitEditing={() => {
@@ -249,11 +284,26 @@ const PageControl = ({
               maxLength={3} // 限制页码输入长度（最多3位）
             />
           </View>
-          <Text style={styles.sep}>/ {total}</Text>
+          <Text
+            style={styles.sep}
+            accessibilityLabel={`共 ${total} 页`}
+            testID="pageControl.total"
+          >/ {total}</Text>
         </View>
 
         {/* 下一页按钮（禁用时灰色） */}
-        <TouchableOpacity onPress={onNext} style={styles.navBtn} disabled={current >= total}>
+        <TouchableOpacity
+          onPress={() => {
+            selectionFeedback();
+            if (onNext) {onNext();}
+          }}
+          style={styles.navBtn}
+          disabled={current >= total}
+          accessibilityRole="button"
+          accessibilityLabel="下一页"
+          accessibilityState={{ disabled: current >= total }}
+          testID="pageControl.next"
+        >
           <Text style={[styles.navText, current >= total && styles.navTextDisabled]}>{'>'}</Text>
         </TouchableOpacity>
       </View>

@@ -14,8 +14,12 @@ class NoteBackup(Document):
     """
     id = UUIDField(primary_key=True, default=lambda: uuid.uuid4(), verbose_name='备份ID')
     user = ReferenceField(User, required=True, verbose_name='用户')
+    # 笔记快照：备份服务按「某条笔记的标题/正文」创建与恢复；文件为可选项。
+    note = ReferenceField('Note', null=True, verbose_name='笔记')
+    title = StringField(max_length=255, verbose_name='备份标题')
+    content = StringField(verbose_name='备份内容')
     backup_file = FileField(verbose_name='备份文件')
-    file_name = StringField(max_length=255, required=True, verbose_name='文件名')
+    file_name = StringField(max_length=255, verbose_name='文件名')
     file_size = IntField(verbose_name='文件大小(字节)')
     notes_count = IntField(default=0, verbose_name='笔记数量')
     backup_type = StringField(max_length=20, choices=('manual', 'auto'), default='manual', verbose_name='备份类型')

@@ -257,6 +257,11 @@ class IndexerService:
         if index_type == 'note':
             title = getattr(obj, 'title', '')
             content = getattr(obj, 'content', '')
+            # NA-SEARCH-12：客户端把分页文本元素（含 OCR 插入文本）、PDF 批注与
+            # 附件名聚合到 search_text；索引内容 = 正文 + 该字段，避免只搜正文。
+            extra_text = getattr(obj, 'search_text', '') or ''
+            if extra_text:
+                content = f"{content}\n{extra_text}" if content else extra_text
             keywords = self._extract_keywords_from_tags(obj)
         elif index_type == 'tag':
             title = getattr(obj, 'name', '')

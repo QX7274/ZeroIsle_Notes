@@ -121,6 +121,9 @@ describe('noteProjection 轻量字段裁剪', () => {
         'canvasStyle',
         'is_pinned',
         'syncStatus',
+        'is_encrypted',
+        'encryptionVersion',
+        'is_public',
         // WS-U：「最近访问」排序键（小标量日期）正式并入白名单
         'last_opened_at',
       ]),
@@ -144,6 +147,7 @@ describe('noteProjection 轻量字段裁剪', () => {
         'previewText',
         'hasPages',
         'hasStrokeData',
+        'isEncryptionLocked',
       ].sort(),
     );
     expect(summary._id).toBe('note-7');
@@ -154,6 +158,31 @@ describe('noteProjection 轻量字段裁剪', () => {
     expect(summary.hasPages).toBeNull();
     expect(summary.hasStrokeData).toBeNull();
     expect(counter.count).toBe(0);
+  });
+
+  it('投影加密状态与待解锁标记，不读取正文', () => {
+    const summary = toNoteSummary({
+      _id: 'encrypted-1',
+      title: '加密笔记',
+      is_encrypted: true,
+      encryptionVersion: 1,
+      metadata: JSON.stringify({ encryption_locked: true }),
+      content: '不应被读取',
+    });
+    expect(summary.is_encrypted).toBe(true);
+    expect(summary.encryptionVersion).toBe(1);
+    expect(summary.isEncryptionLocked).toBe(true);
+    expect('content' in summary).toBe(false);
+
+    const unlocked = toNoteSummary({
+      _id: 'encrypted-2',
+      is_encrypted: true,
+      metadata: JSON.stringify({ encryption_locked: false }),
+    });
+    expect(unlocked.isEncryptionLocked).toBe(false);
+
+    const plain = toNoteSummary({ _id: 'plain-1', metadata: 'not-json' });
+    expect(plain.isEncryptionLocked).toBe(false);
   });
 
   it('hasContent / contentLength 由 metadata 派生，缺失时为 null', () => {
@@ -250,6 +279,7 @@ describe('Note.findByUserSummaries（10 万条笔记列表主路径）', () => {
         'previewText',
         'hasPages',
         'hasStrokeData',
+        'isEncryptionLocked',
       ].sort(),
     );
     // WS-T 的旁路补标量已移除：last_opened_at 只能来自白名单投影

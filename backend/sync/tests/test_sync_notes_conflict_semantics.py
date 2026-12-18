@@ -156,12 +156,47 @@ class SyncNotesConflictSemanticsTests(TestCase):
                 self.assertFalse(detail['diverged'])
                 self.assertNotIn('resolution', detail)
 
+    # ---------- 时区兼容：真实 pymongo 读出 naive UTC ----------
+
+    def test_naive_server_timestamp_does_not_break_conflict_compare(self):
+        """服务端 naive UTC + 客户端 aware ISO 不能抛 TypeError。
+
+        pymongo 默认 tz_aware=False，真实 Mongo 读出的 updated_at 是 naive；
+        客户端 ``toISOString()`` 带 Z。修复前相减会抛 TypeError，整条被判 failed。
+        """
+        doc_id = uuid.uuid4()
+        server_time = timezone.now()
+        naive_server_time = server_time.replace(tzinfo=None)
+
+        self.collection.find.return_value = [
+            {'_id': doc_id, 'updated_at': naive_server_time},
+        ]
+        self._set_bulk_result(modified=1, matched=1)
+
+        result = SyncService.sync_notes(
+            'test_user',
+            [{
+                '_id': str(doc_id),
+                'title': 'client newer',
+                'client_updated_at': (server_time + timedelta(hours=1)).isoformat(),
+            }],
+            conflict_strategy='latest',
+        )
+
+        data = result['data']
+        self.assertEqual(data['failed'], 0)
+        self.assertEqual(data['updated'], 1)
+        detail = data['details'][0]
+        self.assertEqual(detail['status'], 'processed')
+        self.assertTrue(detail['diverged'])
+        self.assertFalse(detail['conflict'])
+
     # ---------- 矩阵：删除类同步 => 0 ----------
 
     def test_delete_operation_counts_no_conflict_and_marks_applied(self):
         doc_id = uuid.uuid4()
         self.collection.find.return_value = [{'_id': doc_id, 'updated_at': timezone.now()}]
-        self._set_bulk_result(deleted=1)
+        self._set_bulk_result(modified=1, matched=1)
 
         result = SyncService.sync_notes(
             'test_user',
@@ -172,9 +207,12 @@ class SyncNotesConflictSemanticsTests(TestCase):
         data = result['data']
         self.assertEqual(data['conflicts'], 0)
         self.assertEqual(data['deleted'], 1)
+        self.assertEqual(data['updated'], 0)
         self.collection.bulk_write.assert_called_once()
         operations = self.collection.bulk_write.call_args[0][0]
-        self.assertEqual(operations[0].__class__.__name__, 'DeleteOne')
+        # 回收站语义：同步删除必须软删（UpdateOne），不能硬删服务端记录。
+        self.assertEqual(operations[0].__class__.__name__, 'UpdateOne')
+        self.assertTrue(operations[0]._doc['$set']['is_deleted'])
 
         detail = data['details'][0]
         self.assertEqual(detail['status'], 'deleted')

@@ -1,13 +1,16 @@
 import React, { useEffect } from 'react';
 import { View, StyleSheet, TouchableOpacity, Text } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRoute, useNavigation } from '@react-navigation/native';
 import { useDispatch } from 'react-redux';
 import { setCurrentGroup } from '../../redux/slices/groupsSlice';
 import GroupDetail from '../../components/groups/GroupDetail';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { COLORS } from '../../utils/constants/colors';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const GroupDetailScreen = () => {
+  const insets = useSafeAreaInsets();
   const route = useRoute();
   const navigation = useNavigation();
   const dispatch = useDispatch();
@@ -26,7 +29,7 @@ const GroupDetailScreen = () => {
       <View testID="state.group.detailScreen.visibility.visible" />
       <View testID={`state.group.detailScreen.groupId.visibility.${hasGroupId ? 'visible' : 'hidden'}`} />
       <View testID={`state.group.detailScreen.invalid.visibility.${hasGroupId ? 'hidden' : 'visible'}`} />
-      <View style={styles.headerBar}>
+      <View style={[styles.headerBar, { paddingTop: Math.max(insets.top, 12) }]} testID="panel.group.detailScreen.header">
         <ScreenHeaderBackButton
           onPress={() => navigation.goBack()}
           testID="action.group.detailScreen.back"
@@ -120,4 +123,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default GroupDetailScreen;
+export default withHorizontalSafeArea(GroupDetailScreen);

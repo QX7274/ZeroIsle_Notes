@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState } from 'react';
 import {
   View,
@@ -7,9 +8,15 @@ import {
   StyleSheet,
   ScrollView,
   TextInput,
+  useWindowDimensions,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import Svg, { Rect, Line, Circle } from 'react-native-svg';
+import ModalKeyboardAvoider from '../common/ModalKeyboardAvoider';
+import {
+  MAX_FONT_SIZE_MULTIPLIER,
+  resolveResponsiveModalWidth,
+} from '../../utils/responsiveLayout';
 
 // 导出笔记样式配置供其他组件使用
 export const noteStyles = [
@@ -63,8 +70,15 @@ export const noteStyles = [
  */
 const NoteStyleModal = ({ visible, onClose, onSelect }) => {
   const { colors } = useTheme();
+  const { width: windowWidth } = useWindowDimensions();
   const [selectedStyle, setSelectedStyle] = useState('blank');
   const [noteName, setNoteName] = useState('');
+
+  // NA-UX-10：窄屏保持比例，平板放宽到 560，避免居中弹窗在横屏上过窄。
+  const modalWidth = resolveResponsiveModalWidth(windowWidth);
+  const surfaceColor = colors.surface || colors.card || colors.background;
+  const secondaryTextColor = colors.textSecondary || colors.textLight || colors.text;
+  const onPrimaryColor = colors.onPrimary || '#FFFFFF';
 
   // 渲染样式预览
   const renderStylePreview = (style) => {
@@ -178,13 +192,19 @@ const NoteStyleModal = ({ visible, onClose, onSelect }) => {
     <Modal
       visible={visible}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={onClose}
     >
-      <View style={styles.overlay} testID="overlay.noteStyle">
-        <View style={[styles.container, { backgroundColor: colors.surface }]} testID="modal.noteStyle">
+      <ModalKeyboardAvoider style={styles.overlay} testID="overlay.noteStyle">
+        <View
+          style={[styles.container, { width: modalWidth, backgroundColor: surfaceColor }]}
+          testID="modal.noteStyle"
+        >
           <View style={styles.header}>
-            <Text style={[styles.title, { color: colors.text }]}>
+            <Text
+              style={[styles.title, { color: colors.text }]}
+              maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+            >
               选择笔记样式
             </Text>
             <TouchableOpacity
@@ -192,14 +212,24 @@ const NoteStyleModal = ({ visible, onClose, onSelect }) => {
               onPress={onClose}
               testID="action.noteStyle.close"
             >
-              <Text style={[styles.closeButtonText, { color: colors.textLight }]}>
+              <Text
+                style={[styles.closeButtonText, { color: secondaryTextColor }]}
+                maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+              >
                 ×
               </Text>
             </TouchableOpacity>
           </View>
 
-          <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
-            <Text style={[styles.subtitle, { color: colors.textLight }]}>
+          <ScrollView
+            style={styles.content}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+          >
+            <Text
+              style={[styles.subtitle, { color: secondaryTextColor }]}
+              maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+            >
               选择适合您需求的笔记背景样式
             </Text>
 
@@ -221,17 +251,28 @@ const NoteStyleModal = ({ visible, onClose, onSelect }) => {
                   {renderStylePreview(style)}
 
                   <View style={styles.styleInfo}>
-                    <Text style={[styles.styleName, { color: colors.text }]}>
+                    <Text
+                      style={[styles.styleName, { color: colors.text }]}
+                      maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+                    >
                       {style.name}
                     </Text>
-                    <Text style={[styles.styleDescription, { color: colors.textLight }]}>
+                    <Text
+                      style={[styles.styleDescription, { color: secondaryTextColor }]}
+                      maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+                    >
                       {style.description}
                     </Text>
                   </View>
 
                   {selectedStyle === style.id && (
                     <View style={[styles.selectedIndicator, { backgroundColor: colors.primary }]}>
-                      <Text style={styles.selectedText}>✓</Text>
+                      <Text
+                        style={[styles.selectedText, { color: onPrimaryColor }]}
+                        maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+                      >
+                        ✓
+                      </Text>
                     </View>
                   )}
                 </TouchableOpacity>
@@ -250,9 +291,10 @@ const NoteStyleModal = ({ visible, onClose, onSelect }) => {
                 },
               ]}
               placeholder="输入名称（默认日期）"
-              placeholderTextColor={colors.textLight}
+              placeholderTextColor={secondaryTextColor}
               value={noteName}
               onChangeText={setNoteName}
+              maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
               testID="input.noteStyle.name"
             />
 
@@ -262,13 +304,16 @@ const NoteStyleModal = ({ visible, onClose, onSelect }) => {
               onPress={handleConfirm}
               testID="action.noteStyle.create"
             >
-              <Text style={[styles.buttonText, { color: '#FFFFFF' }]}>
+              <Text
+                style={[styles.buttonText, { color: onPrimaryColor }]}
+                maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+              >
                 创建笔记
               </Text>
             </TouchableOpacity>
           </View>
         </View>
-      </View>
+      </ModalKeyboardAvoider>
     </Modal>
   );
 };
@@ -281,8 +326,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   container: {
-    width: '90%',
-    maxWidth: 400,
     maxHeight: '80%',
     borderRadius: 16,
     overflow: 'hidden',
@@ -358,7 +401,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   selectedText: {
-    color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '600',
   },

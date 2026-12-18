@@ -37,10 +37,18 @@ def get_mongo_user(request):
         return injected
 
     # 降级方案：手动查找（兼容旧代码）
+    return resolve_mongo_user_for_django_user(getattr(request, 'user', None))
+
+
+def resolve_mongo_user_for_django_user(django_user):
+    """把 Django auth User 解析为 MongoUser；解析不到返回 None（不创建镜像）。
+
+    WebSocket 消费者的 scope["user"] 也是 Django auth User，无法走 request 版本，
+    因此把查找逻辑单独暴露出来，供 notes 的实时协作消费者复用。
+    """
+    if not django_user or not getattr(django_user, 'is_authenticated', False):
+        return None
     try:
-        django_user = getattr(request, 'user', None)
-        if not django_user or not getattr(django_user, 'is_authenticated', False):
-            return None
         mongo_user = MongoUser.objects(username=django_user.username).first()
         if not mongo_user:
             logger.warning(f"未找到对应的MongoDB用户: {django_user.username}")

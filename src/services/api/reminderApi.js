@@ -165,6 +165,9 @@ export const cancelOccurrence = async (id, occurrenceDate, requestOptions = {}) 
       API_ENDPOINTS.REMINDER.CANCEL_OCCURRENCE(id),
       {
         scope: 'this_instance',
+        // 后端 action 读取 original_occurrence_date（AUD-D-001）；
+        // cancellation_date 同时保留，兼容尚未升级的服务端。
+        original_occurrence_date: occurrenceDate,
         cancellation_date: occurrenceDate,
       },
       {
@@ -240,7 +243,7 @@ export const getTodayReminders = async (params = {}) => {
  */
 export const createReminderFromNote = async (data) => {
   try {
-    const response = await instance.post(API_ENDPOINTS.REMINDER.BASE + 'from-note/', data);
+    const response = await instance.post(API_ENDPOINTS.REMINDER.FROM_NOTE, data);
     return {
       success: true,
       data: unwrapResponse(response),

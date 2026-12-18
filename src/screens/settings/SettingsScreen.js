@@ -1,3 +1,4 @@
+import { modalAnimationType, getReduceMotionEnabled } from '../../utils/motion';
 /**
  * 设置屏幕
  */
@@ -14,7 +15,9 @@ import {
   InteractionManager,
   Modal,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
+import { useFontSize } from '../../context/FontSizeContext';
 import { useDispatch, useSelector } from 'react-redux';
 import { Text } from '../../components/common/Typography';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
@@ -24,14 +27,20 @@ import { logout } from '../../redux/slices/authSlice';
 import { DEFAULT_SETTINGS } from '../../utils/constants/config';
 import DeviceInfo from 'react-native-device-info';
 import { cacheService } from '../../services/cache/cacheService';
+import { getStorageBreakdown, formatStorageBytes } from '../../services/storage/storageUsageService';
 import networkErrorService from '../../services/networkErrorService';
 import { navigationRef } from '../../navigation/navigationRef';
 import { CommonActions } from '@react-navigation/native';
 import { showToast } from '../../components/common/ToastHelper';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const SettingItem = React.memo(({ icon, title, description, onPress, value, type = 'navigate', colors, getIconColor, testID }) => {
   const scaleAnim = useMemo(() => new Animated.Value(1), []);
   const handlePressIn = useCallback(() => {
+    if (getReduceMotionEnabled()) {
+      scaleAnim.setValue(0.97);
+      return;
+    }
     Animated.spring(scaleAnim, {
       toValue: 0.97,
       friction: 5,
@@ -40,6 +49,10 @@ const SettingItem = React.memo(({ icon, title, description, onPress, value, type
     }).start();
   }, [scaleAnim]);
   const handlePressOut = useCallback(() => {
+    if (getReduceMotionEnabled()) {
+      scaleAnim.setValue(1);
+      return;
+    }
     Animated.spring(scaleAnim, {
       toValue: 1,
       friction: 3,
@@ -92,13 +105,16 @@ const SettingItem = React.memo(({ icon, title, description, onPress, value, type
 SettingItem.displayName = 'SettingItem';
 
 const SettingsScreen = ({ navigation }) => {
-  const { theme, setThemeType } = useTheme();
+  const { theme, themeType, setThemeType } = useTheme();
+  const { fontSize: currentFontSize } = useFontSize();
   const { colors } = theme;
+  const insets = useSafeAreaInsets();
   const dispatch = useDispatch();
   const settings = useSelector((state) => state.settings);
   const user = useSelector((state) => state.auth.user);
   const [appVersion, setAppVersion] = useState('');
   const [cacheSize, setCacheSize] = useState('0 MB');
+  const [storageUsage, setStorageUsage] = useState(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [dialogState, setDialogState] = useState({
     visible: false,
@@ -124,6 +140,11 @@ const SettingsScreen = ({ navigation }) => {
         setCacheSize(`${(size / (1024 * 1024)).toFixed(1)} MB`);
       } catch {
         setCacheSize('未知');
+      }
+      try {
+        setStorageUsage(await getStorageBreakdown());
+      } catch {
+        setStorageUsage({ userFiles: 0, backups: 0 });
       }
     };
     loadData();
@@ -258,7 +279,14 @@ const SettingsScreen = ({ navigation }) => {
         });
       }
     } catch (error) {
-      if (networkErrorService.isNetworkError(error)) {
+      const message = String(error?.message || '');
+      if (message.includes('暂不支持')) {
+        // AUD-G-008：没有更新服务时展示「暂不支持」，而不是假的「已是最新」。
+        openDialog({
+          title: '检查更新',
+          message: '当前版本暂不支持在线检查更新，请通过应用商店获取新版本。',
+        });
+      } else if (networkErrorService.isNetworkError(error)) {
         networkErrorService.handleApiError(error, { context: '检查更新', customMessage: '网络异常，无法检查更新' });
       } else {
         showToast.error('检查更新失败，请稍后重试');
@@ -313,7 +341,7 @@ const SettingsScreen = ({ navigation }) => {
       <View testID="state.settings.main.visibility.visible" />
       <View testID={`state.settings.main.dialog.visibility.${dialogState.visible ? 'visible' : 'hidden'}`} />
 
-      <View style={[styles.header, { backgroundColor: colors.card, borderBottomColor: colors.border }]}>
+      <View style={[styles.header, { backgroundColor: colors.card, borderBottomColor: colors.border, paddingTop: Math.max(insets.top, 12) }]}>
         <ScreenHeaderBackButton
           onPress={() => navigation.goBack()}
           testID="action.settings.main.back"
@@ -357,19 +385,21 @@ const SettingsScreen = ({ navigation }) => {
         <View style={styles.section}>
           <Text variant="heading" level="h6" style={styles.sectionTitle}>外观</Text>
           <View style={[styles.sectionContent, { backgroundColor: colors.card }]}>
-            {renderSettingItem({ icon: 'palette', title: '主题', description: settings.theme === 'light' ? '浅色' : settings.theme === 'dark' ? '深色' : '跟随系统', onPress: () => navigateTo('ThemeSettings') })}
-            {renderSettingItem({ icon: 'format-size', title: '字体大小', description: settings.fontSize === 'small' ? '小' : settings.fontSize === 'medium' ? '中' : '大', onPress: () => navigateTo('FontSettings') })}
+            {renderSettingItem({ icon: 'palette', title: '主题', description: themeType === 'light' ? '浅色' : themeType === 'dark' ? '深色' : '跟随系统', onPress: () => navigateTo('ThemeSettings') })}
+            {renderSettingItem({ icon: 'format-size', title: '字体大小', description: currentFontSize === 'small' ? '小' : currentFontSize === 'medium' ? '中' : '大', onPress: () => navigateTo('FontSettings') })}
           </View>
         </View>
 
         <View style={styles.section}>
           <Text variant="heading" level="h6" style={styles.sectionTitle}>数据</Text>
           <View style={[styles.sectionContent, { backgroundColor: colors.card }]}>
-            {renderSettingItem({ icon: 'cloud-off', title: '离线管理', description: '离线模式、待同步队列与缓存', onPress: () => navigateTo('OfflineData') })}
             {renderSettingItem({ icon: 'save', title: '自动保存', description: '编辑笔记时自动保存', onPress: handleAutoSaveToggle, value: settings.autoSave, type: 'switch' })}
             {renderSettingItem({ icon: 'sync', title: '数据同步', description: '管理云端数据同步', onPress: () => navigateTo('SyncSettings') })}
             {renderSettingItem({ icon: 'cleaning-services', title: '清理缓存', description: `当前缓存大小: ${cacheSize}`, onPress: handleClearCache })}
+            {renderSettingItem({ icon: 'attach-file', title: '本地附件占用', description: '附件、卡片图片与 Markdown 插图', type: 'value', value: storageUsage ? formatStorageBytes(storageUsage.userFiles) : '计算中…', testID: 'state.settings.storage.userFiles' })}
             {renderSettingItem({ icon: 'storage', title: '离线数据', description: '离线模式、搜索索引重建与本地数据管理', onPress: () => navigation.navigate('OfflineData'), testID: 'entry.settings.main.offlineData' })}
+            {renderSettingItem({ icon: 'backup', title: '本地备份', description: '创建、恢复或删除本机备份', onPress: () => navigation.navigate('BackupCenter'), testID: 'entry.settings.main.backupCenter' })}
+            {renderSettingItem({ icon: 'delete-sweep', title: '本地备份占用', description: '旧备份可在「本地备份」中删除', type: 'value', value: storageUsage ? formatStorageBytes(storageUsage.backups) : '计算中…', testID: 'state.settings.storage.backups' })}
           </View>
         </View>
 
@@ -377,6 +407,13 @@ const SettingsScreen = ({ navigation }) => {
           <Text variant="heading" level="h6" style={styles.sectionTitle}>通知</Text>
           <View style={[styles.sectionContent, { backgroundColor: colors.card }]}>
             {renderSettingItem({ icon: 'notifications', title: '通知', description: settings.notificationEnabled ? '已启用' : '已禁用', onPress: () => navigateTo('NotificationSettings') })}
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text variant="heading" level="h6" style={styles.sectionTitle}>安全</Text>
+          <View style={[styles.sectionContent, { backgroundColor: colors.card }]}>
+            {renderSettingItem({ icon: 'security', title: '安全与隐私', description: '应用锁、截屏与内容保护', onPress: () => navigation.navigate('SecuritySettings'), testID: 'entry.settings.main.security' })}
           </View>
         </View>
 
@@ -411,7 +448,7 @@ const SettingsScreen = ({ navigation }) => {
       <Modal
         visible={dialogState.visible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeDialog}
       >
         <View style={styles.dialogOverlay}>
@@ -569,4 +606,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default SettingsScreen;
+export default withHorizontalSafeArea(SettingsScreen);

@@ -130,6 +130,22 @@ class Reminder(Document):
         """获取分类显示名称"""
         return dict(self.CATEGORY_CHOICES).get(self.category, '')
 
+    def _coerce_reference(self, value):
+        """
+        让参考时间与 due_date 的 tz 形态一致。
+
+        mongoengine 默认返回 naive UTC，而 timezone.now() 是 aware；
+        直接比较会抛 "can't compare offset-naive and offset-aware datetimes"，
+        导致通知调度永远失败（_schedule_notification 吞掉异常返回 None）。
+        """
+        if value is None or self.due_date is None:
+            return value
+        if timezone.is_naive(self.due_date) and timezone.is_aware(value):
+            return value.replace(tzinfo=None)
+        if timezone.is_aware(self.due_date) and timezone.is_naive(value):
+            return timezone.make_aware(value, timezone.get_default_timezone())
+        return value
+
     def get_next_occurrence(self, after=None):
         """
         获取下一次提醒时间，支持从指定时间点开始计算。
@@ -146,7 +162,7 @@ class Reminder(Document):
         from datetime import timedelta, datetime
         import calendar
 
-        ref_date = after or timezone.now()
+        ref_date = self._coerce_reference(after or timezone.now())
 
         # 对于非重复提醒，如果其 due_date 在 ref_date 之后，则返回它，否则无后续
         if self.frequency == 'once':
@@ -228,6 +244,43 @@ class Reminder(Document):
             return None
 
         return next_date
+
+    def get_next_unexcepted_occurrence(self, after=None):
+        """
+        获取下一次未被取消/完成的发生时间（供通知调度使用）。
+
+        `get_next_occurrence` 保持原有语义（返回按频率计算的下一次，供
+        get_occurrences 枚举全部实例）；本方法在其基础上跳过
+        ReminderException 中 cancelled/completed 的实例，并把 rescheduled
+        实例替换为 new_due_date。
+
+        AUD-D-002：取消某一次后，通知不能仍按被取消的那次时间投递。
+        """
+        reference = self._coerce_reference(after or timezone.now())
+        candidate = self.get_next_occurrence(after=after)
+
+        # 防御死循环：正常情况最多跳过 exceptions 数量 + 少量边界
+        guard = 0
+        max_steps = max(len(self.exceptions or []), 1) + 8
+        while candidate and guard < max_steps:
+            guard += 1
+            exception = next(
+                (
+                    exc for exc in (self.exceptions or [])
+                    if exc.original_occurrence_date
+                    and exc.original_occurrence_date.date() == candidate.date()
+                ),
+                None,
+            )
+            if not exception:
+                return candidate
+            if exception.status == 'rescheduled' and exception.new_due_date:
+                rescheduled = self._coerce_reference(exception.new_due_date)
+                return rescheduled if rescheduled > reference else None
+            # cancelled / completed：跳到再下一次
+            candidate = self.get_next_occurrence(after=candidate)
+
+        return candidate
 
 class ReminderNotification(Document):
     """

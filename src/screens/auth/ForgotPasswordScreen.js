@@ -33,7 +33,6 @@ const ForgotPasswordScreen = ({ navigation }) => {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
   const [countdown, setCountdown] = useState(0);
-  const [verificationId, setVerificationId] = useState('');
   const [contactInfo, setContactInfo] = useState('');
 
   // 倒计时效果
@@ -165,49 +164,21 @@ const ForgotPasswordScreen = ({ navigation }) => {
     }
   };
 
-  // 验证验证码
-  const handleVerifyCode = async () => {
-    // 清除之前的错误
+  // 验证验证码（仅本地格式校验）
+  //
+  // AUD-G-001：后端没有独立的「校验密码重置验证码」接口，验证码由
+  // POST /auth/password/reset/ 一次性校验。原实现调用恒抛错的桩，
+  // 导致所有用户都卡在第 2 步。这里不再远程校验，直接进入设置新密码，
+  // 验证码错误会在最后一步由后端返回。
+  const handleVerifyCode = () => {
     setError('');
 
-    // 验证验证码
     if (!validateCode()) {
       return;
     }
 
-    try {
-      setIsLoading(true);
-      Haptics.lightFeedback();
-
-      // 准备请求数据
-      const requestData = {
-        code: verificationCode,
-      };
-
-      // 根据重置类型设置请求参数
-      if (resetType === 'email') {
-        requestData.email = email;
-      } else {
-        requestData.phone = phone;
-      }
-
-      // 调用验证验证码API
-      const response = await authApi.verifyResetCode(requestData);
-
-      if (response.success) {
-        // 保存验证ID
-        setVerificationId(response.data.verification_id);
-
-        // 进入下一步
-        setCurrentStep(3);
-      } else {
-        setError(response.message || '验证码验证失败，请检查后重试');
-      }
-    } catch (err) {
-      setError(err.message || '验证码验证失败，请稍后重试');
-    } finally {
-      setIsLoading(false);
-    }
+    Haptics.lightFeedback();
+    setCurrentStep(3);
   };
 
   // 重置密码
@@ -224,10 +195,12 @@ const ForgotPasswordScreen = ({ navigation }) => {
       setIsLoading(true);
       Haptics.lightFeedback();
 
-      // 准备请求数据
+      // AUD-G-001：验证码与新密码一次性提交，字段名对齐后端
+      // PasswordResetSerializer（verification_code / confirm_password）。
       const requestData = {
-        verification_id: verificationId,
+        verification_code: verificationCode,
         new_password: newPassword,
+        confirm_password: confirmPassword,
       };
 
       // 根据重置类型设置请求参数
@@ -270,6 +243,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
       style={[styles.container, { backgroundColor: colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 64 : 0}
+      testID="screen.forgotPassword"
     >
       <ScrollView
         contentContainerStyle={styles.scrollContainer}
@@ -299,7 +273,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
 
           {/* 错误信息 */}
           {error ? (
-            <Text style={styles.errorText}>{error}</Text>
+            <Text style={styles.errorText} testID="state.forgotPassword.error">{error}</Text>
           ) : null}
 
           {/* 步骤1: 选择重置方式 */}
@@ -316,6 +290,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                     resetType === 'email' && styles.resetTypeButtonActive,
                   ]}
                   onPress={() => setResetType('email')}
+                  testID="action.forgotPassword.type.email"
                 >
                   <Text
                     style={[
@@ -333,6 +308,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                     resetType === 'phone' && styles.resetTypeButtonActive,
                   ]}
                   onPress={() => setResetType('phone')}
+                  testID="action.forgotPassword.type.phone"
                 >
                   <Text
                     style={[
@@ -354,6 +330,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                   keyboardType="email-address"
                   autoCapitalize="none"
                   error={emailError}
+                  testID="input.forgotPassword.email"
                 />
               ) : (
                 <Input
@@ -364,6 +341,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                   keyboardType="phone-pad"
                   maxLength={11}
                   error={phoneError}
+                  testID="input.forgotPassword.phone"
                 />
               )}
 
@@ -373,6 +351,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 loading={isLoading}
                 disabled={isLoading}
                 style={styles.actionButton}
+                testID="action.forgotPassword.sendCode"
               />
             </>
           )}
@@ -392,6 +371,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 keyboardType="number-pad"
                 maxLength={6}
                 error={codeError}
+                testID="input.forgotPassword.code"
               />
 
               <Button
@@ -400,14 +380,15 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 type="text"
                 disabled={countdown > 0}
                 style={styles.resendButton}
+                testID="action.forgotPassword.resendCode"
               />
 
               <Button
-                title="验证"
+                title="下一步"
                 onPress={handleVerifyCode}
-                loading={isLoading}
-                disabled={isLoading || !verificationCode}
+                disabled={!verificationCode}
                 style={styles.actionButton}
+                testID="action.forgotPassword.verifyCode"
               />
 
               <Button
@@ -415,6 +396,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 type="text"
                 onPress={() => setCurrentStep(1)}
                 style={styles.backButton}
+                testID="action.forgotPassword.backToContact"
               />
             </>
           )}
@@ -433,6 +415,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 placeholder="请输入新密码"
                 secureTextEntry
                 error={passwordError}
+                testID="input.forgotPassword.newPassword"
               />
 
               <Input
@@ -442,6 +425,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 placeholder="请再次输入新密码"
                 secureTextEntry
                 error={passwordError ? '' : null}
+                testID="input.forgotPassword.confirmPassword"
               />
 
               <Button
@@ -450,6 +434,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 loading={isLoading}
                 disabled={isLoading}
                 style={styles.actionButton}
+                testID="action.forgotPassword.resetPassword"
               />
 
               <Button
@@ -457,6 +442,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 type="text"
                 onPress={() => setCurrentStep(2)}
                 style={styles.backButton}
+                testID="action.forgotPassword.backToCode"
               />
             </>
           )}
@@ -464,7 +450,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
           {/* 步骤4: 完成 */}
           {currentStep === 4 && (
             <>
-              <Text style={styles.successText}>
+              <Text style={styles.successText} testID="state.forgotPassword.success">
                 密码重置成功！
               </Text>
 
@@ -476,6 +462,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 title="返回登录"
                 onPress={navigateToLogin}
                 style={styles.actionButton}
+                testID="action.forgotPassword.finish"
               />
             </>
           )}
@@ -488,6 +475,7 @@ const ForgotPasswordScreen = ({ navigation }) => {
                 type="text"
                 onPress={navigateToLogin}
                 style={styles.linkButton}
+                testID="action.forgotPassword.cancel"
               />
             </View>
           )}
@@ -513,8 +501,10 @@ const styles = StyleSheet.create({
     marginBottom: SPACING.XLARGE,
   },
   logo: {
-    width: 400,
-    height: 200,
+    // UX-04：平板优先不等于写死 400 宽；窄屏按比例收缩，宽屏封顶。
+    width: '70%',
+    maxWidth: 400,
+    aspectRatio: 2,
     marginBottom: SPACING.MEDIUM,
   },
 

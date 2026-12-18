@@ -276,6 +276,9 @@ const VoicePlayer = ({
               : startPlayer
           }
           disabled={!fileExists}
+          accessibilityRole="button"
+          accessibilityLabel={isPlaying ? (isPaused ? '继续播放语音' : '暂停播放语音') : '播放语音'}
+          accessibilityState={{ disabled: !fileExists, selected: isPlaying }}
         >
           <Icon
             name={
@@ -382,6 +385,9 @@ const VoicePlayer = ({
               : startPlayer
           }
           disabled={!fileExists}
+          accessibilityRole="button"
+          accessibilityLabel={isPlaying ? (isPaused ? '继续播放语音' : '暂停播放语音') : '播放语音'}
+          accessibilityState={{ disabled: !fileExists, selected: isPlaying }}
         >
           <Icon
             name={
@@ -413,6 +419,8 @@ const VoicePlayer = ({
               },
             ]}
             onPress={stopPlayer}
+            accessibilityRole="button"
+            accessibilityLabel="停止播放语音"
           >
             <Icon name="stop" size={20} color={colors.error} />
           </TouchableOpacity>

@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
@@ -10,13 +11,16 @@ import {
   Alert,
   ActivityIndicator,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import Icon from 'react-native-vector-icons/Ionicons';
 import { groupService } from '../../services/group/groupService';
 import networkErrorService from '../../services/networkErrorService';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const GroupScreen = () => {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
   const colors = theme.colors || theme;
   const [groups, setGroups] = useState([]);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -150,6 +154,8 @@ const GroupScreen = () => {
         <TouchableOpacity
           style={[styles.actionButton, { backgroundColor: colors.primary }]}
           onPress={() => handleViewMembers(item)}
+          accessibilityRole="button"
+          accessibilityLabel={`查看群组 ${item.name} 的成员`}
           testID={`action.group.screen.viewMembers.${item.id}`}
         >
           <Icon name="people" size={20} color="#fff" />
@@ -157,6 +163,8 @@ const GroupScreen = () => {
         <TouchableOpacity
           style={[styles.actionButton, { backgroundColor: colors.error || '#E53935' }]}
           onPress={() => handleDeleteGroup(item.id)}
+          accessibilityRole="button"
+          accessibilityLabel={`删除群组 ${item.name}`}
           testID={`action.group.screen.delete.${item.id}`}
         >
           <Icon name="trash" size={20} color="#fff" />
@@ -191,7 +199,7 @@ const GroupScreen = () => {
         </View>
       ) : null}
 
-      <View style={styles.toolbar} testID="panel.group.screen.toolbar">
+      <View style={[styles.toolbar, { paddingTop: Math.max(insets.top, 8) }]} testID="panel.group.screen.toolbar">
         <TouchableOpacity
           style={[styles.refreshButton, { borderColor: '#BFD7FF' }]}
           onPress={loadGroups}
@@ -230,12 +238,14 @@ const GroupScreen = () => {
       <TouchableOpacity
         style={[styles.createButton, { backgroundColor: colors.primary }]}
         onPress={() => setShowCreateModal(true)}
+        accessibilityRole="button"
+        accessibilityLabel="创建群组"
         testID="action.group.screen.openCreateModal"
       >
         <Icon name="add" size={24} color="#fff" />
       </TouchableOpacity>
 
-      <Modal visible={showCreateModal} transparent animationType="slide" onRequestClose={() => setShowCreateModal(false)}>
+      <Modal visible={showCreateModal} transparent animationType={modalAnimationType('slide')} onRequestClose={() => setShowCreateModal(false)}>
         <View style={styles.modalContainer}>
           <View style={styles.modalContent}>
             <Text style={[styles.modalTitle, { color: colors.text }]}>创建群组</Text>
@@ -278,7 +288,7 @@ const GroupScreen = () => {
         </View>
       </Modal>
 
-      <Modal visible={showMembersModal} transparent animationType="slide" onRequestClose={() => setShowMembersModal(false)}>
+      <Modal visible={showMembersModal} transparent animationType={modalAnimationType('slide')} onRequestClose={() => setShowMembersModal(false)}>
         <View style={styles.modalContainer}>
           <View style={styles.modalContent}>
             <Text style={[styles.modalTitle, { color: colors.text }]} testID="state.group.screen.membersTitle">
@@ -435,4 +445,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default GroupScreen;
+export default withHorizontalSafeArea(GroupScreen);

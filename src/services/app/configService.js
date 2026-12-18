@@ -277,7 +277,7 @@ class ConfigService {
           realm.create('StorageItem', {
             key: 'app_config',
             value: JSON.stringify(this.config),
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }

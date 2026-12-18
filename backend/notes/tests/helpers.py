@@ -26,9 +26,25 @@ def reset_mongo_test_data():
     """
     # 延迟导入：避免测试收集阶段就拉起全部模型
     from users.mongodb_models import UserProfile
-    from notes.mongodb_models import Note, NoteVersion, NoteShare, Category, Tag
+    from notes.mongodb_models import (
+        Category,
+        Note,
+        NoteShare,
+        NoteTemplate,
+        NoteVersion,
+        Tag,
+    )
 
-    for model in (NoteShare, NoteVersion, Note, Tag, Category, UserProfile, MongoUser):
+    for model in (
+        NoteShare,
+        NoteVersion,
+        Note,
+        NoteTemplate,
+        Tag,
+        Category,
+        UserProfile,
+        MongoUser,
+    ):
         model.objects.all().delete()
 
 

@@ -178,7 +178,13 @@ const PostItem = React.memo(({
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.actionButton} onPress={onSharePress} testID={`action.community.postItem.share.${postId}`}>
+          <TouchableOpacity
+            style={styles.actionButton}
+            onPress={onSharePress}
+            accessibilityRole="button"
+            accessibilityLabel="分享帖子"
+            testID={`action.community.postItem.share.${postId}`}
+          >
             <Icon name="share" size={SIZE.icon.md} color={colors.text || '#000000'} />
           </TouchableOpacity>
         </View>

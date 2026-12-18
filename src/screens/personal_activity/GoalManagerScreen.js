@@ -1,6 +1,7 @@
 /**
  * 目标管理界面
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useState, useEffect } from 'react';
 import {
   View,
@@ -480,12 +481,16 @@ const GoalManagerScreen = ({ navigation }) => {
           <TouchableOpacity
             style={styles.actionButton}
             onPress={() => handleEditGoal(goal)}
+            accessibilityRole="button"
+            accessibilityLabel={`编辑目标 ${goal.title}`}
           >
             <Icon name="edit" size={20} color={colors.primary} />
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.actionButton}
             onPress={() => handleDeleteGoal(goal)}
+            accessibilityRole="button"
+            accessibilityLabel={`删除目标 ${goal.title}`}
           >
             <Icon name="delete" size={20} color={colors.error} />
           </TouchableOpacity>
@@ -636,6 +641,8 @@ const GoalManagerScreen = ({ navigation }) => {
             resetForm();
             setModalVisible(true);
           }}
+          accessibilityRole="button"
+          accessibilityLabel="新建目标"
         >
           <Icon name="add" size={24} color={colors.primary} />
         </TouchableOpacity>
@@ -699,7 +706,7 @@ const GoalManagerScreen = ({ navigation }) => {
       {/* 编辑模态框 */}
       <Modal
         visible={modalVisible}
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         presentationStyle="pageSheet"
         onRequestClose={() => setModalVisible(false)}
       >
@@ -989,7 +996,7 @@ const GoalManagerScreen = ({ navigation }) => {
       <Modal
         visible={progressDialogVisible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeProgressDialog}
       >
         <View style={styles.dialogOverlay}>
@@ -1082,7 +1089,7 @@ const GoalManagerScreen = ({ navigation }) => {
       <Modal
         visible={confirmDialogVisible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => {
           setConfirmDialogVisible(false);
           setPendingDeleteGoal(null);

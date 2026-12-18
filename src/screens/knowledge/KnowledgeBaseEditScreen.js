@@ -45,6 +45,15 @@ const COLOR_OPTIONS = [
   '#1ABC9C',
 ];
 
+const COLOR_LABELS = {
+  '#4A90E2': '蓝色',
+  '#50E3C2': '青色',
+  '#F5A623': '橙色',
+  '#E74C3C': '红色',
+  '#9B59B6': '紫色',
+  '#1ABC9C': '绿松石色',
+};
+
 const KnowledgeBaseEditScreen = () => {
   const route = useRoute();
   const navigation = useNavigation();
@@ -113,7 +122,9 @@ const KnowledgeBaseEditScreen = () => {
 
     try {
       if (isEditMode) {
-        await dispatch(updateKnowledgeBase({ id: kbId, ...kbData })).unwrap();
+        // slice 解构 {id, kbData}；旧写法 {id, ...kbData} 会让 kbData 为
+        // undefined，PUT 空体 400，改名/描述永不生效（AUD-C-003）。
+        await dispatch(updateKnowledgeBase({ id: kbId, kbData })).unwrap();
         notifyNonBlocking('知识库已更新');
       } else {
         await dispatch(createKnowledgeBase(kbData)).unwrap();
@@ -179,6 +190,9 @@ const KnowledgeBaseEditScreen = () => {
                 selectedIcon === icon.name && styles.iconOptionSelected,
               ]}
               onPress={() => handleIconSelect(icon.name)}
+              accessibilityRole="button"
+              accessibilityLabel={`选择图标 ${icon.label}`}
+              accessibilityState={{ selected: selectedIcon === icon.name }}
             >
               <Icon name={icon.name} size={28} color={selectedIcon === icon.name ? theme.colors.primary : theme.colors.textSecondary} />
             </TouchableOpacity>
@@ -196,6 +210,9 @@ const KnowledgeBaseEditScreen = () => {
                 selectedColor === color && styles.colorOptionSelected,
               ]}
               onPress={() => handleColorSelect(color)}
+              accessibilityRole="button"
+              accessibilityLabel={`选择主题色 ${COLOR_LABELS[color] || color}`}
+              accessibilityState={{ selected: selectedColor === color }}
             >
               {selectedColor === color && (
                 <Icon name="check" size={20} color="#FFFFFF" />

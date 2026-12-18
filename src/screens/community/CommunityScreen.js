@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -17,15 +18,23 @@ import { useFocusEffect } from '@react-navigation/native';
 import { useDispatch, useSelector } from 'react-redux';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
-import { Button, Card, Skeleton } from '../../components/common';
+import { Card, ScreenState, Skeleton } from '../../components/common';
 import { showToast } from '../../components/common/ToastHelper';
 import { UnifiedSearchBar } from '../../components/search';
-import { fetchPostDetail, fetchPosts, likePost, toggleBookmark } from '../../redux/slices/communitySlice';
+import {
+  fetchCommunityCategories,
+  fetchPostDetail,
+  fetchPosts,
+  likePost,
+  selectCommunityCategories,
+  toggleBookmark,
+} from '../../redux/slices/communitySlice';
 import networkService from '../../services/network/networkService';
 import networkErrorService from '../../services/networkErrorService';
 import realmService from '../../services/database/realmService';
 import { SPACING } from '../../utils/constants/dimensions';
 import tryRestoreDevSession from '../../services/auth/devSessionRestore';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const FALLBACK_THEME = {
   background: '#F2F7FB',
@@ -36,13 +45,6 @@ const FALLBACK_THEME = {
   border: '#D7E8F8',
 };
 
-const CATEGORY_OPTIONS = [
-  { key: 'all', label: '全部' },
-  { key: 'note_template', label: '笔记模板' },
-  { key: 'learning', label: '学习资料' },
-  { key: 'tips', label: '使用技巧' },
-  { key: 'knowledge_graph', label: '知识图谱' },
-];
 const DEV_COMMUNITY_QA_USER_ID = '1';
 const resolveInlineCommunityError = (message) => {
   const normalized = String(message || '').trim();
@@ -103,11 +105,32 @@ const CommunityScreen = ({ navigation }) => {
   });
 
   const { posts, isLoading, error, pagination, likedPosts, bookmarkedPosts } = useSelector((state) => state.community);
+  const selectedCommunityCategories = useSelector(selectCommunityCategories);
+  // AUD-E-003 后续：``|| []`` 在 render 里每次都会产生新数组，
+  // 让下面的 useMemo 依赖每次变化（react-hooks/exhaustive-deps 报错）。
+  // 在 useMemo 内部兜底即可保持引用稳定。
+  const communityCategories = useMemo(
+    () => selectedCommunityCategories || [],
+    [selectedCommunityCategories],
+  );
   const isAuthenticated = useSelector((state) => state.auth?.isAuthenticated);
   const currentUser = useSelector((state) => state.auth?.user);
   const hasMore = pagination.page < pagination.totalPages;
   const interactionBusy = isLoading || refreshing || requestInFlight;
-  const currentCategoryLabel = CATEGORY_OPTIONS.find((i) => i.key === activeCategory)?.label || '全部';
+  // AUD-E-003：分类以 community 接口为准，不再硬编码与笔记域无关的 slug。
+  const categoryOptions = useMemo(
+    () => [
+      { key: 'all', label: '全部' },
+      ...communityCategories
+        .filter(category => category && category.id)
+        .map(category => ({
+          key: String(category.id),
+          label: category.name || category.slug || '未命名分类',
+        })),
+    ],
+    [communityCategories],
+  );
+  const currentCategoryLabel = categoryOptions.find((i) => i.key === activeCategory)?.label || '全部';
 
   const resetTransient = useCallback(() => {
     setLoadMoreError('');
@@ -201,6 +224,10 @@ const CommunityScreen = ({ navigation }) => {
     },
     [activeCategory, beginRequestLock, dispatch, releaseRequestLock]
   );
+
+  useEffect(() => {
+    dispatch(fetchCommunityCategories());
+  }, [dispatch]);
 
   useEffect(() => {
     const category = activeCategory === 'all' ? undefined : activeCategory;
@@ -565,7 +592,15 @@ const CommunityScreen = ({ navigation }) => {
               <Icon name="file-download" size={16} color={palette.textSecondary} />
               <Text style={[styles.statText, { color: palette.textSecondary }]}>{item.downloads}</Text>
             </View>
-            <TouchableOpacity onPress={() => handleBookmark(item.id)} style={styles.statItem} disabled={interactionBusy} testID={`action.community.bookmark.${item.id}`}>
+            <TouchableOpacity
+              onPress={() => handleBookmark(item.id)}
+              style={styles.statItem}
+              disabled={interactionBusy}
+              accessibilityRole="button"
+              accessibilityLabel={bookmarkedPosts[item.id] ? '取消收藏' : '收藏'}
+              accessibilityState={{ selected: Boolean(bookmarkedPosts[item.id]), disabled: interactionBusy }}
+              testID={`action.community.bookmark.${item.id}`}
+            >
               <Icon name={bookmarkedPosts[item.id] ? 'bookmark' : 'bookmark-border'} size={16} color={bookmarkedPosts[item.id] ? palette.primary : palette.textSecondary} />
             </TouchableOpacity>
           </View>
@@ -671,16 +706,27 @@ const CommunityScreen = ({ navigation }) => {
 
   const renderEmpty = () => (
     <View>
-      <View style={styles.emptyContainer} testID="state.community.empty">
-        <View style={styles.emptyIconShell}>
-          <Icon name="forum" size={28} color={palette.primary} />
-        </View>
-        <Text style={[styles.emptyTitle, { color: palette.text }]}>暂无社区内容</Text>
-        <Text style={[styles.emptyText, { color: palette.textSecondary }]}>可下拉刷新，或切换分类后再试。</Text>
-        <Button mode="contained" onPress={handleRefresh} testID="action.community.refreshEmpty">
-          立即刷新
-        </Button>
-      </View>
+      {error ? (
+        <ScreenState
+          status="error"
+          scope="community.feed"
+          title="社区内容加载失败"
+          message={resolveInlineCommunityError(error)}
+          onRetry={handleRefresh}
+        />
+      ) : (
+        <ScreenState
+          status="empty"
+          scope="community.feed"
+          testID="state.community.empty"
+          icon="forum"
+          title="暂无社区内容"
+          message="可下拉刷新，或切换分类后再试。"
+          actionLabel="立即刷新"
+          onAction={handleRefresh}
+          actionTestID="action.community.refreshEmpty"
+        />
+      )}
       {__DEV__ ? renderDevQaPanel() : null}
     </View>
   );
@@ -710,7 +756,7 @@ const CommunityScreen = ({ navigation }) => {
 
   const pageState = isLoading && posts.length === 0 ? 'loading' : posts.length > 0 ? 'ready' : error ? 'error' : 'empty';
   const topInsetSpacing = Platform.OS === 'android' ? 0 : Math.max(insets.top, 12);
-  const shouldShowInlineError = Boolean(error) && posts.length === 0;
+  const shouldShowInlineError = Boolean(error) && posts.length > 0;
 
   return (
     <>
@@ -739,7 +785,15 @@ const CommunityScreen = ({ navigation }) => {
             <Text style={[styles.headerSubtitle, { color: palette.textSecondary }]}>浏览帖子、动态和社区资源</Text>
           </View>
           <View style={styles.headerActions}>
-            <TouchableOpacity style={styles.headerButton} onPress={handleRefresh} disabled={interactionBusy} testID="action.community.refresh">
+            <TouchableOpacity
+              style={styles.headerButton}
+              onPress={handleRefresh}
+              disabled={interactionBusy}
+              accessibilityRole="button"
+              accessibilityLabel="刷新社区内容"
+              accessibilityState={{ disabled: interactionBusy, busy: refreshing }}
+              testID="action.community.refresh"
+            >
               <Icon name="refresh" size={21} color={palette.text} />
             </TouchableOpacity>
             <TouchableOpacity
@@ -752,23 +806,12 @@ const CommunityScreen = ({ navigation }) => {
                 navigation.navigate('Notifications');
               }}
               disabled={interactionBusy}
+              accessibilityRole="button"
+              accessibilityLabel="通知消息"
+              accessibilityState={{ disabled: interactionBusy }}
               testID="action.community.notifications"
             >
               <Icon name="notifications" size={21} color={palette.text} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.headerButton}
-              onPress={() => {
-                if (interactionBusy) {
-                  return;
-                }
-                setActionSource('openActivity');
-                navigation.navigate('Activity');
-              }}
-              disabled={interactionBusy}
-              testID="action.community.activity"
-            >
-              <Icon name="dynamic-feed" size={21} color={palette.text} />
             </TouchableOpacity>
           </View>
         </View>
@@ -807,8 +850,7 @@ const CommunityScreen = ({ navigation }) => {
 
         <View style={styles.categoryWrap}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            {CATEGORY_OPTIONS.map((option) => (
-              <TouchableOpacity
+            {categoryOptions.map((option) => (              <TouchableOpacity
                 key={option.key}
                 style={[
                   styles.categoryButton,
@@ -895,7 +937,7 @@ const CommunityScreen = ({ navigation }) => {
       <Modal
         visible={devQaDialog.visible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeDevQaDialog}
       >
         <View style={styles.dialogOverlay}>
@@ -1053,33 +1095,6 @@ const styles = StyleSheet.create({
     paddingBottom: SPACING.LARGE,
   },
   footerText: { marginLeft: 8, fontSize: 13, fontWeight: '600' },
-  emptyContainer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginHorizontal: 0,
-    marginTop: 0,
-    minHeight: 360,
-    paddingHorizontal: SPACING.LARGE,
-    paddingTop: SPACING.LARGE + 2,
-    paddingBottom: SPACING.LARGE + 6,
-    borderRadius: 22,
-    borderWidth: 1,
-    borderColor: '#D6E9FB',
-    backgroundColor: 'rgba(255,255,255,0.88)',
-  },
-  emptyIconShell: {
-    width: 58,
-    height: 58,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(33,150,243,0.10)',
-    borderWidth: 1,
-    borderColor: 'rgba(33,150,243,0.18)',
-    marginBottom: SPACING.SMALL,
-  },
-  emptyTitle: { fontSize: 18, fontWeight: '700', marginBottom: SPACING.SMALL },
-  emptyText: { fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: SPACING.MEDIUM },
   devQaPanel: {
     width: '100%',
     marginTop: SPACING.MEDIUM,
@@ -1231,4 +1246,4 @@ const styles = StyleSheet.create({
   disabled: { opacity: 0.56 },
 });
 
-export default CommunityScreen;
+export default withHorizontalSafeArea(CommunityScreen);

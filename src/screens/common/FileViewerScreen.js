@@ -7,9 +7,10 @@ import {
   View,
   StyleSheet,
   ActivityIndicator,
-  SafeAreaView,
   TouchableOpacity,
+  Image,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { Text } from '../../components/common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
@@ -19,7 +20,8 @@ import { downloadCacheService } from '../../services/files/downloadCacheService'
 import { buildCacheSaveMetadata } from '../../services/files/cacheSaveMetadata';
 import { fileService } from '../../services/files';
 import { useNavigation } from '@react-navigation/native';
-import { buildFileInfo } from './fileViewerHelpers';
+import { buildFileInfo, resolveFileViewerType } from './fileViewerHelpers';
+import VoicePlayer from '../../components/voice/VoicePlayer';
 
 /**
  * 文件查看器屏幕
@@ -143,26 +145,9 @@ const FileViewerScreen = ({ route }) => {
         }
         console.log('文件信息:', stats);
 
-        // 确定文件类型
-        let fileType = type;
-        if (!fileType) {
-          // 根据文件扩展名确定类型
-          const extension = uri.includes('.') ? uri.split('.').pop().toLowerCase() : '';
-          if (extension === 'pdf') {
-            fileType = 'pdf';
-          } else if (extension === 'docx') {
-            fileType = 'docx';
-          } else if (extension === 'doc') {
-            fileType = 'doc';
-          } else if (extension === 'ppt' || extension === 'pptx') {
-            fileType = 'powerpoint';
-          } else if (extension === 'md' || extension === 'markdown' || extension === 'txt') {
-            fileType = (extension === 'md' || extension === 'markdown') ? 'markdown' : 'text';
-          } else {
-            // 无扩展名时，根据上游传入的 type 再次兜底
-            fileType = type || 'unknown';
-          }
-        }
+        // 确定文件类型（NA-DATA-13：把 MIME/扩展名/内部类型归一，
+        // 图片与音频不再落到 unknown）
+        const fileType = resolveFileViewerType({ type, name, uri });
 
         console.log('File type detection:', { fileName: name, fileType, fileUri: uri, detectedType: fileType, routingDecision: 'renderViewer' });
 
@@ -278,6 +263,25 @@ const FileViewerScreen = ({ route }) => {
                 },
               }}
             />
+          </View>
+        );
+
+      case 'image':
+        return (
+          <View style={styles.mediaContainer} testID="viewer.file.image">
+            <Image
+              source={{uri: fileInfo.uri}}
+              style={styles.image}
+              resizeMode="contain"
+              accessibilityLabel={`图片预览：${fileInfo.name}`}
+            />
+          </View>
+        );
+
+      case 'audio':
+        return (
+          <View style={styles.audioContainer} testID="viewer.file.audio">
+            <VoicePlayer source={fileInfo.uri} showFileName />
           </View>
         );
 
@@ -436,6 +440,21 @@ const styles = StyleSheet.create({
     width: '100%',
     height: '100%',
     position: 'relative',
+  },
+  mediaContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16,
+  },
+  image: {
+    width: '100%',
+    height: '100%',
+  },
+  audioContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 24,
   },
 });
 

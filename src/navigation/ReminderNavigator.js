@@ -1,6 +1,7 @@
 import React from 'react';
 import { createStackNavigator } from '@react-navigation/stack';
 import { useTheme } from '../context/ThemeContext';
+import { useReduceMotion } from '../hooks/useReduceMotion';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 // 导入屏幕
@@ -92,10 +93,13 @@ const Stack = createStackNavigator();
  */
 const ReminderNavigator = () => {
   const { theme } = useTheme();
+  const { isReduceMotionEnabled } = useReduceMotion();
 
   return (
     <Stack.Navigator
       screenOptions={{
+        // NA-UX-22：系统减弱动态时关闭页面切换动画。
+        animation: isReduceMotionEnabled ? 'none' : 'default',
         headerShown: false,
         cardStyle: { backgroundColor: theme.background },
       }}

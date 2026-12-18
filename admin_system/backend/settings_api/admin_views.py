@@ -73,6 +73,9 @@ def _serialize_admin(user):
             if getattr(user, "last_login", None)
             else None
         ),
+        # AUD-H-008：前端表格有「最后登录IP」列，模型也存了该字段，
+        # 但序列化时漏掉，页面永远显示 '-'。
+        "lastLoginIp": getattr(user, "last_login_ip", "") or "",
         "createdAt": (
             user.date_joined.strftime("%Y-%m-%d")
             if getattr(user, "date_joined", None)

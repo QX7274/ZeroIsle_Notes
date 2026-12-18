@@ -9,11 +9,13 @@ import {
   ScrollView,
   ActivityIndicator,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { Text } from '../../components/common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import personalActivityApi from '../../services/api/personalActivityApi';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const normalizeGoalListPayload = (payload) => {
   if (Array.isArray(payload?.data)) {
@@ -53,6 +55,7 @@ const normalizeCategoryListPayload = (payload) => {
 
 const AnalyticsScreen = ({ navigation }) => {
   const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
   const [activeTab, setActiveTab] = useState('reports');
   const [loading, setLoading] = useState(false);
   const [reportData, setReportData] = useState(null);
@@ -482,7 +485,7 @@ const AnalyticsScreen = ({ navigation }) => {
   return (
     <View style={[styles.container, { backgroundColor: colors.background }]}>
       {/* 头部 */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingTop: Math.max(insets.top, 12) }]}>
         <ScreenHeaderBackButton onPress={() => navigation.goBack()} testID="action.analytics.back" style={styles.backButton} />
         <Text variant="h2" style={styles.headerTitle}>数据分析</Text>
         <View style={styles.placeholder} />
@@ -849,4 +852,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default AnalyticsScreen;
+export default withHorizontalSafeArea(AnalyticsScreen);

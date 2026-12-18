@@ -49,6 +49,45 @@ const sanitizeHistoryObject = (raw) => {
   return normalized;
 };
 
+const createWelcomeMessage = () => ({
+  id: Date.now().toString(),
+  text: '你好！我是零屿笔记的AI助手，有什么可以帮助你的吗？',
+  sender: 'assistant',
+  timestamp: new Date().toISOString(),
+});
+
+// 会话 ID 是毫秒时间戳；恢复「最近会话」时按数值取最大，兼容历史非数值 key。
+const latestSessionId = (historyObj) => {
+  const ids = Object.keys(historyObj);
+  if (ids.length === 0) {return null;}
+  return ids.reduce((latest, id) => {
+    const current = Number(id);
+    const previous = Number(latest);
+    if (Number.isFinite(current) && Number.isFinite(previous)) {
+      return current > previous ? id : latest;
+    }
+    return String(id) > String(latest) ? id : latest;
+  });
+};
+
+const persistHistoryObject = (realm, historyObj) => {
+  const safeHistory = sanitizeHistoryObject(historyObj);
+  realm.write(() => {
+    const existingItem = realm.objects('StorageItem').filtered(`key = "${STORAGE_KEYS.CHAT_HISTORY}"`);
+    if (existingItem.length > 0) {
+      existingItem[0].value = JSON.stringify(safeHistory);
+      existingItem[0].updated_at = new Date();
+    } else {
+      realm.create('StorageItem', {
+        key: STORAGE_KEYS.CHAT_HISTORY,
+        value: JSON.stringify(safeHistory),
+        createdAt: new Date(),
+        updated_at: new Date(),
+      });
+    }
+  });
+};
+
 export const __testables__ = {
   sanitizeSessionMessages,
   sanitizeHistoryObject,
@@ -83,9 +122,11 @@ const initialState = {
 // 异步操作：发送消息
 export const sendMessage = createAsyncThunk(
   'aiAssistant/sendMessage',
-  async ({ message, history }, { getState, dispatch, rejectWithValue }) => {
+  async ({ message, history, sessionId }, { getState, dispatch, rejectWithValue }) => {
     try {
       const { aiEngine, aiModel, streamEnabled } = getState().aiAssistant;
+      // 会话 ID 由屏幕传入；缺失时退回时间戳，保证历史仍可保存。
+      const activeSessionId = sessionId || Date.now().toString();
 
       // 创建用户消息
       const userMessage = {
@@ -136,6 +177,9 @@ export const sendMessage = createAsyncThunk(
               id: assistantMessageId,
               text: fullText,
             }));
+            // AUD-B-008：流式完成后把整段对话写入会话历史，
+            // 否则退出再进入只剩用户消息或空回复。
+            dispatch(saveChatHistory(activeSessionId));
           },
           // 错误回调
           (error) => {
@@ -143,6 +187,7 @@ export const sendMessage = createAsyncThunk(
               id: assistantMessageId,
               error: error.message || '发送消息失败',
             }));
+            dispatch(saveChatHistory(activeSessionId));
           }
         );
 
@@ -163,6 +208,13 @@ export const sendMessage = createAsyncThunk(
             sender: 'assistant',
             timestamp: new Date().toISOString(),
           };
+
+          // 先同步写入 Redux，再保存历史，避免把占位符 '...' 落库。
+          dispatch(updateStreamingMessage({
+            id: assistantMessageId,
+            text: assistantMessage.text,
+          }));
+          dispatch(saveChatHistory(activeSessionId));
 
           return assistantMessage;
         } else {
@@ -377,100 +429,23 @@ export const loadChatHistory = createAsyncThunk(
       const realm = await realmService.getRealm();
       const historyItem = realm.objects('StorageItem').filtered(`key = "${STORAGE_KEYS.CHAT_HISTORY}"`);
       const savedHistory = historyItem.length > 0 ? historyItem[0].value : null;
+      const { safeParseJSON } = require('../../utils/jsonUtils');
+      const historyObj = sanitizeHistoryObject(savedHistory ? safeParseJSON(savedHistory, {}) : {});
 
-      if (savedHistory) {
-        // 导入安全JSON解析工具
-        const { safeParseJSON } = require('../../utils/jsonUtils');
+      // 未指定会话时恢复最近一次会话，而不是每次启动都新建（AUD-B-008）。
+      const latestId = latestSessionId(historyObj);
+      const targetId = sessionId || latestId;
 
-        // 使用安全解析函数
-        const historyObj = sanitizeHistoryObject(safeParseJSON(savedHistory, {}));
-
-        // 如果提供了会话ID，加载特定会话
-        if (sessionId && historyObj[sessionId]) {
-          return historyObj[sessionId];
-        }
-        // 如果没有提供会话ID或会话不存在，创建新会话
-        else {
-          // 添加欢迎消息
-          const welcomeMessage = {
-            id: Date.now().toString(),
-            text: '你好！我是零屿笔记的AI助手，有什么可以帮助你的吗？',
-            sender: 'assistant',
-            timestamp: new Date().toISOString(),
-          };
-
-          // 如果没有历史记录对象，创建一个新的
-          if (!historyObj || typeof historyObj !== 'object') {
-            const newHistory = {};
-            const newSessionId = sessionId || Date.now().toString();
-            newHistory[newSessionId] = sanitizeSessionMessages([welcomeMessage]);
-            realm.write(() => {
-              const existingItem = realm.objects('StorageItem').filtered(`key = "${STORAGE_KEYS.CHAT_HISTORY}"`);
-              if (existingItem.length > 0) {
-                existingItem[0].value = JSON.stringify(newHistory);
-                existingItem[0].updated_at = new Date();
-              } else {
-                realm.create('StorageItem', {
-                  key: STORAGE_KEYS.CHAT_HISTORY,
-                  value: JSON.stringify(newHistory),
-                  createdAt: new Date(),
-                  updated_at: new Date(),
-                });
-              }
-            });
-            return [welcomeMessage];
-          }
-
-          // 创建新会话
-          const newSessionId = sessionId || Date.now().toString();
-          historyObj[newSessionId] = sanitizeSessionMessages([welcomeMessage]);
-          const safeHistory = sanitizeHistoryObject(historyObj);
-          realm.write(() => {
-            const existingItem = realm.objects('StorageItem').filtered(`key = "${STORAGE_KEYS.CHAT_HISTORY}"`);
-            if (existingItem.length > 0) {
-              existingItem[0].value = JSON.stringify(safeHistory);
-              existingItem[0].updated_at = new Date();
-            } else {
-              realm.create('StorageItem', {
-                key: STORAGE_KEYS.CHAT_HISTORY,
-                value: JSON.stringify(safeHistory),
-                createdAt: new Date(),
-                updated_at: new Date(),
-              });
-            }
-          });
-          return [welcomeMessage];
-        }
-      } else {
-        // 添加欢迎消息
-        const welcomeMessage = {
-          id: Date.now().toString(),
-          text: '你好！我是零屿笔记的AI助手，有什么可以帮助你的吗？',
-          sender: 'assistant',
-          timestamp: new Date().toISOString(),
-        };
-
-        // 创建新的历史记录对象
-        const newHistory = {};
-        const newSessionId = sessionId || Date.now().toString();
-        newHistory[newSessionId] = sanitizeSessionMessages([welcomeMessage]);
-
-        realm.write(() => {
-          const existingItem = realm.objects('StorageItem').filtered(`key = "${STORAGE_KEYS.CHAT_HISTORY}"`);
-          if (existingItem.length > 0) {
-            existingItem[0].value = JSON.stringify(sanitizeHistoryObject(newHistory));
-            existingItem[0].updated_at = new Date();
-          } else {
-            realm.create('StorageItem', {
-              key: STORAGE_KEYS.CHAT_HISTORY,
-              value: JSON.stringify(sanitizeHistoryObject(newHistory)),
-              createdAt: new Date(),
-              updated_at: new Date(),
-            });
-          }
-        });
-        return [welcomeMessage];
+      if (targetId && Array.isArray(historyObj[targetId]) && historyObj[targetId].length > 0) {
+        return { sessionId: targetId, messages: historyObj[targetId] };
       }
+
+      // 指定会话不存在（或历史为空）：在原 ID 下写入欢迎消息；无 ID 时新建会话。
+      const newSessionId = targetId || Date.now().toString();
+      const welcomeMessage = createWelcomeMessage();
+      historyObj[newSessionId] = sanitizeSessionMessages([welcomeMessage]);
+      persistHistoryObject(realm, historyObj);
+      return { sessionId: newSessionId, messages: [welcomeMessage] };
     } catch (error) {
       return rejectWithValue(error.message || '加载聊天历史失败');
     }
@@ -483,7 +458,6 @@ export const saveChatHistory = createAsyncThunk(
   async (sessionId, { getState, rejectWithValue }) => {
     try {
       const { messages } = getState().aiAssistant;
-      const currentSessionId = sessionId || Date.now().toString();
 
       // 获取现有历史记录
       const realm = await realmService.getRealm();
@@ -509,25 +483,10 @@ export const saveChatHistory = createAsyncThunk(
         }
       }
 
-      // 更新当前会话的消息
+      // 更新当前会话的消息；未传会话 ID 时优先沿用最近会话，避免每次保存新建会话。
+      const currentSessionId = sessionId || latestSessionId(historyObj) || Date.now().toString();
       historyObj[currentSessionId] = sanitizeSessionMessages(messages);
-      const safeHistory = sanitizeHistoryObject(historyObj);
-
-      // 保存更新后的历史记录
-      realm.write(() => {
-        const existingItem = realm.objects('StorageItem').filtered(`key = "${STORAGE_KEYS.CHAT_HISTORY}"`);
-        if (existingItem.length > 0) {
-          existingItem[0].value = JSON.stringify(safeHistory);
-          existingItem[0].updated_at = new Date();
-        } else {
-          realm.create('StorageItem', {
-            key: STORAGE_KEYS.CHAT_HISTORY,
-            value: JSON.stringify(safeHistory),
-            createdAt: new Date(),
-            updated_at: new Date(),
-          });
-        }
-      });
+      persistHistoryObject(realm, historyObj);
       return { sessionId: currentSessionId, messages };
     } catch (error) {
       return rejectWithValue(error.message || '保存聊天历史失败');
@@ -586,11 +545,32 @@ const aiAssistantSlice = createSlice({
       state.currentStreamController = action.payload;
     },
     // 取消当前流
+    // AUD-B-002：控制器暴露的是 stop()，旧代码调不存在的 cancel() 会抛
+    // TypeError，且不重置 isLoading，发送按钮永久锁死。
     cancelCurrentStream: (state) => {
       if (state.currentStreamController) {
-        state.currentStreamController.cancel();
+        const controller = state.currentStreamController;
+        try {
+          if (typeof controller.stop === 'function') {
+            controller.stop();
+          } else if (typeof controller.cancel === 'function') {
+            controller.cancel();
+          }
+        } catch (error) {
+          // 取消失败不应阻断状态复位
+        }
         state.currentStreamController = null;
       }
+
+      state.messages.forEach(message => {
+        if (message.isStreaming) {
+          message.isStreaming = false;
+          if (!message.text) {
+            message.text = '已取消';
+          }
+        }
+      });
+      state.isLoading = false;
     },
     // 清空消息
     clearMessages: (state) => {
@@ -750,7 +730,7 @@ const aiAssistantSlice = createSlice({
       })
       .addCase(loadChatHistory.fulfilled, (state, action) => {
         state.isLoading = false;
-        state.messages = action.payload;
+        state.messages = action.payload?.messages || [];
       })
       .addCase(loadChatHistory.rejected, (state, action) => {
         state.isLoading = false;

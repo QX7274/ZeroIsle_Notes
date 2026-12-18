@@ -7,66 +7,89 @@ if not settings.configured:
     settings.configure()
 
 from ..services import AnalyticsService
-from ..models import AnalyticsReport
 
 class AnalyticsServiceTests(TestCase):
 
     def setUp(self):
-        self.mock_mongo_client = mock.MagicMock()
-        self.mock_db = self.mock_mongo_client.get_default_database()
-        self.service = AnalyticsService(mongo_client=self.mock_mongo_client)
+        # 注意：MagicMock 的 __getitem__ 对所有 key 返回同一个子 mock，
+        # 直接当 db 用会让 users/login_logs 共享 aggregate 返回值。
+        # 因此这里用显式 dict，每个集合一个独立 mock。
+        self.users_collection = mock.MagicMock()
+        self.notes_collection = mock.MagicMock()
+        self.comments_collection = mock.MagicMock()
+        self.attachments_collection = mock.MagicMock()
+        self.login_logs_collection = mock.MagicMock()
+        self.mock_db = {
+            'users': self.users_collection,
+            'notes': self.notes_collection,
+            'comments': self.comments_collection,
+            'attachments': self.attachments_collection,
+            'login_logs': self.login_logs_collection,
+        }
+        self.service = AnalyticsService(
+            mongo_host='localhost', mongo_port=27017, mongo_db='test_db'
+        )
+        # 不连接真实 Mongo/Redis：构造后替换为可断言的 mock。
+        self.service.db = self.mock_db
+        self.service.redis_client = mock.MagicMock()
 
-    def test_get_dashboard_data_aggregation_pipeline(self):
-        """Test that the correct aggregation pipeline is built for dashboard data."""
+    def test_get_dashboard_data_uses_real_collections(self):
+        """Test that dashboard data reads the real users/notes/comments collections."""
+        for collection in (
+            self.users_collection,
+            self.notes_collection,
+            self.comments_collection,
+        ):
+            collection.aggregate.return_value = []
+
         self.service.get_dashboard_data()
-        
-        # Check if the aggregate method was called on the 'notes_note' collection
-        self.mock_db.notes_note.aggregate.assert_called_once()
-        pipeline = self.mock_db.notes_note.aggregate.call_args[0][0]
-        
-        # Verify the pipeline structure
-        self.assertEqual(pipeline[0]['$match']['created_at']['$gte'], mock.ANY)
+
+        self.users_collection.count_documents.assert_any_call({})
+        self.users_collection.count_documents.assert_any_call({'status': 'active'})
+        pipeline = self.users_collection.aggregate.call_args[0][0]
+        self.assertIn('$gte', pipeline[0]['$match']['created_at'])
         self.assertEqual(pipeline[1]['$group']['_id']['$dateToString']['format'], '%Y-%m-%d')
         self.assertEqual(pipeline[1]['$group']['count']['$sum'], 1)
 
-    @patch('admin_system.backend.analytics.tasks.generate_report_task.delay')
-    def test_generate_report_async_triggers_task(self, mock_delay):
-        """Test that generating a report asynchronously calls the Celery task."""
-        # Mock the report object creation
-        with mock.patch('admin_system.backend.analytics.models.AnalyticsReport.objects.create') as mock_create:
-            mock_report = mock.MagicMock(spec=AnalyticsReport)
-            mock_report.id = 1
-            mock_create.return_value = mock_report
-
-            report = self.service.generate_report_async('user_activity', 'testuser', {'param': 'value'})
-
-            self.assertIsNotNone(report)
-            # Verify that the Celery task was called with the correct report ID
-            mock_delay.assert_called_once_with(report.id)
+    # 说明（AUD-H-018）：原文件还有一个
+    # test_generate_report_async_triggers_task，调用的
+    # AnalyticsService.generate_report_async 在当前实现中并不存在，
+    # 且 patch 路径带着不存在的 admin_system.backend 前缀，属于长期
+    # 未纳入门禁的失效用例。真实异步入口是 views.py 直接调
+    # generate_report_task.delay，故删除该过期用例，保留其余有效断言。
 
     def test_sanitize_csv_cell_prevents_injection(self):
         """Test that CSV cell sanitization prevents formula injection."""
-        injection_strings = {
-            "=2+2": "'=2+2",
-            "+SUM(A1:A2)": "'+SUM(A1:A2)",
-            "-A1": "'-A1",
-            "@SUM(A1:A2)": "'@SUM(A1:A2)",
-            "safe_string": "safe_string"
-        }
+        output = self.service.export_report(
+            {
+                'rows': [{'name': '=2+2', 'note': '+SUM(A1:A2)'}],
+                'summary': {'@SUM(A1:A2)': '-A1', 'safe_string': 'safe_string'},
+            },
+            'csv',
+        )
 
-        for unsafe, safe in injection_strings.items():
-            self.assertEqual(self.service._sanitize_csv_cell(unsafe), safe)
+        self.assertIn("'=2+2", output)
+        self.assertIn("'+SUM(A1:A2)", output)
+        self.assertIn("'@SUM(A1:A2)", output)
+        self.assertIn("'-A1", output)
 
     def test_get_user_analytics_aggregation_pipeline(self):
         """Test the aggregation pipeline for user analytics."""
-        self.service.get_user_analytics(datetime.now(), datetime.now())
-        self.mock_db.users_user.aggregate.assert_called_once()
-        pipeline = self.mock_db.users_user.aggregate.call_args[0][0]
+        self.users_collection.aggregate.return_value = [{
+            'total_users': [{'count': 3}],
+            'registration_by_hour': [],
+            'status_distribution': [],
+        }]
+        self.login_logs_collection.aggregate.return_value = []
 
-        # Check for the $facet stage, which indicates parallel aggregation
+        result = self.service.get_user_analytics(datetime.now(), datetime.now())
+
+        pipeline = self.users_collection.aggregate.call_args[0][0]
         self.assertIn('$facet', pipeline[1])
         facet_stage = pipeline[1]['$facet']
-        self.assertIn('totalUsers', facet_stage)
-        self.assertIn('registrationByHour', facet_stage)
-        self.assertIn('statusDistribution', facet_stage)
+        self.assertIn('total_users', facet_stage)
+        self.assertIn('registration_by_hour', facet_stage)
+        self.assertIn('status_distribution', facet_stage)
+        self.assertEqual(result['total_users'], 3)
+        self.assertEqual(len(result['registration_by_hour']), 24)
 

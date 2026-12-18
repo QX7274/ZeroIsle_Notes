@@ -4,15 +4,14 @@ import {
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  ActivityIndicator,
   ScrollView,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { Text } from '../common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
-import { Card } from '../common';
+import { Card, ScreenState, resolveStateMessage } from '../common';
+import ListSkeleton from '../common/ListSkeleton';
 import AdvancedMarkdownPreview from '../common/AdvancedMarkdownPreview';
-import networkErrorService from '../../services/networkErrorService';
 
 /**
  * 搜索结果组件
@@ -22,6 +21,7 @@ const SearchResults = ({
   results,
   isLoading,
   error,
+  onRetry,
   onResultPress,
   onFilterChange,
   navigation,
@@ -132,6 +132,9 @@ const SearchResults = ({
             ],
           ]}
           onPress={() => handleFilterChange('all')}
+          accessibilityRole="button"
+          accessibilityLabel="筛选全部结果"
+          accessibilityState={{ selected: activeFilter === 'all' }}
         >
           <Text
             style={[
@@ -155,6 +158,9 @@ const SearchResults = ({
               ],
             ]}
             onPress={() => handleFilterChange(type)}
+            accessibilityRole="button"
+            accessibilityLabel={`筛选${getResultTypeLabel(type)}结果`}
+            accessibilityState={{ selected: activeFilter === type }}
           >
             <Icon
               name={getResultIcon(type)}
@@ -187,7 +193,13 @@ const SearchResults = ({
     const resultDateText = getResultDateText(item);
 
     return (
-      <TouchableOpacity onPress={() => handleResultPress(item)} testID={`item.searchResult.${item.type}.${item.id}`}>
+      <TouchableOpacity
+        onPress={() => handleResultPress(item)}
+        accessibilityRole="button"
+        accessibilityLabel={`${getResultTypeLabel(item.type)}：${displayTitle}${resultDateText ? `，${resultDateText}` : ''}`}
+        accessibilityHint="双击打开搜索结果"
+        testID={`item.searchResult.${item.type}.${item.id}`}
+      >
         <Card style={styles.resultCard}>
           <View style={styles.resultHeader}>
             <View style={styles.resultTypeContainer}>
@@ -244,51 +256,42 @@ const SearchResults = ({
   // 渲染加载状态
   if (isLoading) {
     return (
-      <View style={[styles.centerContainer, { backgroundColor: theme.background }]} testID="state.search.results.loading">
-        <ActivityIndicator size="large" color={theme.primary} />
-        <Text style={[styles.loadingText, { color: theme.textSecondary }]}>
-          搜索中...
-        </Text>
+      <View testID="state.search.results.loading">
+        <ListSkeleton
+          rows={6}
+          colors={theme?.colors || {}}
+          testID="skeleton.search.results"
+          accessibilityLabel="搜索中..."
+        />
       </View>
     );
   }
 
   // 渲染错误状态
   if (error) {
-    // 检查是否是网络错误
-    if (typeof error === 'string' && error.includes('网络')) {
-      // 使用网络错误服务处理网络错误
-      networkErrorService.showNetworkError(new Error(error), {
-        context: '搜索功能',
-        customMessage: '网络连接失败，无法完成搜索',
-      });
-    }
-
     return (
-      <View style={[styles.centerContainer, { backgroundColor: theme.background }]} testID="state.search.results.error">
-        <Icon name="error" size={48} color={theme.error} />
-        <Text style={[styles.errorText, { color: theme.text }]}>
-          搜索失败
-        </Text>
-        <Text style={[styles.errorSubtext, { color: theme.textSecondary }]}>
-          {error}
-        </Text>
-      </View>
+      <ScreenState
+        status="error"
+        scope="search.results"
+        title="搜索失败"
+        message={resolveStateMessage(error)}
+        onRetry={onRetry}
+        style={styles.centerContainer}
+      />
     );
   }
 
   // 渲染空结果
   if (results.length === 0) {
     return (
-      <View style={[styles.centerContainer, { backgroundColor: theme.background }]} testID="state.search.results.empty">
-        <Icon name="search-off" size={48} color={theme.textSecondary} />
-        <Text style={[styles.emptyText, { color: theme.text }]}>
-          未找到匹配结果
-        </Text>
-        <Text style={[styles.emptySubtext, { color: theme.textSecondary }]}>
-          尝试使用不同的搜索词或搜索方式
-        </Text>
-      </View>
+      <ScreenState
+        status="empty"
+        scope="search.results"
+        icon="search-off"
+        title="未找到匹配结果"
+        message="尝试使用不同的搜索词或搜索方式"
+        style={styles.centerContainer}
+      />
     );
   }
 
@@ -325,35 +328,6 @@ const getStyles = (theme) => StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     padding: 30,
-  },
-  loadingText: {
-    marginTop: 20,
-    fontSize: 18,
-    fontWeight: '500',
-  },
-  errorText: {
-    fontSize: 20,
-    fontWeight: '700',
-    marginTop: 20,
-    marginBottom: 10,
-  },
-  errorSubtext: {
-    fontSize: 16,
-    textAlign: 'center',
-    lineHeight: 24,
-    maxWidth: '80%',
-  },
-  emptyText: {
-    fontSize: 20,
-    fontWeight: '700',
-    marginTop: 20,
-    marginBottom: 10,
-  },
-  emptySubtext: {
-    fontSize: 16,
-    textAlign: 'center',
-    lineHeight: 24,
-    maxWidth: '80%',
   },
   filtersContainer: {
     paddingHorizontal: 20,

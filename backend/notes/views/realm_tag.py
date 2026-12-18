@@ -16,6 +16,40 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+# NA-ORG-11：最多 5 级标签（含新建的一级），防止任意深树拖垮列表与选择器。
+MAX_TAG_DEPTH = 5
+
+
+def _resolve_parent_tag(mongo_user, parent_id, current=None):
+    """校验父标签归属、层级与循环。
+
+    Returns:
+        (parent, error)：成功时 error 为 None；失败时 parent 为 None。
+    """
+    if not parent_id:
+        return None, None
+    try:
+        parent = Tag.objects.get(id=parent_id, user=mongo_user, is_deleted=False)
+    except Tag.DoesNotExist:
+        return None, '父标签不存在或已删除'
+
+    level = 1
+    node = parent
+    seen = set()
+    while node is not None:
+        node_id = str(node.id)
+        if node_id in seen:
+            return None, '标签层级存在循环'
+        if current is not None and node_id == str(current.id):
+            return None, '不能把标签设为自己的子标签'
+        seen.add(node_id)
+        if level >= MAX_TAG_DEPTH:
+            return None, f'标签层级最多 {MAX_TAG_DEPTH} 级'
+        node = node.parent
+        level += 1
+    return parent, None
+
+
 class RealmTagViewSet(viewsets.ViewSet):
     """
     MongoDB Realm标签视图集
@@ -30,6 +64,19 @@ class RealmTagViewSet(viewsets.ViewSet):
         if not mongo_user:
             return mongo_user_required_response()
         tags = Tag.objects.filter(user=mongo_user, is_deleted=False)
+        # NA-ORG-11：可按父标签过滤，parent=root 只看顶级标签。
+        parent_filter = request.query_params.get('parent')
+        if parent_filter == 'root':
+            tags = tags.filter(parent=None)
+        elif parent_filter:
+            try:
+                parent_uuid = uuid.UUID(str(parent_filter))
+            except (ValueError, TypeError, AttributeError):
+                return response.Response(
+                    {"detail": "parent 必须是 UUID 或 root"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            tags = tags.filter(parent=parent_uuid)
         serializer = TagSerializer(tags, many=True)
         return response.Response(serializer.data)
 
@@ -67,6 +114,16 @@ class RealmTagViewSet(viewsets.ViewSet):
                         status=status.HTTP_400_BAD_REQUEST
                     )
 
+            # NA-ORG-11：父标签必须是当前用户未删除的标签，最多 5 级。
+            parent, parent_error = _resolve_parent_tag(
+                mongo_user, serializer.validated_data.get('parent')
+            )
+            if parent_error:
+                return response.Response(
+                    {"detail": parent_error},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             # 检查标签名是否已存在
             if Tag.objects.filter(user=mongo_user, name=serializer.validated_data['name'], is_deleted=False).count() > 0:
                 return response.Response(
@@ -81,6 +138,7 @@ class RealmTagViewSet(viewsets.ViewSet):
                 'name': serializer.validated_data['name'],
                 'color': serializer.validated_data.get('color'),
                 'category': category,
+                'parent': parent,
                 'created_at': timezone.now(),
                 'updated_at': timezone.now(),
                 'realm_sync_status': 'pending'
@@ -94,6 +152,64 @@ class RealmTagViewSet(viewsets.ViewSet):
             return response.Response(serializer.data, status=status.HTTP_201_CREATED)
 
         return response.Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['post'], url_path='batch')
+    def batch_create(self, request):
+        """批量创建标签（NA-ORG-15）。
+
+        逐条创建并返回 created/skipped/failed 三段结果：已存在的同名标签
+        记入 skipped，空名/超长或写入异常记入 failed，不再让一个失败吞掉
+        整批已创建结果。重复名称只处理一次。
+        """
+        mongo_user = get_mongo_user(request)
+        if not mongo_user:
+            return mongo_user_required_response()
+
+        names = request.data.get('names')
+        if not isinstance(names, list) or not names:
+            return response.Response(
+                {"detail": "names 必须是非空数组"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        created = []
+        skipped = []
+        failed = []
+        seen = set()
+        for raw in names:
+            name = str(raw or '').strip()
+            if not name or len(name) > 50:
+                failed.append({"name": str(raw or ''), "error": "标签名为空或超过 50 字"})
+                continue
+            if name in seen:
+                skipped.append(name)
+                continue
+            seen.add(name)
+            try:
+                existing = Tag.objects.filter(
+                    user=mongo_user, name=name, is_deleted=False
+                ).first()
+                if existing:
+                    skipped.append(name)
+                    continue
+                tag = Tag(
+                    id=uuid.uuid4(),
+                    user=mongo_user,
+                    name=name,
+                    created_at=timezone.now(),
+                    updated_at=timezone.now(),
+                    realm_sync_status='pending',
+                )
+                tag.save()
+                created.append(TagSerializer(tag).data)
+            except Exception as exc:  # 单条失败不阻断其余标签
+                logger.warning("批量创建标签失败: %s", exc)
+                failed.append({"name": name, "error": "创建失败"})
+
+        return response.Response(
+            {"created": created, "skipped": skipped, "failed": failed},
+            status=status.HTTP_200_OK,
+        )
 
     def update(self, request, pk=None):
         """更新标签"""
@@ -124,10 +240,23 @@ class RealmTagViewSet(viewsets.ViewSet):
                         status=status.HTTP_400_BAD_REQUEST
                     )
 
+                # NA-ORG-11：只有请求显式带 parent 时才改层级；parent=null 表示升为顶级。
+                parent = tag.parent
+                if 'parent' in request.data:
+                    parent, parent_error = _resolve_parent_tag(
+                        mongo_user, serializer.validated_data.get('parent'), current=tag
+                    )
+                    if parent_error:
+                        return response.Response(
+                            {"detail": parent_error},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
                 # 更新标签
                 tag.name = serializer.validated_data['name']
                 tag.color = serializer.validated_data.get('color', tag.color)
                 tag.category = category
+                tag.parent = parent
                 tag.updated_at = timezone.now()
                 tag.realm_sync_status = 'pending'
                 tag.save()
@@ -157,6 +286,13 @@ class RealmTagViewSet(viewsets.ViewSet):
                     {"detail": "该标签下有笔记，无法删除"},
                     status=status.HTTP_400_BAD_REQUEST
                 )
+
+            # NA-ORG-11：删除父标签前把子标签提升到祖父级，避免悬空 parent。
+            for child in Tag.objects.filter(parent=tag, is_deleted=False):
+                child.parent = tag.parent
+                child.updated_at = timezone.now()
+                child.realm_sync_status = 'pending'
+                child.save()
 
             # 软删除标签
             tag.is_deleted = True

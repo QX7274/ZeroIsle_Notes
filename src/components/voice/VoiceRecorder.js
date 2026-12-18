@@ -372,6 +372,8 @@ const VoiceRecorder = ({
                 },
               ]}
               onPress={cancelRecording}
+              accessibilityRole="button"
+              accessibilityLabel="取消录音"
             >
               <Icon name="close" size={24} color={colors.error} />
             </TouchableOpacity>
@@ -389,6 +391,9 @@ const VoiceRecorder = ({
                 },
               ]}
               onPress={isPaused ? resumeRecording : pauseRecording}
+              accessibilityRole="button"
+              accessibilityLabel={isPaused ? '继续录音' : '暂停录音'}
+              accessibilityState={{ selected: isPaused }}
             >
               <Icon
                 name={isPaused ? 'play-arrow' : 'pause'}
@@ -407,6 +412,8 @@ const VoiceRecorder = ({
                 },
               ]}
               onPress={() => stopRecording()}
+              accessibilityRole="button"
+              accessibilityLabel="停止录音"
             >
               <Icon name="stop" size={24} color={colors.success} />
             </TouchableOpacity>
@@ -422,6 +429,8 @@ const VoiceRecorder = ({
               },
             ]}
             onPress={startRecording}
+            accessibilityRole="button"
+            accessibilityLabel="开始录音"
           >
             <Icon name="mic" size={32} color={colors.primary} />
           </TouchableOpacity>

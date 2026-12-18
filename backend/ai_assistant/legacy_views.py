@@ -41,32 +41,122 @@ from common.error_codes import (
 logger = logging.getLogger(__name__)
 
 
+ENGINE_SERVICES = {
+    'openai': OpenAIService,
+    'baidu': BaiduService,
+    'xunfei': XunfeiService,
+    'zhipu': ZhipuService,
+    'qianfan': QianfanService,
+    'moonshot': MoonshotService,
+}
+
+
+def _resolve_ai_service(engine):
+    """按引擎名实例化 provider；未知引擎回退 OpenAI，并返回归一化后的名字。
+
+    注意必须实例化：chat_completion 是实例方法，旧写法把类当实例调用，
+    会以 messages 充当 self 并抛 TypeError（被 except 吞成 503）。
+    """
+    engine_name = (engine or 'openai').strip().lower()
+    service_cls = ENGINE_SERVICES.get(engine_name)
+    if service_cls is None:
+        service_cls = OpenAIService
+        engine_name = 'openai'
+    return service_cls(), engine_name
+
+
+def _normalize_chat_messages(data):
+    """
+    同时接受两种聊天请求形状：
+      1. OpenAI 风格：{messages: [{role, content}]}
+      2. 客户端风格：{message|prompt, history: [{sender, text}|{role, content}]}
+
+    旧实现只读 messages，客户端发 message 时必然 400 / 空回复（AUD-B-001）。
+    """
+    raw_messages = data.get('messages')
+    if isinstance(raw_messages, list) and raw_messages:
+        return raw_messages
+
+    messages = []
+    history = data.get('history') or []
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        role = item.get('role')
+        content = item.get('content')
+        if not role:
+            sender = (item.get('sender') or '').strip().lower()
+            role = 'assistant' if sender in ('assistant', 'ai', 'bot') else 'user'
+            content = item.get('text', content)
+        if content:
+            messages.append({'role': role, 'content': str(content)})
+
+    text = data.get('message') or data.get('prompt') or ''
+    if text:
+        messages.append({'role': 'user', 'content': str(text)})
+    return messages
+
+
+def _extract_reply(result):
+    """各 provider 返回键不一致（content/result/message），统一取文本。"""
+    if isinstance(result, str):
+        return result
+    if isinstance(result, dict):
+        for key in ('content', 'result', 'message', 'text'):
+            value = result.get(key)
+            if isinstance(value, str) and value:
+                return value
+    return ''
+
+
+def _extract_usage(result):
+    usage = result.get('usage') if isinstance(result, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    prompt_tokens = usage.get('prompt_tokens', 0) or 0
+    completion_tokens = usage.get('completion_tokens', 0) or 0
+    total_tokens = usage.get('total_tokens') or (prompt_tokens + completion_tokens)
+    return {
+        'prompt_tokens': prompt_tokens,
+        'completion_tokens': completion_tokens,
+        'total_tokens': total_tokens,
+    }
+
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def chat_completion(request):
     """
-    聊天完成API
-    处理用户的聊天请求，调用OpenAI API获取回复
+    聊天完成API（统一入口）。
+
+    AUD-B-001：客户端历史发 {message, history, engine, model}，旧实现只读
+    {messages, model}，导致消息必 400；异常时又返回 200 假成功。
+    现在同时兼容两种请求形状，按 engine 路由 provider，失败返回 503 错误码。
     """
     user = request.user
-    data = request.data
+    data = request.data or {}
 
-    # 获取请求参数
-    messages = data.get('messages', [])
-    conversation_id = data.get('conversation_id')
-    model_name = data.get('model', 'gpt-3.5-turbo')
-    temperature = float(data.get('temperature', 0.7))
-    max_tokens = int(data.get('max_tokens', 1000))
-
-    # 验证消息格式
-    if not messages or not isinstance(messages, list):
+    messages = _normalize_chat_messages(data)
+    if not messages:
         return APIResponse.error(
             message='消息格式不正确',
             code=INVALID_INPUT,
             status_code=status.HTTP_400_BAD_REQUEST
         )
 
-    # 获取或创建对话
+    engine = (data.get('engine') or 'openai').strip().lower()
+    model_name = data.get('model') or None
+    try:
+        temperature = float(data.get('temperature', 0.7))
+        max_tokens = int(data.get('max_tokens', 1000))
+    except (TypeError, ValueError):
+        return APIResponse.error(
+            message='temperature/max_tokens 参数格式不正确',
+            code=INVALID_INPUT,
+            status_code=status.HTTP_400_BAD_REQUEST
+        )
+    conversation_id = data.get('conversation_id')
+
     conversation = None
     if conversation_id:
         try:
@@ -74,82 +164,73 @@ def chat_completion(request):
         except Conversation.DoesNotExist:
             return APIResponse.not_found('对话不存在')
     else:
-        # 创建新对话
-        title = messages[0]['content'][:50] if messages and len(messages) > 0 else '新对话'
+        title = messages[0].get('content', '')[:50] if messages else '新对话'
         conversation = Conversation.objects.create(
             user=user,
             title=title,
-            model=model_name
+            model=model_name or engine
         )
 
     try:
-        # 初始化OpenAI服务（可能因环境依赖/密钥问题失败）
-        openai_service = OpenAIService()
-        # 调用OpenAI API
-        response = openai_service.chat_completion(
-            messages=messages,
-            model=model_name,
-            temperature=temperature,
-            max_tokens=max_tokens
-        )
+        ai_service, engine = _resolve_ai_service(engine)
+        call_kwargs = {
+            'temperature': temperature,
+            'max_tokens': max_tokens,
+        }
+        if model_name:
+            call_kwargs['model'] = model_name
 
-        # 保存用户消息
-        user_message = Message.objects.create(
-            conversation=conversation,
-            role='user',
-            content=messages[-1]['content'],
-            user=user
-        )
+        response = ai_service.chat_completion(messages=messages, **call_kwargs)
+        reply = _extract_reply(response)
+        if not reply:
+            raise ValueError('AI 服务未返回内容')
 
-        # 保存助手回复
-        assistant_message = Message.objects.create(
-            conversation=conversation,
-            role='assistant',
-            content=response['content'],
-            user=user
-        )
+        usage = _extract_usage(response)
 
-        # 更新对话的最后活动时间
-        conversation.last_activity = timezone.now()
+        # 保存用户消息与助手回复
+        # 注意：Message 是 EmbeddedDocument，没有 .objects；旧代码调用
+        # Message.objects.create 必抛 AttributeError，被兜底吞掉。
+        user_message = Message(role='user', content=messages[-1]['content'])
+        assistant_message = Message(role='assistant', content=reply)
+        conversation.messages.append(user_message)
+        conversation.messages.append(assistant_message)
+
+        # 更新对话的最后消息时间（Conversation 没有 last_activity 字段，
+        # 严格模式下赋值未定义字段会抛 FieldDoesNotExist，整轮回复随之丢失）
+        conversation.last_message_at = timezone.now()
         conversation.save()
 
         # 记录使用情况
         UsageRecord.objects.create(
             user=user,
-            model=model_name,
-            prompt_tokens=response['usage']['prompt_tokens'],
-            completion_tokens=response['usage']['completion_tokens'],
-            total_tokens=response['usage']['total_tokens'],
+            model=model_name or engine,
+            prompt_tokens=usage['prompt_tokens'],
+            completion_tokens=usage['completion_tokens'],
+            total_tokens=usage['total_tokens'],
             conversation=conversation
         )
 
-        # 返回结果
+        # response/message 双写：旧客户端读 message，新客户端读 response。
         return APIResponse.success(
             data={
                 'conversation_id': str(conversation.id),
-                'message': response['content'],
+                'response': reply,
+                'message': reply,
                 'message_id': str(assistant_message.id),
-                'usage': response['usage']
+                'usage': usage,
+                'engine': engine,
             },
             message='聊天成功'
         )
 
     except Exception as e:
         logger.error(f"Chat completion error: {str(e)}")
-        # 主链路最小可用兜底：当AI提供方不可用时，返回可展示响应而非500
-        fallback_reply = 'AI服务暂时不可用，请稍后重试。'
-        return APIResponse.success(
-            data={
-                'conversation_id': str(conversation.id) if conversation else None,
-                'message': fallback_reply,
-                'message_id': None,
-                'usage': {'prompt_tokens': 0, 'completion_tokens': 0, 'total_tokens': 0},
-                'fallback': True,
-                'error_detail': str(e),
-            },
-            message='聊天成功（降级模式）'
+        # AUD-B-006：供应商不可用时返回错误码，不再 200 + 假回复。
+        return APIResponse.error(
+            message='AI 服务暂时不可用，请检查引擎配置后重试',
+            code=AI_SERVICE_ERROR,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE
         )
-
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -364,18 +445,13 @@ def analyze_image(request):
 @permission_classes([IsAuthenticated])
 def chat_stream(request):
     """
-    流式聊天API
-    处理用户的聊天请求，以流式方式返回AI回复
+    流式聊天API（SSE）。
+
+    AUD-B-001：旧实现调用 provider 上不存在的 chat_stream()，必然 AttributeError。
+    OpenAI 走真实流式；其他引擎明确降级为一次性分片，不再伪装流式。
     """
-    user = request.user
-    data = request.data
-
-    # 获取请求参数
-    message = data.get('message', '')
-    history = data.get('history', [])
-    engine = data.get('engine', 'openai')
-    model = data.get('model', 'gpt-3.5-turbo')
-
+    data = request.data or {}
+    message = data.get('message') or data.get('prompt') or ''
     if not message:
         return APIResponse.error(
             message='消息不能为空',
@@ -383,33 +459,56 @@ def chat_stream(request):
             status_code=status.HTTP_400_BAD_REQUEST
         )
 
-    # 根据引擎选择服务
-    if engine == 'baidu':
-        ai_service = BaiduService()
-    elif engine == 'xunfei':
-        ai_service = XunfeiService()
-    elif engine == 'zhipu':
-        ai_service = ZhipuService()
-    elif engine == 'qianfan':
-        ai_service = QianfanService()
-    elif engine == 'moonshot':
-        ai_service = MoonshotService()
-    else:
-        ai_service = OpenAIService()
+    messages = _normalize_chat_messages({
+        'message': message,
+        'history': data.get('history') or [],
+    })
+    engine = (data.get('engine') or 'openai').strip().lower()
+    model = data.get('model') or None
 
-    # 创建流式响应
     def event_stream():
         try:
-            # 调用流式API
-            for chunk in ai_service.chat_stream(message, history, model):
-                yield f"data: {json.dumps(chunk)}\n\n"
+            ai_service, engine_name = _resolve_ai_service(engine)
+            if engine_name == 'openai':
+                kwargs = {'stream': True}
+                if model:
+                    kwargs['model'] = model
+                stream_obj = ai_service.chat_completion(messages=messages, **kwargs)
+                full_text = ''
+                for chunk in stream_obj:
+                    try:
+                        choice = getattr(chunk, 'choices', [None])[0]
+                        delta = getattr(choice, 'delta', None)
+                        content = getattr(delta, 'content', None) if delta else None
+                    except Exception:
+                        content = None
+                    if content:
+                        full_text += content
+                        yield 'data: ' + json.dumps(
+                            {'content': content, 'full_text': full_text},
+                            ensure_ascii=False
+                        ) + '\n\n'
+            else:
+                kwargs = {}
+                if model:
+                    kwargs['model'] = model
+                result = ai_service.chat_completion(messages=messages, **kwargs)
+                reply = _extract_reply(result)
+                if not reply:
+                    raise ValueError('AI 服务未返回内容')
+                yield 'data: ' + json.dumps(
+                    {'content': reply, 'full_text': reply},
+                    ensure_ascii=False
+                ) + '\n\n'
         except Exception as e:
             logger.error(f"Stream chat error: {str(e)}")
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            yield 'data: ' + json.dumps(
+                {'error': 'AI 服务暂时不可用，请检查引擎配置后重试'},
+                ensure_ascii=False
+            ) + '\n\n'
         finally:
-            yield "data: [DONE]\n\n"
+            yield 'data: [DONE]\n\n'
 
-    # 返回流式响应
     response = StreamingHttpResponse(
         event_stream(),
         content_type='text/event-stream'
@@ -417,7 +516,6 @@ def chat_stream(request):
     response['Cache-Control'] = 'no-cache'
     response['X-Accel-Buffering'] = 'no'
     return response
-
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])

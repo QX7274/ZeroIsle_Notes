@@ -1,5 +1,6 @@
 import realmService from '../database/realmService';
 import { SearchIndex } from '../../models';
+import { buildNoteSearchText } from './noteSearchText';
 
 export const rebuildSearchIndex = async (options = {}) => {
   const {
@@ -97,7 +98,8 @@ export const rebuildSearchIndex = async (options = {}) => {
         entity_type: 'note',
         user_id: String(note.user_id || ''),
         title: String(note.title || ''),
-        content: clip(note.content, 2000),
+        // NA-SEARCH-12：与增量索引同口径，纳入分页文本、PDF 批注与附件名称。
+        content: clip(buildNoteSearchText(note), 4000),
         keywords: String(note.title || '').split(/\s+/).filter(w => w.length >= 2).slice(0, 20),
         tags: Array.isArray(note.tags) ? note.tags.map(String) : [],
         category: note.category_id ? String(note.category_id) : null,

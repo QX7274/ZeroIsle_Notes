@@ -11,16 +11,46 @@
  * showToast.warning('警告信息');
  */
 
-import store from '../../redux/store';
+// Redux store / uiSlice 在首次真正显示 Toast 时才加载。
+// 静态 `import store` 会让所有直接 require 本文件（或引用它的组件）的
+// 单测在模块加载阶段就拉起完整 store（含 analytics → native 设备信息），
+// 测试环境容易在 teardown 后报错。
+let toastRuntime = null;
 
-// 检查uiSlice是否存在并包含showToast action
-let showToastAction = null;
-try {
-    const uiSlice = require('../../redux/slices/uiSlice');
-    showToastAction = uiSlice.showToast;
-} catch (e) {
-    console.warn('uiSlice not found, Toast helper will not work');
-}
+// UX-02：错误/警告需要更长时间阅读；调用方显式传 duration 时以其为准。
+const TOAST_DEFAULT_DURATIONS = Object.freeze({
+    success: 3000,
+    info: 3000,
+    warning: 4000,
+    error: 4500,
+});
+
+const resolveDuration = (type, duration) => {
+    if (duration != null && Number.isFinite(Number(duration))) {
+        return Number(duration);
+    }
+    return TOAST_DEFAULT_DURATIONS[type] || TOAST_DEFAULT_DURATIONS.info;
+};
+
+const resolveToastRuntime = () => {
+    if (toastRuntime) {
+        return toastRuntime;
+    }
+
+    try {
+        const storeModule = require('../../redux/store');
+        const uiSlice = require('../../redux/slices/uiSlice');
+        toastRuntime = {
+            store: storeModule.default || storeModule,
+            showToastAction: uiSlice.showToast,
+        };
+    } catch (e) {
+        console.warn('uiSlice not found, Toast helper will not work');
+        toastRuntime = { store: null, showToastAction: null };
+    }
+
+    return toastRuntime;
+};
 
 /**
  * 显示Toast消息
@@ -28,8 +58,10 @@ try {
  * @param {string} type - 消息类型: 'success' | 'error' | 'info' | 'warning'
  * @param {number} duration - 显示时长(毫秒)，默认3000
  */
-const show = (message, type = 'info', duration = 3000) => {
-    if (!showToastAction) {
+const show = (message, type = 'info', duration) => {
+    const { store, showToastAction } = resolveToastRuntime();
+
+    if (!store || !showToastAction) {
         console.warn('Toast action not available');
         return;
     }
@@ -37,7 +69,7 @@ const show = (message, type = 'info', duration = 3000) => {
     store.dispatch(showToastAction({
         message,
         type,
-        duration,
+        duration: resolveDuration(type, duration),
     }));
 };
 

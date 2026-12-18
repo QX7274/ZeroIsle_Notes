@@ -9,12 +9,12 @@ import {
   Clipboard,
   ToastAndroid,
   Platform,
-  Alert,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import { Text } from '../common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import Markdown from 'react-native-markdown-display';
+import { showToast } from '../common/ToastHelper';
 
 /**
  * 聊天消息组件
@@ -49,7 +49,7 @@ const ChatMessage = ({
     if (Platform.OS === 'android') {
       ToastAndroid.show('已复制到剪贴板', ToastAndroid.SHORT);
     } else {
-      Alert.alert('提示', '已复制到剪贴板');
+      showToast.success('已复制到剪贴板');
     }
 
     setShowActions(false);
@@ -231,6 +231,8 @@ const ChatMessage = ({
             ]}
             onPress={handleCopy}
             activeOpacity={0.7}
+            accessibilityRole="button"
+            accessibilityLabel="复制消息"
           >
             <Icon name="content-copy" size={16} color={colors.primary} />
           </TouchableOpacity>
@@ -243,6 +245,8 @@ const ChatMessage = ({
               ]}
               onPress={handleRetry}
               activeOpacity={0.7}
+              accessibilityRole="button"
+              accessibilityLabel="重新生成回复"
             >
               <Icon name="refresh" size={16} color={colors.error} />
             </TouchableOpacity>

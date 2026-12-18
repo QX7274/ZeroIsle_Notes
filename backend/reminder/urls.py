@@ -6,7 +6,8 @@ from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 from reminder.views import (
     ReminderViewSet,
-    ReminderNotificationViewSet
+    ReminderNotificationViewSet,
+    create_reminder_from_note,
 )
 from reminder.views.mongo_views import (
     MongoReminderViewSet,
@@ -34,6 +35,9 @@ mongo_router.register(r'mongo/reminders', MongoReminderViewSet, basename='mongo-
 mongo_router.register(r'mongo/notifications', MongoReminderNotificationViewSet, basename='mongo-reminder-notification')
 
 urlpatterns = [
+    # 从笔记创建提醒：必须注册在 router 之前，否则会被 reminders/<pk>/ 详情路由吞掉。
+    path('from-note/', create_reminder_from_note, name='reminder-from-note'),
+
     # 路由器URL
     path('', include(router.urls)),
     # MongoDB路由器URL

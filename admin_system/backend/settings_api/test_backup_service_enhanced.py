@@ -6,90 +6,106 @@ import shutil
 from unittest import TestCase, mock
 from bson import ObjectId, json_util
 
-from ..backup_service_enhanced import BackupServiceEnhanced
+from settings_api.backup_service_enhanced import BackupServiceEnhanced
+
 
 class BackupServiceEnhancedTests(TestCase):
+    """AUD-H-018：让此前未纳入 pytest 门禁的备份服务测试重新可执行。
+
+    旧文件针对的是已经重写掉的 API（_export_collection/_calculate_sha256/
+    create_backup 等），长期 100% 失败，实际上从未作为门禁。本文件按当前
+    BackupServiceEnhanced 的公开方法重写，覆盖导出/导入/哈希/清单四条主链。
+    """
 
     def setUp(self):
-        self.service = BackupServiceEnhanced()
         self.test_dir = tempfile.mkdtemp()
+        self.service = BackupServiceEnhanced(backup_dir=self.test_dir)
         self.mock_collection = mock.MagicMock()
         self.mock_collection.name = 'test_collection'
         self.service.db = {'test_collection': self.mock_collection}
 
     def tearDown(self):
-        shutil.rmtree(self.test_dir)
+        shutil.rmtree(self.test_dir, ignore_errors=True)
 
-    def test_export_collection_batching_and_serialization(self):
-        """Test that data is exported in batches and serialized correctly with bson.json_util."""
-        object_id = ObjectId()
-        docs = [{'id': 1, 'user_id': object_id, 'content': 'doc1'}, {'id': 2, 'content': 'doc2'}]
-        self.mock_collection.find.return_value = docs
+    def test_calculate_file_hash_matches_sha256(self):
+        file_path = os.path.join(self.test_dir, 'data.txt')
+        with open(file_path, 'wb') as f:
+            f.write(b'abc')
 
-        manifest = self.service._export_collection(self.mock_collection, self.test_dir, batch_size=1)
+        expected = hashlib.sha256(b'abc').hexdigest()
+        self.assertEqual(self.service.calculate_file_hash(file_path), expected)
 
-        # Check that two batch files were created
-        self.assertEqual(len(manifest['files']), 2)
-        # Check that the data was serialized correctly
-        with open(os.path.join(self.test_dir, manifest['files'][0]['filename']), 'r') as f:
+    def test_restore_objectid_in_document(self):
+        oid = ObjectId()
+        doc = {
+            'user_id': str(oid),
+            'tags': [str(oid), 'not-an-object-id'],
+            'name': 'keep',
+        }
+
+        restored = self.service.restore_objectid_in_document(
+            doc, fields={'user_id', 'tags'}
+        )
+
+        self.assertEqual(restored['user_id'], oid)
+        self.assertEqual(restored['tags'][0], oid)
+        self.assertEqual(restored['tags'][1], 'not-an-object-id')
+        self.assertEqual(restored['name'], 'keep')
+
+    def test_export_collection_batch_batches_and_serializes(self):
+        oid = ObjectId()
+        docs = [
+            {'user_id': oid, 'content': 'doc1'},
+            {'user_id': oid, 'content': 'doc2'},
+        ]
+        cursor = mock.MagicMock()
+        cursor.__iter__.return_value = iter(docs)
+        self.mock_collection.find.return_value.batch_size.return_value = cursor
+
+        total, files = self.service.export_collection_batch(
+            'test_collection', self.test_dir, batch_size=1
+        )
+
+        self.assertEqual(total, 2)
+        self.assertEqual(len(files), 2)
+        with open(files[0], 'r', encoding='utf-8') as f:
             data = json.load(f, object_hook=json_util.object_hook)
-            self.assertEqual(data[0]['user_id'], object_id)
+        self.assertEqual(data[0]['user_id'], oid)
+        cursor.close.assert_called_once()
 
-    def test_import_collection_batching_and_deserialization(self):
-        """Test that data is imported in batches and ObjectIds are restored."""
-        object_id = ObjectId()
-        docs = [{'id': 1, 'user_id': object_id, 'content': 'doc1'}]
-        
-        # Create a dummy backup file
-        file_path = os.path.join(self.test_dir, 'test_collection_0.json')
-        with open(file_path, 'w') as f:
-            json.dump(docs, f, default=json_util.default)
+    def test_import_collection_batch_restores_objectids(self):
+        oid = ObjectId()
+        file_path = os.path.join(self.test_dir, 'test_collection.json')
+        with open(file_path, 'w', encoding='utf-8') as f:
+            json.dump([{'user_id': str(oid), 'content': 'doc1'}], f)
 
-        manifest_file = {'filename': 'test_collection_0.json', 'sha256': self.service._calculate_sha256(file_path)}
+        self.mock_collection.insert_many.return_value.inserted_ids = [oid]
 
-        stats = self.service._import_collection(self.mock_collection, self.test_dir, [manifest_file], batch_size=10)
+        stats = self.service.import_collection_batch(
+            'test_collection', [file_path], clear_existing=False
+        )
 
-        self.assertEqual(stats['total_docs'], 1)
-        self.assertEqual(stats['successful'], 1)
-        self.mock_collection.bulk_write.assert_called_once()
-        # Check that the operation is an InsertOne with a correctly deserialized ObjectId
-        inserted_doc = self.mock_collection.bulk_write.call_args[0][0][0]._doc
-        self.assertEqual(inserted_doc['user_id'], object_id)
+        self.assertEqual(stats['inserted'], 1)
+        self.assertEqual(stats['errors'], 0)
+        inserted_doc = self.mock_collection.insert_many.call_args[0][0][0]
+        self.assertEqual(inserted_doc['user_id'], oid)
 
-    def test_integrity_check_success_and_failure(self):
-        """Test the SHA256 integrity check."""
+    def test_manifest_detects_hash_mismatch(self):
         file_path = os.path.join(self.test_dir, 'data.json')
-        with open(file_path, 'w') as f:
-            f.write('some data')
-        
-        correct_hash = self.service._calculate_sha256(file_path)
-        incorrect_hash = 'incorrecthash'
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write('abcd')
 
-        # Test success
-        self.service._verify_file_integrity(file_path, correct_hash)
+        self.service.create_manifest(
+            self.test_dir,
+            {'test_collection': {'count': 1, 'files': [file_path]}},
+        )
+        ok, errors = self.service.verify_manifest(self.test_dir)
+        self.assertTrue(ok, errors)
 
-        # Test failure
-        with self.assertRaises(ValueError):
-            self.service._verify_file_integrity(file_path, incorrect_hash)
+        # 同样长度、不同内容：只会触发哈希不匹配，而不是大小不匹配。
+        with open(file_path, 'w', encoding='utf-8') as f:
+            f.write('abce')
 
-    @mock.patch('admin_system.backend.settings_api.backup_service_enhanced.BackupServiceEnhanced._get_collection_lists_by_type')
-    def test_create_backup_and_restore_workflow(self, mock_get_collections):
-        """Test the end-to-end backup and restore workflow."""
-        mock_get_collections.return_value = [self.mock_collection]
-        docs = [{'id': 1, 'content': 'full workflow test'}]
-        self.mock_collection.find.return_value = docs
-
-        # 1. Create Backup
-        backup_id, backup_path, manifest = self.service.create_backup(self.test_dir, 'full')
-        self.assertTrue(os.path.exists(backup_path))
-        self.assertIn('manifest.json', os.listdir(backup_path))
-
-        # 2. Verify Backup
-        is_valid = self.service.verify_backup_integrity(backup_path)
-        self.assertTrue(is_valid)
-
-        # 3. Restore Backup
-        result = self.service.restore_backup(backup_path)
-        self.assertTrue(result['success'])
-        self.assertEqual(result['collections']['test_collection']['successful'], 1)
-
+        ok, errors = self.service.verify_manifest(self.test_dir)
+        self.assertFalse(ok)
+        self.assertTrue(any('哈希' in error for error in errors))

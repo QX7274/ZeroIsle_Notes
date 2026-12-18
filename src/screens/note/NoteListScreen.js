@@ -8,7 +8,7 @@
  * 支持的用法：
  * - 标签过滤：route.params.tagId / route.params.tag / route.params.tagName
  * - 选择模式：route.params.selectionMode + route.params.onNoteSelected(note)（选择后返回）
- * - 默认：当前用户全部未删除笔记
+ * - 默认：当前用户全部未删除、未归档笔记（归档只在首页「归档」视图可见）
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -18,17 +18,20 @@ import {
   StyleSheet,
   FlatList,
   TouchableOpacity,
-  ActivityIndicator,
 } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import OfflineBanner from '../../components/common/OfflineBanner';
+import ListSkeleton from '../../components/common/ListSkeleton';
 import realmService from '../../services/database/realmService';
 import { resolveLocalOwnerId } from '../../services/offline/getNotes';
+import { describeError } from '../../utils/errorMessage';
 
+// 与首页「全部」视图口径一致：归档笔记不进入通用列表/选择器。
 const LOCAL_NOTES_QUERY =
-  'is_deleted == false AND (user_id == $0 OR user_id == nil OR user_id == "")';
+  'is_deleted == false AND is_archived == false AND (user_id == $0 OR user_id == nil OR user_id == "")';
 
 const toPlain = (note) => ({
   id: note._id,
@@ -52,6 +55,8 @@ const NoteListScreen = ({ navigation, route }) => {
   const [notes, setNotes] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
+  // UX-02：错误态必须有可点击的重试；reloadToken 变化会真正重新执行加载 effect。
+  const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -77,7 +82,9 @@ const NoteListScreen = ({ navigation, route }) => {
         }
       } catch (loadError) {
         if (!cancelled) {
-          setError(loadError.message || '加载笔记列表失败');
+          setError(
+            describeError(loadError, { action: '加载笔记列表' }).message,
+          );
         }
       } finally {
         if (!cancelled) {
@@ -90,7 +97,7 @@ const NoteListScreen = ({ navigation, route }) => {
     return () => {
       cancelled = true;
     };
-  }, [tagFilter]);
+  }, [tagFilter, reloadToken]);
 
   const handlePress = useCallback(
     (note) => {
@@ -124,6 +131,7 @@ const NoteListScreen = ({ navigation, route }) => {
       <View testID={`state.noteList.state.${state}`} />
       <View testID={`state.noteList.selectionMode.${selectionMode ? 'true' : 'false'}`} />
       <View testID={`state.noteList.count.${notes.length}`} />
+      <OfflineBanner />
       <View
         style={[
           styles.headerBar,
@@ -144,16 +152,48 @@ const NoteListScreen = ({ navigation, route }) => {
       </View>
 
       {isLoading ? (
-        <View style={styles.centerContainer}>
-          <ActivityIndicator size="large" color={colors.primary || '#2196F3'} />
-        </View>
+        <ListSkeleton
+          rows={6}
+          colors={colors}
+          accessibilityLabel="正在加载笔记列表"
+          testID="skeleton.noteList"
+        />
       ) : error ? (
-        <View style={styles.centerContainer}>
-          <Text style={{ color: colors.error || '#DC2626' }}>{error}</Text>
+        <View
+          style={styles.centerContainer}
+          testID="state.noteList.error"
+          accessibilityLiveRegion="polite"
+        >
+          <Text
+            style={{ color: colors.error || '#DC2626' }}
+            accessibilityRole="alert"
+          >
+            {error}
+          </Text>
+          <TouchableOpacity
+            style={[styles.retryButton, { borderColor: colors.primary || '#2196F3' }]}
+            onPress={() => setReloadToken((value) => value + 1)}
+            accessibilityRole="button"
+            accessibilityLabel="重试加载笔记列表"
+            testID="action.noteList.retry"
+          >
+            <Text style={{ color: colors.primary || '#2196F3', fontWeight: '600' }}>重试</Text>
+          </TouchableOpacity>
         </View>
       ) : notes.length === 0 ? (
-        <View style={styles.centerContainer}>
-          <Text style={{ color: colors.textSecondary || '#8E8E93' }}>暂无笔记</Text>
+        <View style={styles.centerContainer} testID="state.noteList.empty">
+          <Text style={{ color: colors.textSecondary || '#8E8E93' }}>还没有笔记</Text>
+          {!selectionMode ? (
+            <TouchableOpacity
+              style={[styles.retryButton, { borderColor: colors.primary || '#2196F3' }]}
+              onPress={() => navigation.navigate('Home')}
+              accessibilityRole="button"
+              accessibilityLabel="返回首页新建笔记"
+              testID="action.noteList.empty.goHome"
+            >
+              <Text style={{ color: colors.primary || '#2196F3', fontWeight: '600' }}>去首页新建</Text>
+            </TouchableOpacity>
+          ) : null}
         </View>
       ) : (
         <FlatList
@@ -164,6 +204,8 @@ const NoteListScreen = ({ navigation, route }) => {
             <TouchableOpacity
               style={[styles.row, { borderBottomColor: colors.border || '#E0E0E0' }]}
               onPress={() => handlePress(item)}
+              accessibilityRole="button"
+              accessibilityLabel={`打开笔记 ${item.title || '未命名笔记'}`}
               testID={`item.noteList.${item.id}`}
             >
               <Icon name="description" size={20} color={colors.primary || '#2196F3'} />
@@ -200,6 +242,13 @@ const styles = StyleSheet.create({
   },
   backButton: {
     marginLeft: -4,
+  },
+  retryButton: {
+    marginTop: 16,
+    paddingHorizontal: 24,
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
   },
   headerTitle: {
     flex: 1,

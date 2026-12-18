@@ -5,11 +5,11 @@ import {
   StyleSheet,
   TouchableOpacity,
   FlatList,
-  ActivityIndicator,
   SectionList,
 } from 'react-native';
 import { useTheme } from '../../context/ThemeContext';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import ListSkeleton from '../common/ListSkeleton';
 import api from '../../services/api';
 import { API_ENDPOINTS } from '../../config/api';
 
@@ -232,13 +232,21 @@ const ReminderCategoryView = ({ navigation }) => {
           <TouchableOpacity
             style={[styles.addButton, { backgroundColor: theme.primary }]}
             onPress={() => navigation.navigate('ReminderAdd', { category: selectedCategory })}
+            accessibilityRole="button"
+            accessibilityLabel="新建提醒"
           >
             <Icon name="add" size={20} color="#ffffff" />
           </TouchableOpacity>
         </View>
 
         {loading ? (
-          <ActivityIndicator size="large" color={theme.primary} style={styles.loader} />
+          /* NA-UX-11：分类提醒是长列表，首屏用结构骨架代替居中转圈 */
+          <ListSkeleton
+            rows={5}
+            colors={{...theme, card: theme.cardBackground || theme.card}}
+            accessibilityLabel="正在加载分类提醒"
+            testID="skeleton.reminderCategories"
+          />
         ) : error ? (
           <Text style={[styles.errorText, { color: theme.error }]}>{error}</Text>
         ) : reminders.length > 0 ? (

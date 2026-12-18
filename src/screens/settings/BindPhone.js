@@ -41,7 +41,9 @@ const BindPhone = ({ navigation }) => {
     try {
       setIsSendingCode(true);
       Haptics.lightFeedback();
-      await userApi.sendVerificationCode({ phone, type: 'bind' });
+      // AUD-G-002：userApi 并没有 sendVerificationCode，原调用恒失败；
+      // 手机绑定走真实存在的 sendPhoneCode。
+      await userApi.sendPhoneCode(phone);
       setCountdown(60);
       const timer = setInterval(() => {
         setCountdown((prev) => {

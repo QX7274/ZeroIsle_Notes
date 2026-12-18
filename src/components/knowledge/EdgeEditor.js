@@ -1,6 +1,7 @@
 /**
  * 知识图谱关系编辑组件
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -225,7 +226,7 @@ const EdgeEditor = ({
       <Modal
         visible={isSource ? showSourceSelector : showTargetSelector}
         transparent
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         onRequestClose={isSource ? closeSourceSelector : closeTargetSelector}
       >
         <View style={styles.modalOverlay}>
@@ -242,6 +243,8 @@ const EdgeEditor = ({
               <TouchableOpacity
                 style={styles.closeButton}
                 onPress={isSource ? closeSourceSelector : closeTargetSelector}
+                accessibilityRole="button"
+                accessibilityLabel="关闭节点选择器"
               >
                 <Icon name="close" size={24} color={colors.text} />
               </TouchableOpacity>
@@ -322,7 +325,7 @@ const EdgeEditor = ({
     <Modal
       visible={visible}
       transparent
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={onCancel}
     >
       <View style={styles.modalOverlay}>
@@ -339,6 +342,8 @@ const EdgeEditor = ({
             <TouchableOpacity
               style={styles.closeButton}
               onPress={onCancel}
+              accessibilityRole="button"
+              accessibilityLabel="关闭关系编辑"
             >
               <Icon name="close" size={24} color={colors.text} />
             </TouchableOpacity>

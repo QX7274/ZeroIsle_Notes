@@ -9,25 +9,45 @@ import {
   ScrollView,
   StyleSheet,
 } from 'react-native';
-import { useTheme } from '../../theme/ThemeContext';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useTheme } from '../../context/ThemeContext';
+import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 
-const TermsOfServiceScreen = () => {
+const TermsOfServiceScreen = ({ navigation }) => {
   const { theme } = useTheme();
+  const { colors } = theme;
+  const insets = useSafeAreaInsets();
 
   const styles = StyleSheet.create({
     container: {
       flex: 1,
-      backgroundColor: '#F4F8FF',
+      backgroundColor: colors.background,
+    },
+    pageHeader: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 16,
+      paddingBottom: 12,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.border || 'rgba(76,141,255,0.18)',
+    },
+    backButton: {
+      marginRight: 12,
+    },
+    pageTitle: {
+      fontSize: 18,
+      fontWeight: '600',
+      color: colors.text,
     },
     scrollContent: {
       padding: 20,
       paddingBottom: 28,
     },
     card: {
-      backgroundColor: 'rgba(255,255,255,0.9)',
+      backgroundColor: colors.card,
       borderRadius: 16,
       borderWidth: 1,
-      borderColor: 'rgba(76,141,255,0.18)',
+      borderColor: colors.border || 'rgba(76,141,255,0.18)',
       shadowColor: '#4C8DFF',
       shadowOffset: { width: 0, height: 8 },
       shadowOpacity: 0.08,
@@ -65,11 +85,23 @@ const TermsOfServiceScreen = () => {
   });
 
   return (
-    <View style={styles.container} testID="state.settings.terms.state.ready">
+    <SafeAreaView style={styles.container} testID="state.settings.terms.state.ready">
       <View testID="state.settings.terms.visibility.visible" />
       <View testID="state.settings.terms.sections.count.8" />
+      <View
+        style={[styles.pageHeader, { paddingTop: Math.max(insets.top, 12) }]}
+      >
+        <ScreenHeaderBackButton
+          onPress={() => navigation?.goBack?.()}
+          testID="action.settings.terms.back"
+          style={styles.backButton}
+        />
+        <Text style={styles.pageTitle} testID="state.settings.terms.header.title">
+          服务条款与隐私政策
+        </Text>
+      </View>
       <ScrollView contentContainerStyle={styles.scrollContent} testID="list.settings.terms.sections">
-        <Text style={styles.title} testID="state.settings.terms.title">服务条款</Text>
+        <Text style={styles.title} testID="state.settings.terms.title">服务条款与隐私政策</Text>
         <Text style={styles.lastUpdated}>最后更新：2026年5月17日</Text>
 
         <View style={styles.card}>
@@ -121,7 +153,7 @@ const TermsOfServiceScreen = () => {
           </Text>
         </View>
       </ScrollView>
-    </View>
+    </SafeAreaView>
   );
 };
 

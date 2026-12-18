@@ -8,6 +8,7 @@
  *   isConnected,
  *   collaborators,
  *   cursors,
+ *   selections,
  *   connect,
  *   disconnect,
  *   sendCursor,
@@ -18,8 +19,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { AppState } from 'react-native';
 import { API_URL } from '../config';
-
-const WS_BASE_URL = API_URL.replace(/^http/, 'ws').replace(/\/+$/, '');
+import { buildCollaborationUrl, isServerNoteId } from '../utils/collaborationUrl';
 
 /**
  * 协作状态Hook
@@ -32,6 +32,7 @@ export const useCollaboration = (noteId, authToken, onEditReceived) => {
     const [isConnecting, setIsConnecting] = useState(false);
     const [collaborators, setCollaborators] = useState({});
     const [cursors, setCursors] = useState({});
+    const [selections, setSelections] = useState({});
     const [error, setError] = useState(null);
 
     const wsRef = useRef(null);
@@ -55,7 +56,17 @@ export const useCollaboration = (noteId, authToken, onEditReceived) => {
         setIsConnecting(true);
         setError(null);
 
-        const wsUrl = `${WS_BASE_URL}/ws/notes/${noteId}/collaborate/?token=${authToken}`;
+        // NA-EXT-04：只接受服务端 UUID；本地 ObjectId 会被后端按 UUID 查不到并以 4003 关闭。
+        const wsUrl = buildCollaborationUrl(API_URL, noteId, authToken);
+        if (!wsUrl) {
+            setIsConnecting(false);
+            setError(
+                isServerNoteId(noteId)
+                    ? '协作连接失败'
+                    : '笔记尚未同步到服务端，暂时无法协作',
+            );
+            return;
+        }
 
         try {
             const ws = new WebSocket(wsUrl);
@@ -130,6 +141,7 @@ export const useCollaboration = (noteId, authToken, onEditReceived) => {
         setIsConnected(false);
         setCollaborators({});
         setCursors({});
+        setSelections({});
     }, []);
 
     /**
@@ -168,6 +180,7 @@ export const useCollaboration = (noteId, authToken, onEditReceived) => {
             case 'session_state':
                 setCollaborators(data.users || {});
                 setCursors(data.cursors || {});
+                setSelections(data.selections || {});
                 break;
 
             case 'user_joined':
@@ -184,6 +197,11 @@ export const useCollaboration = (noteId, authToken, onEditReceived) => {
                     return updated;
                 });
                 setCursors(prev => {
+                    const updated = { ...prev };
+                    delete updated[data.user_id];
+                    return updated;
+                });
+                setSelections(prev => {
                     const updated = { ...prev };
                     delete updated[data.user_id];
                     return updated;
@@ -205,7 +223,12 @@ export const useCollaboration = (noteId, authToken, onEditReceived) => {
                 break;
 
             case 'selection_update':
-                // 选区更新
+                // NA-EXT-10：远端选区与光标分开保存；没有选区时服务端仍会
+                // 广播 {start:end}，展示侧按「选中 0 字」回退到行列。
+                setSelections(prev => ({
+                    ...prev,
+                    [data.user_id]: data.selection || { start: 0, end: 0 },
+                }));
                 break;
 
             case 'heartbeat_ack':
@@ -289,6 +312,7 @@ export const useCollaboration = (noteId, authToken, onEditReceived) => {
         isConnecting,
         collaborators,
         cursors,
+        selections,
         error,
         connect,
         disconnect,

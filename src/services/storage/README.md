@@ -1,107 +1,58 @@
 # 存储服务目录
 
-本目录包含与数据存储相关的服务。项目使用MongoDB Realm作为本地存储，不再使用SQLite、AsyncStorage或直接连接MongoDB。
+本目录包含与数据存储相关的服务。客户端使用 Realm 作为本地存储，不再使用 SQLite 或 AsyncStorage；不直接连接 MongoDB。
 
 ## 文件列表
 
-- **storageService.js**: 统一存储服务，提供基于MongoDB Realm的数据存储和同步功能
-- **realmStorageService.js**: Realm存储服务，提供基于MongoDB Realm的本地存储功能
-- **offlineDataService.js**: 离线数据服务，提供基于MongoDB Realm的离线数据存储和同步功能
+- **index.js**：导出 `storageService` / `realmStorageService`（两者都是 `realmService` 的别名）、`offlineDataService` 与 `STORAGE_KEYS`。
+- **offlineDataService.js**：通用离线操作队列，把操作写入 Realm `StorageItem`，网络恢复后按 `/{collection}/` 调用后端 REST。它**不提供** `setItem/getItem` 键值接口，真实笔记同步以 `services/offline/offlineSyncService` 的 `OfflineQueue` 为准。
 
-## MongoDB Realm配置
+## 数据边界
 
-项目使用MongoDB Realm作为本地存储，并使用MongoDB Atlas作为云数据库服务：
-
-- **连接 URL**: `mongodb+srv://qianxin7274:<password>@cluster0.lo5ybvq.mongodb.net/`
-- **数据库名**: `ZeroIsle_Notes`
+- **本地**：Realm，可离线读写。
+- **服务端**：MongoDB，仅由 Django 后端连接；客户端通过后端 REST API 访问。
+- **客户端**：不保存数据库连接串、用户名或密码。旧版 README 曾写入 Atlas URI，已删除。
 
 ## 使用方法
 
+`storageService` 是 `realmService` 的别名，调用的是 Realm 对象接口，而不是键值存储：
+
 ```javascript
-import { storageService, realmStorageService } from '../services/storage';
+import realmService from '../services/database/realmService';
 
-// 使用storageService
-// 设置项目
-storageService.setItem('user_info', { name: 'value' }).then(success => {
-  console.log('数据保存' + (success ? '成功' : '失败'));
-});
+await realmService.initialize();
+const realm = await realmService.getRealm();
 
-// 获取项目
-storageService.getItem('user_info').then(data => {
-  console.log(data);
-});
+// 按主键读取笔记
+const note = realm.objectForPrimaryKey('Note', noteId);
 
-// 使用realmStorageService
-// 设置项目
-realmStorageService.setItem('settings', { theme: 'dark' }).then(success => {
-  console.log('设置保存' + (success ? '成功' : '失败'));
-});
-
-// 获取项目
-realmStorageService.getItem('settings').then(data => {
-  console.log(data);
-});
-
-// 删除项目
-storageService.removeItem('user_info').then(success => {
-  console.log('数据删除' + (success ? '成功' : '失败'));
-});
-
-// 上传数据
-storageService.uploadData('notes', '123', { title: '测试笔记', content: '内容' }).then(result => {
-  if (result.success) {
-    console.log('数据上传成功');
-  } else {
-    console.log('数据上传失败:', result.message);
-  }
-});
+// 查询未删除笔记
+const notes = realm.objects('Note').filtered('is_deleted != true');
 ```
+
+> 旧文档中的 `storageService.setItem/getItem/removeItem` 从未在 `realmService` 实现，已删除，避免调用方按错误 API 接入。
 
 ## 离线支持
 
-系统支持离线操作，当网络不可用时，数据会存储在本地Realm数据库中，并在网络恢复后自动同步关键用户信息到MongoDB Atlas。
+`offlineDataService` 把离线操作序列化进 `StorageItem` 的同步队列；网络恢复后，按操作类型调用：
+
+- `create` → `POST /{collection}/`
+- `update` → `PUT /{collection}/{id}/`
+- `delete` → `DELETE /{collection}/{id}/`
+
+它不连接 MongoDB Atlas，也不保证 `collection` 名一定对应可用的后端路由；具体业务（笔记、附件、注释）的真实重放由 `services/offline/offlineSyncService` 的 `OfflineQueue` 负责。
 
 ```javascript
-import { offlineDataService } from '../services/storage';
+import offlineDataService from '../services/storage/offlineDataService';
 
-// 初始化离线数据服务
-offlineDataService.initialize().then(() => {
-  console.log('离线数据服务初始化完成');
-});
-
-// 添加离线操作到同步队列
-offlineDataService.addToSyncQueue('create', 'notes', '123', { title: '离线笔记', content: '内容' });
-
-// 手动触发同步
-offlineDataService.syncData().then(() => {
-  console.log('数据同步完成');
-});
+await offlineDataService.initialize();
+await offlineDataService.addToSyncQueue('create', 'notes', recordId, payload);
+// 在线时 addToSyncQueue 会尝试立即 syncData()；
+// 离线、队列为空或同步已在进行时 syncData() 会显式抛错，不再静默成功。
 ```
 
 ## 上传服务
 
-项目提供了专门的上传服务，用于将本地数据上传到服务器。
+**不要使用** `services/upload/uploadService`：其历史接口 `POST /upload`、`POST /{collection}/{id}/upload` 在后端不存在，方法现在一律显式抛错。
 
-```javascript
-import { uploadService } from '../services/upload';
-
-// 上传数据
-uploadService.uploadData('notes', '123', { title: '测试笔记', content: '内容' }, true).then(result => {
-  if (result.success) {
-    console.log('数据上传成功');
-  } else {
-    console.log('数据上传失败:', result.message);
-  }
-});
-
-// 上传文件
-uploadService.uploadFile('/path/to/file.jpg', 'notes', '123', { type: 'image' }, progress => {
-  console.log(`上传进度: ${progress}%`);
-}).then(result => {
-  if (result.success) {
-    console.log('文件上传成功');
-  } else {
-    console.log('文件上传失败:', result.message);
-  }
-});
-```
+真实文件上传请使用 `src/services/files/chunkedUploadService.js` 的分片链路（`startUpload / pauseUpload / resumeUpload / cancelUpload`），后端接口位于 `backend/notes/views/chunked_upload.py`，挂载在 `/api/v1/files/upload/*`。

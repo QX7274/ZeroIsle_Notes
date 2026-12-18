@@ -2,6 +2,7 @@
  * 重命名对话框组件
  * 用于在Android平台上提供类似iOS的prompt功能
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -50,7 +51,7 @@ const RenameDialog = ({
     <Modal
       transparent
       visible={visible}
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       onRequestClose={onClose}
     >
       <TouchableWithoutFeedback onPress={Keyboard.dismiss}>

@@ -111,6 +111,11 @@
 // 工具栏覆盖层：网格 / 标尺（由 setToolConfig 的 showGrid/showRuler 驱动）
 @property (nonatomic, strong) UIImageView *overlayImageView;
 
+// NA-PAGED-10：纸张背景（空白/横线/网格/点阵）。
+// Metal 侧的 render*WithEncoder 三个方法历史上都是空占位，改 styleConfig
+// 屏幕不会有任何变化，因此背景改用 Core Graphics 位图，稳定可见。
+@property (nonatomic, strong) CALayer *paperBackgroundLayer;
+
 // 新增页面事件：addNewPage 会发它，但类扩展与头文件都漏了声明，属既有编译错误。
 @property (nonatomic, copy) RCTBubblingEventBlock onPageAdded;
 
@@ -289,6 +294,7 @@ static NSInteger ZIPagedClampIndex(NSInteger idx, NSInteger count)
   self.strokeLayer.frame = self.bounds;
   self.textLayerContainer.frame = self.bounds;
   self.imageLayerContainer.frame = self.bounds;
+  [self rebuildPaperBackground];
   [self rebuildStrokeLayers];
 }
 
@@ -742,6 +748,80 @@ static const CGFloat kUnifiedMaxScale = 4.0;
 - (void)renderDotsWithEncoder:(id<MTLRenderCommandEncoder>)encoder
 {
   (void)encoder;
+}
+
+/**
+ * NA-PAGED-10：绘制纸张背景（空白/横线/网格/点阵）。
+ *
+ * 上面三个 Metal render* 方法只是占位，真正的背景在这里用 Core Graphics
+ * 生成位图后放进 paperBackgroundLayer。放在图片层之下、金属画布之上，
+ * 保证「背景 < 图片 < 笔迹 < 文本 < 覆盖层」的层级不变。
+ * styleConfig 更新和 layoutSubviews 都会触发重建。
+ */
+- (void)rebuildPaperBackground
+{
+  NSString *background = self.styleConfig[@"background"] ?: @"blank";
+  CGSize size = self.bounds.size;
+  if (size.width <= 0 || size.height <= 0) {
+    return;
+  }
+
+  [self setupContentLayersIfNeeded];
+  if (!self.paperBackgroundLayer) {
+    self.paperBackgroundLayer = [CALayer layer];
+    self.paperBackgroundLayer.contentsGravity = kCAGravityResize;
+    [self.layer insertSublayer:self.paperBackgroundLayer below:self.imageLayerContainer];
+  }
+  self.paperBackgroundLayer.frame = self.bounds;
+
+  BOOL supported = [background isEqualToString:@"lined"] ||
+                   [background isEqualToString:@"grid"] ||
+                   [background isEqualToString:@"dotted"];
+  if (!supported) {
+    self.paperBackgroundLayer.contents = nil;
+    return;
+  }
+
+  UIGraphicsBeginImageContextWithOptions(size, NO, [UIScreen mainScreen].scale);
+  CGContextRef context = UIGraphicsGetCurrentContext();
+  // 与 Android drawBackground 使用同一组语义：浅灰蓝，不抢笔迹的颜色。
+  UIColor *lineColor = [UIColor colorWithRed:0.75 green:0.80 blue:0.85 alpha:1.0];
+  CGContextSetStrokeColorWithColor(context, lineColor.CGColor);
+  CGContextSetFillColorWithColor(context, lineColor.CGColor);
+  CGContextSetLineWidth(context, 1.0);
+
+  if ([background isEqualToString:@"lined"]) {
+    CGFloat lineGap = 32.0;
+    for (CGFloat y = lineGap; y <= size.height; y += lineGap) {
+      CGContextMoveToPoint(context, 0, y);
+      CGContextAddLineToPoint(context, size.width, y);
+      CGContextStrokePath(context);
+    }
+  } else if ([background isEqualToString:@"grid"]) {
+    CGFloat gridSize = 24.0;
+    for (CGFloat x = 0; x <= size.width; x += gridSize) {
+      CGContextMoveToPoint(context, x, 0);
+      CGContextAddLineToPoint(context, x, size.height);
+    }
+    for (CGFloat y = 0; y <= size.height; y += gridSize) {
+      CGContextMoveToPoint(context, 0, y);
+      CGContextAddLineToPoint(context, size.width, y);
+    }
+    CGContextStrokePath(context);
+  } else {
+    CGFloat dotGap = 24.0;
+    CGFloat radius = 1.0;
+    for (CGFloat x = dotGap; x < size.width; x += dotGap) {
+      for (CGFloat y = dotGap; y < size.height; y += dotGap) {
+        CGContextFillEllipseInRect(context,
+                                   CGRectMake(x - radius, y - radius, radius * 2, radius * 2));
+      }
+    }
+  }
+
+  UIImage *image = UIGraphicsGetImageFromCurrentImageContext();
+  UIGraphicsEndImageContext();
+  self.paperBackgroundLayer.contents = (id)image.CGImage;
 }
 
 - (void)renderStrokesWithEncoder:(id<MTLRenderCommandEncoder>)encoder
@@ -1529,7 +1609,13 @@ static const CGFloat kUnifiedMaxScale = 4.0;
 
 // Public Methods
 - (void)setNoteId:(NSString *)noteId { _noteId = noteId; }
-- (void)setStyleConfig:(NSDictionary *)config { _styleConfig = config; [self.metalView setNeedsDisplay]; }
+- (void)setStyleConfig:(NSDictionary *)config {
+  _styleConfig = config;
+  // NA-PAGED-10：背景由 Core Graphics 位图绘制，Metal 侧的 render* 是空占位，
+  // 只 setNeedsDisplay 不会有任何视觉变化。
+  [self rebuildPaperBackground];
+  [self.metalView setNeedsDisplay];
+}
 - (void)setCurrentTool:(NSString *)tool { _currentTool = tool; [self updateAllowedTouchTypes]; }
 - (void)setCurrentColor:(NSString *)color { _currentColor = [self colorFromHex:color]; }
 - (void)setCurrentStrokeWidth:(CGFloat)width { _currentStrokeWidth = width; }

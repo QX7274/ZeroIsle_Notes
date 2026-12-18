@@ -13,7 +13,6 @@ from .tag import TagSerializer
 from .attachment import NoteAttachmentSerializer
 from .version import NoteVersionSerializer
 from .share import NoteShareSerializer, NoteShareCreateSerializer
-from .sync import NoteSyncSerializer
 from .comment import NoteCommentSerializer
 from .collaboration import NoteCollaborationSerializer
 from .template import NoteTemplateSerializer

@@ -46,6 +46,11 @@ export const DEFAULT_LANGUAGE = 'zh';
 export const APP_NAME = 'ZeroIsle Notes';
 export const APP_VERSION = '1.0.0';
 
+// 分享公开页地址。服务端 share_url 是相对路径 `/share/<code>`，客户端负责拼出可复制链接。
+// 部署到其他域名时用 ZEROISLE_SHARE_URL 覆盖（与 web/ 下的公开查看页需同域部署）。
+export const SHARE_BASE_URL =
+  process.env.ZEROISLE_SHARE_URL || 'https://zeroislenotes.com';
+
 // 认证配置
 export const AUTH_TOKEN_KEY = 'auth_token';
 export const REFRESH_TOKEN_KEY = 'refresh_token';
@@ -269,6 +274,7 @@ export default {
   DEFAULT_LANGUAGE,
   APP_NAME,
   APP_VERSION,
+  SHARE_BASE_URL,
   AUTH_TOKEN_KEY,
   REFRESH_TOKEN_KEY,
   TOKEN_EXPIRY_KEY,

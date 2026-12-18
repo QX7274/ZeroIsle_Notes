@@ -1,9 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { View, StyleSheet, TouchableOpacity, FlatList, ActivityIndicator, Animated, Easing, RefreshControl } from 'react-native';
+import { View, StyleSheet, TouchableOpacity, FlatList, Animated, Easing, RefreshControl } from 'react-native';
 import { useTheme } from '../../../context/ThemeContext';
 import { Text } from '../../../components/common/Typography';
+import { ScreenState } from '../../../components/common';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import * as Progress from 'react-native-progress';
+import { getReduceMotionEnabled } from '../../../utils/motion';
 import ImageGrid from './ImageGrid';
 
 const MAX_CONTENT_LINES = 3;
@@ -65,13 +67,18 @@ const ActivityItem = ({ item, onPress, onImagePress }) => {
   );
 };
 
-const ActivityList = ({ activities, loading, onActivityPress, onImagePress, onRefresh, refreshing, ListHeaderComponent }) => {
+const ActivityList = ({ activities, loading, error, onRetry, onActivityPress, onImagePress, onRefresh, refreshing, ListHeaderComponent }) => {
   const { colors } = useTheme();
   const styles = getStyles({ colors });
 
   // Blue twinkling star animation for empty state
   const pulse = useRef(new Animated.Value(0)).current;
   useEffect(() => {
+    // NA-UX-22：减弱动态时停止空态星星的闪烁循环。
+    if (getReduceMotionEnabled()) {
+      pulse.setValue(0);
+      return undefined;
+    }
     const loop = Animated.loop(
       Animated.sequence([
         Animated.timing(pulse, { toValue: 1, duration: 1000, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
@@ -119,7 +126,26 @@ const ActivityList = ({ activities, loading, onActivityPress, onImagePress, onRe
       }
       ItemSeparatorComponent={() => <View style={{ height: 12 }} />}
       ListHeaderComponent={ListHeaderComponent}
-      ListEmptyComponent={!loading ? renderEmptyComponent() : <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: 40 }} />}
+      ListEmptyComponent={
+        loading ? (
+          <ScreenState
+            status="loading"
+            scope="personalActivity.list"
+            loadingText="加载动态..."
+            skeleton
+          />
+        ) : error ? (
+          <ScreenState
+            status="error"
+            scope="personalActivity.list"
+            title="动态加载失败"
+            message={typeof error === 'string' ? error : '请稍后重试'}
+            onRetry={onRetry}
+          />
+        ) : (
+          renderEmptyComponent()
+        )
+      }
     />
   );
 };

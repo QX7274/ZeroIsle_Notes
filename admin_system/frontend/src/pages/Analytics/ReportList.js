@@ -24,6 +24,7 @@ import {getReports,
   getReportDetail,
   generateReport,
   exportReport,
+  deleteReport,
   getReportTemplates} from '../../services/analyticsService';
 import moment from 'dayjs';
 
@@ -265,10 +266,20 @@ const ReportList = () => {
           <Tooltip title="删除">
             <Popconfirm
               title="确定要删除这个报表吗？"
-              onConfirm={() => {
-                // 删除报表的逻辑
-                message.success('报表已删除');
-                fetchReports();
+              onConfirm={async () => {
+                // AUD-H-007：此前只弹成功提示，报表实际从未删除。
+                try {
+                  await deleteReport(record.id);
+                  message.success('报表已删除');
+                  fetchReports();
+                } catch (error) {
+                  console.error('删除报表错误:', error);
+                  message.error(
+                    error?.response?.data?.message ||
+                      error?.response?.data?.error ||
+                      '删除报表失败，请稍后重试'
+                  );
+                }
               }}
               okText="确定"
               cancelText="取消"

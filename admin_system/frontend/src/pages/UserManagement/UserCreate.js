@@ -8,12 +8,10 @@ import {Form,
   Row,
   Col,
   Avatar,
-  Upload,
   Switch,
   Divider} from 'antd';
 import {useNavigate} from 'react-router-dom';
 import {UserOutlined,
-  UploadOutlined,
   InfoCircleOutlined} from '@ant-design/icons';
 import {createUser} from '../../services/userService';
 import {PageHeader} from '../../components/common';
@@ -48,17 +46,6 @@ const UserCreate = () => {
       message.error('创建用户失败: ' + (error.message || '未知错误'));
     } finally {
       setLoading(false);
-    }
-  };
-
-  // 处理头像上传
-  const handleAvatarChange = (info) => {
-    if (info.file.status === 'done') {
-      // 上传成功，获取URL
-      setAvatarUrl(info.file.response.url);
-      message.success('头像上传成功');
-    } else if (info.file.status === 'error') {
-      message.error('头像上传失败');
     }
   };
 
@@ -100,14 +87,9 @@ const UserCreate = () => {
                   src={avatarUrl}
                   style={{ marginBottom: 16 }}
                 />
-                <Upload
-                  name="avatar"
-                  action="/api/upload/avatar"
-                  showUploadList={false}
-                  onChange={handleAvatarChange}
-                >
-                  <Button icon={<UploadOutlined />}>上传头像</Button>
-                </Upload>
+                {/* AUD-H-014：后端没有头像上传接口，antd Upload 也不会携带
+                    Bearer token；保留按钮只会 404。先如实标注暂未接入。 */}
+                <div style={{ color: '#8c8c8c' }}>头像上传暂未接入</div>
               </div>
 
               <Card title="账户说明" size="small" className="info-card">

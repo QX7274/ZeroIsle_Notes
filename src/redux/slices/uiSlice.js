@@ -15,6 +15,7 @@ const initialState = {
     visible: false,
     message: '',
     type: 'info', // info, success, error, warning
+    duration: 3000,
   },
   modal: {
     visible: false,
@@ -56,10 +57,17 @@ const uiSlice = createSlice({
     },
     // 显示Toast
     showToast: (state, action) => {
+      const duration = Number(action.payload.duration);
+      const type = ['success', 'error', 'warning', 'info'].includes(
+        action.payload.type,
+      )
+        ? action.payload.type
+        : 'info';
       state.toast = {
         visible: true,
         message: action.payload.message,
-        type: action.payload.type || 'info',
+        type,
+        duration: Number.isFinite(duration) && duration > 0 ? duration : 3000,
       };
     },
     // 隐藏Toast

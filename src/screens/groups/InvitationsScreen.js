@@ -13,25 +13,29 @@ import {
   acceptGroupInvitation,
   rejectGroupInvitation,
   selectGroupInvitations,
-  selectGroupsError,
-  selectGroupsLoading,
+  selectGroupInvitationsError,
+  selectGroupInvitationsStatus,
 } from '../../redux/slices/groupsSlice';
 import { COLORS } from '../../utils/constants/colors';
-import networkErrorService from '../../services/networkErrorService';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import { ScreenState, resolveStateMessage } from '../../components/common';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const InvitationsScreen = () => {
   const dispatch = useDispatch();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const invitations = useSelector(selectGroupInvitations) || [];
-  const isLoading = useSelector(selectGroupsLoading);
-  const groupsError = useSelector(selectGroupsError);
+  const status = useSelector(selectGroupInvitationsStatus);
+  const invitationsError = useSelector(selectGroupInvitationsError);
   const [pendingInvitationId, setPendingInvitationId] = useState(null);
   const [pendingActionType, setPendingActionType] = useState(null);
+  const [actionError, setActionError] = useState(null);
 
+  const isFetching = status === 'loading';
+  const isLoading = status === 'idle' || isFetching;
   const isNetworkFallback = useMemo(() => {
-    const message = groupsError || '';
+    const message = String(invitationsError || '');
     return (
       message.toLowerCase().includes('network error') ||
       message.includes('网络') ||
@@ -39,16 +43,25 @@ const InvitationsScreen = () => {
       message.includes('无缓存') ||
       message.includes('offline')
     );
-  }, [groupsError]);
+  }, [invitationsError]);
 
   const hasInvitations = invitations.length > 0;
   const topInset = Math.max(insets.top, 8);
   const bottomInset = Math.max(insets.bottom, 12);
-  const pageState = isLoading ? 'loading' : hasInvitations ? 'ready' : 'empty';
+  const pageState = isLoading
+    ? 'loading'
+    : invitationsError && !hasInvitations
+      ? 'error'
+      : hasInvitations
+        ? 'ready'
+        : 'empty';
   const busyVisible = Boolean(pendingInvitationId);
-  const errorVisible = Boolean(groupsError) && !isNetworkFallback;
-  const networkFallbackVisible = Boolean(isNetworkFallback);
-  const isNetworkError = Boolean(groupsError) && isNetworkFallback;
+  const errorVisible = Boolean(invitationsError);
+  const showInlineError = Boolean(invitationsError) && hasInvitations;
+  const networkFallbackVisible = Boolean(isNetworkFallback) && !hasInvitations;
+  const retryMessage = isNetworkFallback
+    ? '当前网络不可用，无法加载群组邀请，请检查网络后重试。'
+    : resolveStateMessage(invitationsError, '请稍后重试');
 
   const loadInvitations = useCallback(() => {
     dispatch(fetchGroupInvitations());
@@ -58,26 +71,18 @@ const InvitationsScreen = () => {
     loadInvitations();
   }, [loadInvitations]);
 
-  useEffect(() => {
-    if (!isNetworkError || !groupsError) {
-      return;
-    }
-
-    networkErrorService.handleApiError(new Error(String(groupsError)), {
-      context: '加载群组邀请',
-      customMessage: '网络连接失败，无法加载群组邀请',
-    });
-  }, [groupsError, isNetworkError]);
-
   const handleAccept = async (invitationId) => {
     if (!invitationId) {
       return;
     }
     setPendingInvitationId(invitationId);
     setPendingActionType('accept');
+    setActionError(null);
     try {
-      await dispatch(acceptGroupInvitation(invitationId));
+      await dispatch(acceptGroupInvitation(invitationId)).unwrap();
       loadInvitations();
+    } catch (error) {
+      setActionError(resolveStateMessage(error, '接受邀请失败，请稍后重试'));
     } finally {
       setPendingInvitationId(null);
       setPendingActionType(null);
@@ -90,9 +95,12 @@ const InvitationsScreen = () => {
     }
     setPendingInvitationId(invitationId);
     setPendingActionType('reject');
+    setActionError(null);
     try {
-      await dispatch(rejectGroupInvitation(invitationId));
+      await dispatch(rejectGroupInvitation(invitationId)).unwrap();
       loadInvitations();
+    } catch (error) {
+      setActionError(resolveStateMessage(error, '拒绝邀请失败，请稍后重试'));
     } finally {
       setPendingInvitationId(null);
       setPendingActionType(null);
@@ -136,20 +144,42 @@ const InvitationsScreen = () => {
     </View>
   );
 
-  const renderEmpty = () => (
-    <View style={styles.empty}>
-      <Icon name="inbox" size={34} color={COLORS.TEXT_SECONDARY} />
-      <Text style={styles.emptyText}>当前没有待处理邀请</Text>
-      {isNetworkFallback ? (
-        <Text
-          style={styles.hintText}
-          testID={`state.group.invitations.networkFallback.visibility.${networkFallbackVisible ? 'visible' : 'hidden'}`}
-        >
-          当前网络不可用，已显示离线空列表
-        </Text>
-      ) : null}
-    </View>
-  );
+  const renderEmpty = () => {
+    if (isLoading) {
+      return (
+        <ScreenState
+          status="loading"
+          scope="groups.invitations"
+          loadingText="正在加载群组邀请..."
+          skeleton
+        />
+      );
+    }
+
+    if (invitationsError) {
+      return (
+        <ScreenState
+          status="error"
+          scope="groups.invitations"
+          title="群组邀请加载失败"
+          message={retryMessage}
+          onRetry={loadInvitations}
+        />
+      );
+    }
+
+    return (
+      <ScreenState
+        status="empty"
+        scope="groups.invitations"
+        icon="inbox"
+        title="当前没有待处理邀请"
+        message="收到新的群组邀请后会显示在这里。"
+        actionLabel="刷新"
+        onAction={loadInvitations}
+      />
+    );
+  };
 
   return (
     <View style={[styles.container, { paddingTop: topInset, paddingBottom: bottomInset }]} testID={`state.group.invitations.state.${pageState}`}>
@@ -172,8 +202,8 @@ const InvitationsScreen = () => {
           compact
           mode="outlined"
           onPress={loadInvitations}
-          loading={isLoading}
-          disabled={isLoading || busyVisible}
+          loading={isFetching}
+          disabled={isFetching || busyVisible}
           testID="action.group.invitations.refresh"
         >
           刷新
@@ -186,10 +216,17 @@ const InvitationsScreen = () => {
       <View style={styles.stateAnchor} testID={`state.group.invitations.error.visibility.${errorVisible ? 'visible' : 'hidden'}`} />
       <View style={styles.stateAnchor} testID={`state.group.invitations.networkFallback.visibility.${networkFallbackVisible ? 'visible' : 'hidden'}`} />
 
-      {errorVisible ? (
+      {actionError ? (
+        <View style={styles.errorCard} testID="state.group.invitations.actionError">
+          <Icon name="alert-circle-outline" size={18} color={COLORS.ERROR} />
+          <Text style={styles.errorText}>{actionError}</Text>
+        </View>
+      ) : null}
+
+      {showInlineError ? (
         <View style={styles.errorCard} testID="state.group.invitations.error">
           <Icon name="alert-circle-outline" size={18} color={COLORS.ERROR} />
-          <Text style={styles.errorText}>{groupsError}</Text>
+          <Text style={styles.errorText}>{retryMessage}</Text>
         </View>
       ) : null}
 
@@ -199,7 +236,7 @@ const InvitationsScreen = () => {
         renderItem={renderItem}
         contentContainerStyle={invitations.length === 0 ? styles.emptyContainer : styles.listContent}
         ListEmptyComponent={renderEmpty}
-        refreshing={isLoading}
+        refreshing={isFetching}
         onRefresh={loadInvitations}
         testID="list.group.invitations"
       />
@@ -303,27 +340,8 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-start',
     alignItems: 'center',
     paddingHorizontal: 24,
-    paddingTop: 120,
+    paddingTop: 40,
     paddingBottom: 32,
-  },
-  empty: {
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 18,
-    width: '100%',
-    maxWidth: 420,
-  },
-  emptyText: {
-    marginTop: 8,
-    color: COLORS.TEXT_SECONDARY,
-    fontSize: 14,
-    textAlign: 'center',
-  },
-  hintText: {
-    marginTop: 6,
-    fontSize: 12,
-    color: COLORS.TEXT_SECONDARY,
-    textAlign: 'center',
   },
   listContent: {
     paddingTop: 6,
@@ -396,4 +414,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default InvitationsScreen;
+export default withHorizontalSafeArea(InvitationsScreen);

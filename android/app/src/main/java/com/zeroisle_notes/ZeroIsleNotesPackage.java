@@ -6,10 +6,12 @@ import com.facebook.react.ReactPackage;
 import com.facebook.react.bridge.NativeModule;
 import com.facebook.react.bridge.ReactApplicationContext;
 import com.facebook.react.uimanager.ViewManager;
+import com.zeroisle_notes.crypto.NoteCryptoModule;
 import com.zeroisle_notes.nativepdf.NativePDFViewManager;
 import com.zeroisle_notes.nativepaged.NativePagedNoteViewManager;
 import com.zeroisle_notes.nativeinfinite.NativeInfiniteCanvasViewManager;
 import com.zeroisle_notes.nativepdf.NativePDFModule;
+import com.zeroisle_notes.nativepdf.PDFToolsModule;
 import com.zeroisle_notes.nativepaged.NativePagedNoteModule;
 import com.zeroisle_notes.nativeinfinite.NativeInfiniteCanvasModule;
 import java.util.ArrayList;
@@ -56,10 +58,16 @@ public class ZeroIsleNotesPackage implements ReactPackage {
             modules.add(new TranslationModule(reactContext)); // 翻译模块
             modules.add(new ReminderModule(reactContext)); // 提醒模块
             modules.add(new CameraModule(reactContext)); // 相机模块
+            modules.add(new TextPrintModule(reactContext)); // 文本笔记系统打印（NA-DATA-11）
+            modules.add(new NotePDFExportModule(reactContext)); // 视图截图转 PDF（NA-PAGED-07 / NA-CANVAS-05）
+            modules.add(new FolderImportModule(reactContext)); // 文件夹递归导入 Markdown/TXT（NA-DATA-12）
+            modules.add(new ScreenSecurityModule(reactContext)); // 截屏/剪贴板保护（NA-EXT-07）
+            modules.add(new NoteCryptoModule(reactContext)); // 笔记 AES-256-GCM 原语（NA-EXT-06）
             // 永久存储模块（用于原生侧实际落盘）
             modules.add(new PermanentStorageModule(reactContext));
             // 添加原生视图模块
             modules.add(new NativePDFModule(reactContext));
+            modules.add(new PDFToolsModule(reactContext)); // PDF 目录/缩略图（NA-FILE-04）
             modules.add(new NativePagedNoteModule(reactContext));
             modules.add(new NativeInfiniteCanvasModule(reactContext));
             Log.i(TAG, "createNativeModules: success, total=" + modules.size());

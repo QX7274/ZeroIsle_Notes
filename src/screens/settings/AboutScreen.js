@@ -1,6 +1,7 @@
 /**
  * 关于屏幕
  */
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -79,7 +80,7 @@ const AboutScreen = ({ navigation }) => {
     if (url.startsWith('https://zeroislenotes.com')) {
       openDialog({
         title: '官网内容暂未上线',
-        message: '当前生产域名尚未部署，官网、帮助中心、隐私政策与用户协议网页暂时无法访问。后续域名部署完成后，这些入口会恢复可用。',
+        message: '当前生产域名尚未部署，官方网站与帮助中心网页暂时无法访问。隐私政策与用户协议已内置在本应用中，可直接查看。',
       });
       return;
     }
@@ -100,15 +101,27 @@ const AboutScreen = ({ navigation }) => {
   const infoReady = Boolean(appInfo.version && appInfo.buildNumber && appInfo.deviceId);
   const pageState = infoReady ? 'ready' : (infoLoadError ? 'error' : 'loading');
 
-  const renderLinkItem = ({ icon, title, url }) => (
+  const renderLinkItem = ({ icon, title, url, route }) => (
     <TouchableOpacity
       style={[styles.linkItem, { backgroundColor: colors.card }]}
-      onPress={() => openLink(url)}
+      onPress={() => {
+        if (route) {
+          navigation?.navigate?.(route);
+          return;
+        }
+        openLink(url);
+      }}
       testID={`action.settings.about.link.${title}`}
+      accessibilityRole="button"
+      accessibilityLabel={`${title}${route ? '' : '（外部链接）'}`}
     >
       <Icon name={icon} size={24} color={colors.primary} />
       <Text style={styles.linkTitle}>{title}</Text>
-      <Icon name="open-in-new" size={20} color={colors.textSecondary} />
+      <Icon
+        name={route ? 'chevron-right' : 'open-in-new'}
+        size={20}
+        color={colors.textSecondary}
+      />
     </TouchableOpacity>
   );
 
@@ -168,13 +181,13 @@ const AboutScreen = ({ navigation }) => {
           {renderLinkItem({
             icon: 'policy',
             title: '隐私政策',
-            url: 'https://zeroislenotes.com/privacy',
+            route: 'TermsOfService',
           })}
 
           {renderLinkItem({
             icon: 'description',
             title: '用户协议',
-            url: 'https://zeroislenotes.com/terms',
+            route: 'TermsOfService',
           })}
         </View>
 
@@ -233,7 +246,7 @@ const AboutScreen = ({ navigation }) => {
       <Modal
         visible={dialogState.visible}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeDialog}
       >
         <View style={styles.dialogOverlay}>

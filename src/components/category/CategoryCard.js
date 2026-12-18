@@ -38,6 +38,11 @@ const CategoryCard = ({
       onPress={() => onPress && onPress(category)}
       onLongPress={() => onLongPress && onLongPress(category)}
       activeOpacity={0.7}
+      accessibilityRole="button"
+      accessibilityState={{ selected: Boolean(isSelected) }}
+      accessibilityLabel={`分类 ${category.name || '未命名'}，${noteCount} 篇笔记${isSelected ? '，已选中' : ''}`}
+      accessibilityHint="长按可编辑或删除分类"
+      testID={`item.categoryCard.${category.id}`}
     >
       {/* 分类图标和颜色条 */}
       <View style={styles.leftSection}>
@@ -75,6 +80,9 @@ const CategoryCard = ({
               e.stopPropagation();
               onEdit(category);
             }}
+            accessibilityRole="button"
+            accessibilityLabel={`编辑分类 ${category.name || '未命名'}`}
+            testID={`action.categoryCard.edit.${category.id}`}
           >
             <Icon name="edit" size={20} color={colors.textSecondary} />
           </TouchableOpacity>
@@ -86,6 +94,9 @@ const CategoryCard = ({
               e.stopPropagation();
               onDelete(category);
             }}
+            accessibilityRole="button"
+            accessibilityLabel={`删除分类 ${category.name || '未命名'}`}
+            testID={`action.categoryCard.delete.${category.id}`}
           >
             <Icon name="delete" size={20} color={colors.error} />
           </TouchableOpacity>

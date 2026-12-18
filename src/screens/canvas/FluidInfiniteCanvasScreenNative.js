@@ -20,6 +20,7 @@ import {
   UIManager,
   findNodeHandle,
   AppState,
+  TouchableOpacity,
 } from 'react-native';
 
 // 与 PDF 同样：iOS 只认 RCT_EXPORT_METHOD 名称，数字 ID 会被静默丢弃。
@@ -27,27 +28,48 @@ const INFINITE_CANVAS_COMMANDS = {
   RECOGNIZE_HANDWRITING: 'recognizeHandwriting',
   ADD_TEXT_ELEMENT: Platform.OS === 'ios' ? 'addText' : 'addTextElement',
   EXPORT_CANVAS: Platform.OS === 'ios' ? 'exportAnnotations' : 'exportCanvas',
-  UNDO: 'undo',
-  REDO: 'redo',
 };
 
 const RNNativeInfiniteCanvasView = requireNativeComponent('NativeInfiniteCanvasView');
 import { useTheme } from '../../context/ThemeContext';
 import realmService from '../../services/database/realmService';
+import notesApi from '../../services/api/notesApi';
 import {
   buildNotePreview,
   mergePreviewMetadata,
   withPreviewMetadata,
 } from '../../models/utils/notePreview';
 import { markNoteOpenedAt } from '../../services/offline/getNotes';
+import { toRealmDate } from '../../utils/dateUtils';
+import {
+  startMeasurement,
+  finishMeasurement,
+} from '../../utils/performanceMonitor';
 import permanentStorageBridge from '../../native/permanentStorageBridge';
+import { upsertNoteIndexSafe } from '../../services/search/noteIndexService';
 import { recognizeTextInRegion } from '../../native/recognitionBridge';
 import { useDispatch, useSelector } from 'react-redux';
+import { useAutoSaveTimer } from '../../hooks/useAutoSaveTimer';
 import { addNote } from '../../redux/slices/notesSlice';
 import ViewerLayout from '../../components/viewer/ViewerLayout';
 import BackButton from '../../components/viewer/BackButton';
 import SaveButton from '../../components/common/SaveButton';
 import LoadingIndicator from '../../components/common/LoadingIndicator';
+import NoteTitleEditorModal from '../../components/note/NoteTitleEditorModal';
+import CanvasTemplateModal from '../../components/canvas/CanvasTemplateModal';
+import {
+  applyCanvasTemplate,
+  buildTextCommandArgs,
+} from '../../services/canvas/canvasTemplates';
+import Icon from 'react-native-vector-icons/MaterialIcons';
+import {
+  buildShareImageFileName,
+  shareViewAsImage,
+} from '../../utils/shareViewAsImage';
+import {
+  buildSharePdfFileName,
+  shareViewAsPdf,
+} from '../../utils/shareViewAsPdf';
 
 // 导入原生工具栏桥接Hook
 import { useNativeToolbarBridge, SELECTED_STROKE_MOVE_STEP } from '../../hooks/useNativeToolbarBridge';
@@ -80,9 +102,17 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   // 撤销/重做可用状态：此前无限画布不接收原生历史事件，撤销按钮永远是灰的
   const [toolbarHistoryState, setToolbarHistoryState] = useState({ canUndo: false, canRedo: false });
+  // NA-CANVAS-05：标题重命名与图片导出/分享。
+  // 保存回调经 ref 读取标题，避免 displayTitle 进入初始化 effect 依赖而触发重载。
+  const [displayTitle, setDisplayTitle] = useState(title || '无限画布');
+  const displayTitleRef = useRef(title || '无限画布');
+  const [titleEditorVisible, setTitleEditorVisible] = useState(false);
+  const [templateModalVisible, setTemplateModalVisible] = useState(false);
+  const [shareImageBusy, setShareImageBusy] = useState(false);
+  // NA-CANVAS-05：PNG 与 PDF 都调用 captureRef，共用一个「导出中」闸门。
+  const [exportPdfBusy, setExportPdfBusy] = useState(false);
 
   const canvasViewRef = useRef(null);
-  const autoSaveTimerRef = useRef(null);
 
   // ========== 使用原生工具栏桥接Hook ==========
   // 套索选中的笔迹（原生 onStrokesSelected 上报），供工具栏的删除/复制/移动使用
@@ -98,6 +128,18 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
   const [selectionRect, setSelectionRect] = useState(null); // { x, y, width, height }
   const pendingOCRResolverRef = useRef(null);
   const selectionStartRef = useRef(null);
+  // 手动保存需要等待原生 EXPORT_CANVAS 的 onExportComplete，不能一发命令就报成功。
+  const pendingManualSaveRef = useRef(null);
+
+  const resolvePendingManualSave = useCallback(result => {
+    const pending = pendingManualSaveRef.current;
+    if (!pending) {
+      return;
+    }
+    clearTimeout(pending.timer);
+    pendingManualSaveRef.current = null;
+    pending.resolve(result);
+  }, []);
 
   const createNewCanvas = useCallback(async () => {
     try {
@@ -112,7 +154,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       const now = new Date();
       const newCanvas = {
         _id: noteObjectId, // 使用字符串，Realm 会自动转换为 ObjectId
-        title: title || '新建画布',
+        title: displayTitleRef.current || '新建画布',
         content: '',
         type: 'canvas',
         canvasStyle: canvasStyle || 'white',
@@ -145,7 +187,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
           await permanentStorageBridge.createNote({
             _id: noteObjectId,
             type: 'canvas',
-            title: title || '新建画布',
+            title: displayTitleRef.current || '新建画布',
             canvasStyle: canvasStyle || 'white',
             viewport: { x: 0, y: 0, scale: 1 },
             strokeData: JSON.stringify([]),
@@ -167,9 +209,13 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       setError('创建画布失败');
       setIsLoading(false);
     }
-  }, [noteObjectId, title, canvasStyle, dispatch]);
+  }, [noteObjectId, canvasStyle, dispatch]);
 
   const loadCanvas = useCallback(async (id) => {
+    // NA-UX-17：无限画布从读取 Realm 到恢复视口/样式完成的时间。
+    const loadMeasurement = startMeasurement('canvas.load', {
+      screen: 'infinite',
+    });
     console.log('🔍 [画布] loadCanvas 被调用，ID:', id);
     setIsLoading(true);
     setError(null);
@@ -241,6 +287,8 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       console.error('[FluidInfiniteCanvasScreenNative] 加载画布失败:', err);
       setError('加载画布失败');
       setIsLoading(false);
+    } finally {
+      finishMeasurement(loadMeasurement);
     }
   }, []);
 
@@ -274,7 +322,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
 
     try {
       const fileHistoryService = require('../../services/fileHistoryService').default;
-      const effectiveTitle = (title || '无限画布').trim();
+      const effectiveTitle = (displayTitle || '无限画布').trim();
       if (isMounted && noteId && effectiveTitle && fileHistoryService && fileHistoryService.addFile) {
         console.log('[FluidInfiniteCanvasScreenNative] 添加到文件历史记录:', { noteId, effectiveTitle });
         fileHistoryService.addFile({
@@ -301,43 +349,28 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
     return () => {
       isMounted = false;
     };
-  }, [noteId, title]);
+  }, [noteId, displayTitle]);
 
-  // ✅ 自动保存机制
-  useEffect(() => {
-    if (!autoSaveEnabled) {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
+  // ✅ 自动保存机制。NA-STACK-08：定时器逻辑抽到 useAutoSaveTimer。
+  useAutoSaveTimer({
+    enabled: autoSaveEnabled,
+    hasUnsavedChanges,
+    noteId: noteObjectId,
+    ready: Boolean(canvasViewRef.current),
+    onAutoSave: () => {
+      console.log('[FluidInfiniteCanvasScreenNative] 自动保存触发...');
+      try {
+        UIManager.dispatchViewManagerCommand(
+          findNodeHandle(canvasViewRef.current),
+          INFINITE_CANVAS_COMMANDS.EXPORT_CANVAS,
+          [noteObjectId.toString()]
+        );
+      } catch (err) {
+        console.error('[FluidInfiniteCanvasScreenNative] 自动保存失败:', err);
       }
-      return undefined;
-    }
-
-    if (hasUnsavedChanges && noteObjectId && canvasViewRef.current) {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-      }
-
-      autoSaveTimerRef.current = setTimeout(async () => {
-        console.log('[FluidInfiniteCanvasScreenNative] 自动保存触发...');
-        try {
-          UIManager.dispatchViewManagerCommand(
-            findNodeHandle(canvasViewRef.current),
-            INFINITE_CANVAS_COMMANDS.EXPORT_CANVAS,
-            [noteObjectId.toString()]
-          );
-        } catch (err) {
-          console.error('[FluidInfiniteCanvasScreenNative] 自动保存失败:', err);
-        }
-      }, 3000);
-    }
-
-    return () => {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-      }
-    };
-  }, [autoSaveEnabled, hasUnsavedChanges, noteObjectId]);
+    },
+    delayMs: 3000,
+  });
 
   // ✅ 监听应用状态变化，应用进入后台时保存数据
   useEffect(() => {
@@ -345,7 +378,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       if (nextAppState === 'background' && hasUnsavedChanges && canvasViewRef.current && noteObjectId) {
         console.log('[FluidInfiniteCanvasScreenNative] 应用进入后台，立即保存数据...');
         try {
-          // 先保存基本状态
+          // 先保存基本状态（realm.write 同步执行、不返回 Promise，不能链 .then/.catch）
           const realm = await realmService.getRealm();
           realm.write(() => {
             const note = realm.objectForPrimaryKey('Note', noteObjectId.toString());
@@ -353,20 +386,18 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
               Object.assign(note, {
                 viewport: JSON.stringify(viewportRef.current),
                 canvasStyle: loadedCanvasStyle,
-                updated_at: new Date().toISOString(),
+                updated_at: toRealmDate(),
               });
             }
-          }).then(() => {
-            // 然后保存画布数据
-            UIManager.dispatchViewManagerCommand(
-              findNodeHandle(canvasViewRef.current),
-              INFINITE_CANVAS_COMMANDS.EXPORT_CANVAS,
-              [noteObjectId.toString()]
-            );
-            console.log('[FluidInfiniteCanvasScreenNative] 后台保存完成');
-          }).catch(err => {
-            console.error('[FluidInfiniteCanvasScreenNative] 后台保存失败:', err);
           });
+
+          // 然后保存画布数据
+          UIManager.dispatchViewManagerCommand(
+            findNodeHandle(canvasViewRef.current),
+            INFINITE_CANVAS_COMMANDS.EXPORT_CANVAS,
+            [noteObjectId.toString()]
+          );
+          console.log('[FluidInfiniteCanvasScreenNative] 后台保存完成');
         } catch (err) {
           console.error('[FluidInfiniteCanvasScreenNative] 后台保存失败:', err);
         }
@@ -418,10 +449,10 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
             if (note) {
               Object.assign(note, {
                 viewport: JSON.stringify(viewportRef.current),
-                updated_at: new Date().toISOString(),
+                updated_at: toRealmDate(),
               });
             }
-          }).catch(err => console.error('失焦保存失败:', err));
+          });
         } catch (err) {
           console.error('[FluidInfiniteCanvasScreenNative] 失焦保存失败:', err);
         }
@@ -643,6 +674,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
 
     if (!success) {
       console.error('[FluidInfiniteCanvasScreenNative] 导出失败');
+      resolvePendingManualSave({ success: false, error: '画布导出失败' });
       return;
     }
 
@@ -677,7 +709,7 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         if (!note) {
           note = realm.create('Note', withPreviewMetadata({
             _id: canvasObjectId,
-            title: title || '无限画布',
+            title: displayTitleRef.current || '无限画布',
             type: 'canvas',
             created_at: new Date(),
             updated_at: new Date(),
@@ -690,6 +722,9 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
           strokeData: strokeDataStr,
           viewport: JSON.stringify(viewportRef.current),
           canvasStyle: loadedCanvasStyle,
+          // 本地笔迹变化后必须待同步，避免下行同步用服务端旧画布覆盖。
+          is_synced: false,
+          syncStatus: 'pending',
           updated_at: new Date(),
         });
         // 大字段在同一事务内补写，重算预览元数据，保证徽标与实际数据一致
@@ -699,6 +734,16 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
           strokeData: note.strokeData,
         }));
       });
+
+      // NA-SEARCH-12：画布文本元素变化后刷新搜索索引（失败不阻断保存）。
+      try {
+        const indexedNote = realm.objectForPrimaryKey('Note', canvasObjectId);
+        if (indexedNote) {
+          upsertNoteIndexSafe(realm, indexedNote);
+        }
+      } catch (indexError) {
+        console.warn('[Canvas] 刷新搜索索引失败:', indexError?.message || indexError);
+      }
 
       setHasUnsavedChanges(false);
       console.log('[FluidInfiniteCanvasScreenNative] 画布数据已保存到数据库');
@@ -721,26 +766,62 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
       } catch (e) {
         console.warn('[Canvas] 原生永久存储更新失败，将继续使用本地数据库', e?.message || e);
       }
+
+      // NA-CANVAS-07：直接写 Realm 不会进 OfflineQueue，服务端永远收不到 strokeData。
+      // 固定 queueKey 覆盖同一条快照，避免高频导出堆积全量笔迹记录。
+      try {
+        await notesApi.markNotePendingSync(canvasObjectId, { queueKey: 'canvas_export' });
+      } catch (queueError) {
+        console.warn('[Canvas] 笔记入同步队列失败，将在下次保存重试', queueError?.message || queueError);
+      }
     } catch (error) {
       console.error('[FluidInfiniteCanvasScreenNative] 保存画布数据失败:', error);
       console.error('[FluidInfiniteCanvasScreenNative] 错误堆栈:', error.stack);
+      resolvePendingManualSave({
+        success: false,
+        error: error?.message || '保存画布数据失败',
+      });
     }
-  }, [loadedCanvasStyle, title]);
+  }, [loadedCanvasStyle, resolvePendingManualSave]);
 
-  const addTextElement = useCallback((text) => {
-    // 将识别文本添加为画布文本元素（命令ID: 2）
-    if (canvasViewRef.current) {
-      try {
-        UIManager.dispatchViewManagerCommand(
-          findNodeHandle(canvasViewRef.current),
-          INFINITE_CANVAS_COMMANDS.ADD_TEXT_ELEMENT,
-          [text, '']
-        );
-      } catch (err) {
-        console.error('[FluidInfiniteCanvasScreenNative] 添加文本命令失败:', err);
-      }
+  // NA-CANVAS-09：原生 addText/addTextElement 都接收 [text, styleJson]。
+  // style 支持 x/y（世界坐标）、fontSize、颜色与粗斜体/下划线/对齐；
+  // 不传坐标时由原生落在当前视口中心。
+  const addTextElement = useCallback((text, style = null) => {
+    if (!text || !canvasViewRef.current) {
+      return false;
+    }
+    try {
+      UIManager.dispatchViewManagerCommand(
+        findNodeHandle(canvasViewRef.current),
+        INFINITE_CANVAS_COMMANDS.ADD_TEXT_ELEMENT,
+        buildTextCommandArgs(text, style),
+      );
+      return true;
+    } catch (err) {
+      console.error('[FluidInfiniteCanvasScreenNative] 添加文本命令失败:', err);
+      return false;
     }
   }, []);
+
+  // NA-CANVAS-09：内容模板按当前视口中心摆放，只增量添加文本元素，
+  // 不清空已有笔迹；添加后调度一次导出落盘。
+  const handleApplyTemplate = useCallback(
+    template => {
+      const center = viewportRef.current || { x: 0, y: 0 };
+      const added = applyCanvasTemplate(template, {
+        centerX: Number(center.x) || 0,
+        centerY: Number(center.y) || 0,
+        addText: addTextElement,
+      });
+      if (added > 0) {
+        setHasUnsavedChanges(true);
+        scheduleCanvasExport();
+      }
+      return added;
+    },
+    [addTextElement, scheduleCanvasExport],
+  );
 
   const handleHandwritingRecognized = useCallback((event) => {
     const { strokeId, recognizedText: legacyText, text, confidence } = event.nativeEvent;
@@ -802,40 +883,87 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
     }
   }, [toolbarPropsBase]);
 
-  const handleGoBack = useCallback(async () => {
-    try {
-      // ✅ 退出前先保存画布数据
-      console.log('🔄 [画布] 退出前保存数据...');
+  const waitForManualExport = useCallback(
+    () =>
+      new Promise(resolve => {
+        // 同一时间只保留一个手动保存等待者；新保存覆盖旧请求。
+        resolvePendingManualSave({
+          success: false,
+          error: '保存请求已被新的保存覆盖',
+        });
 
-      if (canvasViewRef.current && noteObjectId) {
-        // 导出画布数据
-        UIManager.dispatchViewManagerCommand(
-          findNodeHandle(canvasViewRef.current),
-          INFINITE_CANVAS_COMMANDS.EXPORT_CANVAS,
-          [noteObjectId.toString()]
-        );
+        const timer = setTimeout(() => {
+          if (pendingManualSaveRef.current?.timer === timer) {
+            pendingManualSaveRef.current = null;
+            resolve({ success: false, error: '画布导出超时，未确认保存' });
+          }
+        }, 5000);
 
-        // 等待一小段时间让导出命令完成
-        await new Promise(resolve => setTimeout(resolve, 300));
+        pendingManualSaveRef.current = { resolve, timer };
+      }),
+    [resolvePendingManualSave],
+  );
 
-        // 强制刷新Realm数据到磁盘
-        await realmService.forceFlush();
-        console.log('✅ [画布] 退出前保存完成');
-      }
-    } catch (error) {
-      console.error('[画布] 退出前保存失败:', error);
-      // 即使保存失败也继续退出
-    } finally {
-      // 导航回上一页
-      if (fromFileHistory) {
-        navigation.navigate('Home');
-      } else if (navigation.canGoBack()) {
-        navigation.goBack();
-      } else {
-        navigation.navigate('Home');
-      }
+  // NA-CANVAS-05：重命名走 notesApi.updateNote（本地写入 + 待同步队列 + 增量索引），
+  // 失败回滚界面标题并明确提示。
+  const handleRenameCanvas = useCallback(async nextTitle => {
+    const trimmed = String(nextTitle || '').trim();
+    if (!trimmed || trimmed === displayTitleRef.current) {
+      setTitleEditorVisible(false);
+      return;
     }
-  }, [fromFileHistory, navigation, noteObjectId]);
+    const previous = displayTitleRef.current;
+    displayTitleRef.current = trimmed;
+    setDisplayTitle(trimmed);
+    setTitleEditorVisible(false);
+    if (!noteObjectId) {
+      return;
+    }
+    try {
+      await notesApi.updateNote(noteObjectId, { title: trimmed });
+    } catch (error) {
+      displayTitleRef.current = previous;
+      setDisplayTitle(previous);
+      Alert.alert('重命名失败', error?.message || '请稍后重试');
+    }
+  }, [noteObjectId]);
+
+  const handleShareImage = useCallback(async () => {
+    if (shareImageBusy || exportPdfBusy) {
+      return;
+    }
+    setShareImageBusy(true);
+    try {
+      await shareViewAsImage(canvasViewRef.current, {
+        fileName: buildShareImageFileName(displayTitleRef.current, '无限画布'),
+        title: displayTitleRef.current || '无限画布',
+      });
+    } catch (error) {
+      Alert.alert('分享失败', error?.message || '无法导出图片，请稍后重试');
+    } finally {
+      setShareImageBusy(false);
+    }
+  }, [shareImageBusy, exportPdfBusy]);
+
+  const handleExportPdf = useCallback(async () => {
+    if (shareImageBusy || exportPdfBusy) {
+      return;
+    }
+    setExportPdfBusy(true);
+    try {
+      await shareViewAsPdf(canvasViewRef.current, {
+        fileName: buildSharePdfFileName(displayTitleRef.current, '无限画布'),
+        title: displayTitleRef.current || '无限画布',
+      });
+    } catch (pdfError) {
+      Alert.alert(
+        '导出 PDF 失败',
+        pdfError?.message || '无法生成 PDF，请稍后重试',
+      );
+    } finally {
+      setExportPdfBusy(false);
+    }
+  }, [shareImageBusy, exportPdfBusy]);
 
   const handleSave = useCallback(async () => {
     console.log('[FluidInfiniteCanvasScreenNative] 保存画布...');
@@ -852,10 +980,13 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
           Object.assign(note, {
             viewport: JSON.stringify(viewportRef.current),
             canvasStyle: loadedCanvasStyle,
-            updated_at: new Date().toISOString(),
+            updated_at: toRealmDate(),
           });
         }
       });
+
+      // 先登记等待者，再派发导出，避免错过同步完成的 onExportComplete。
+      const exportResultPromise = waitForManualExport();
 
       // 通过原生模块导出画布数据（命令ID: 3）
       UIManager.dispatchViewManagerCommand(
@@ -864,15 +995,74 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         [noteObjectId.toString()]
       );
 
-      setHasUnsavedChanges(false);
-      console.log('[FluidInfiniteCanvasScreenNative] 画布保存成功');
+      const exportResult = await exportResultPromise;
+      if (!exportResult.success) {
+        setHasUnsavedChanges(true);
+        console.warn(
+          '[FluidInfiniteCanvasScreenNative] 画布保存未完成:',
+          exportResult.error
+        );
+        return exportResult;
+      }
 
+      console.log('[FluidInfiniteCanvasScreenNative] 画布保存成功');
       return { success: true };
     } catch (error) {
+      resolvePendingManualSave({
+        success: false,
+        error: error?.message || '保存画布失败',
+      });
+      setHasUnsavedChanges(true);
       console.error('[FluidInfiniteCanvasScreenNative] 保存失败:', error);
       return { success: false, error: error.message };
     }
-  }, [noteObjectId, loadedCanvasStyle]);
+  }, [
+    noteObjectId,
+    loadedCanvasStyle,
+    waitForManualExport,
+    resolvePendingManualSave,
+  ]);
+
+  const exitCanvas = useCallback(() => {
+    if (fromFileHistory) {
+      navigation.navigate('Home');
+    } else if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate('Home');
+    }
+  }, [fromFileHistory, navigation]);
+
+  // NA-CANVAS-03：退出前走 handleSave 的导出确认，失败不静默离开。
+  const handleGoBack = useCallback(async () => {
+    if (canvasViewRef.current && noteObjectId) {
+      console.log('🔄 [画布] 退出前保存数据...');
+      const result = await handleSave();
+      if (result?.success === false) {
+        Alert.alert(
+          '保存失败',
+          result.error || '画布笔迹尚未确认落盘。',
+          [
+            { text: '留在页面', style: 'cancel' },
+            { text: '仍然退出', style: 'destructive', onPress: exitCanvas },
+          ],
+        );
+        return;
+      }
+      await realmService.forceFlush();
+      console.log('✅ [画布] 退出前保存完成');
+    }
+    exitCanvas();
+  }, [exitCanvas, handleSave, noteObjectId]);
+
+  // NA-CANVAS-04：错误覆盖层提供重试与返回。
+  const handleRetryLoad = useCallback(() => {
+    if (noteObjectId) {
+      loadCanvas(noteObjectId);
+      return;
+    }
+    createNewCanvas();
+  }, [createNewCanvas, loadCanvas, noteObjectId]);
 
   // ✅ 使用退出前自动保存Hook
   useAutoSaveOnExit(
@@ -884,34 +1074,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
     },
     [noteObjectId]
   );
-
-  const handleUndo = useCallback(() => {
-    if (canvasViewRef.current) {
-      try {
-        UIManager.dispatchViewManagerCommand(
-          findNodeHandle(canvasViewRef.current),
-          INFINITE_CANVAS_COMMANDS.UNDO,
-          []
-        );
-      } catch (err) {
-        console.error('[FluidInfiniteCanvasScreenNative] 撤销命令失败:', err);
-      }
-    }
-  }, []);
-
-  const handleRedo = useCallback(() => {
-    if (canvasViewRef.current) {
-      try {
-        UIManager.dispatchViewManagerCommand(
-          findNodeHandle(canvasViewRef.current),
-          INFINITE_CANVAS_COMMANDS.REDO,
-          []
-        );
-      } catch (err) {
-        console.error('[FluidInfiniteCanvasScreenNative] 重做命令失败:', err);
-      }
-    }
-  }, []);
 
 
   return (
@@ -926,15 +1088,77 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
           />
         }
         headerRight={
-          <SaveButton
-            onSave={handleSave}
-            text="保存"
-            showSuccessToast={true}
-            showErrorAlert={true}
-            style={styles.saveButton}
-          />
+          <View style={styles.headerActions}>
+            {/* NA-CANVAS-05：标题重命名 */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={() => setTitleEditorVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="重命名画布"
+              testID="action.infiniteCanvas.rename"
+            >
+              <Icon name="edit" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            {/* NA-CANVAS-09：插入内容模板（文本元素） */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={() => setTemplateModalVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="插入内容模板"
+              testID="action.infiniteCanvas.template"
+            >
+              <Icon name="dashboard" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            {/* NA-CANVAS-05：导出当前视图为 PNG 并分享 */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={handleShareImage}
+              disabled={shareImageBusy || exportPdfBusy}
+              accessibilityRole="button"
+              accessibilityLabel="分享当前画布"
+              accessibilityState={{ disabled: shareImageBusy || exportPdfBusy }}
+              testID="action.infiniteCanvas.shareImage"
+            >
+              <Icon
+                name="share"
+                size={22}
+                color={
+                  shareImageBusy || exportPdfBusy
+                    ? colors.textSecondary
+                    : colors.primary
+                }
+              />
+            </TouchableOpacity>
+            {/* NA-CANVAS-05：把当前视图生成 PDF 并交给系统分享面板 */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={handleExportPdf}
+              disabled={shareImageBusy || exportPdfBusy}
+              accessibilityRole="button"
+              accessibilityLabel="导出当前画布为 PDF"
+              accessibilityState={{ disabled: shareImageBusy || exportPdfBusy }}
+              testID="action.infiniteCanvas.exportPdf"
+            >
+              <Icon
+                name="picture-as-pdf"
+                size={22}
+                color={
+                  shareImageBusy || exportPdfBusy
+                    ? colors.textSecondary
+                    : colors.primary
+                }
+              />
+            </TouchableOpacity>
+            <SaveButton
+              onSave={handleSave}
+              text="保存"
+              showSuccessToast={true}
+              showErrorAlert={true}
+              style={styles.saveButton}
+            />
+          </View>
         }
-        title={title || '无限画布（原生）'}
+        title={displayTitle || '无限画布（原生）'}
         showExternalToolbar={true}
         toolbarMode="canvas"
         toolbarProps={{
@@ -951,7 +1175,6 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         noteId={noteId}
         navigation={navigation}
       >
-        {console.log('🎨 [画布] 渲染原生组件，样式配置:', { background: loadedCanvasStyle })}
         <RNNativeInfiniteCanvasView
           ref={canvasViewRef}
           style={styles.canvasView}
@@ -991,6 +1214,26 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         {error && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background, justifyContent: 'center', alignItems: 'center', padding: 20 }]}>
             <Text style={[styles.errorText, { color: colors.error }]}>{error}</Text>
+            <View style={styles.errorActions}>
+              <TouchableOpacity
+                style={[styles.errorButton, { borderColor: colors.primary }]}
+                onPress={handleRetryLoad}
+                accessibilityRole="button"
+                accessibilityLabel="重试加载画布"
+                testID="action.infiniteCanvas.error.retry"
+              >
+                <Text style={[styles.errorButtonText, { color: colors.primary }]}>重试</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.errorButton, { borderColor: colors.border }]}
+                onPress={exitCanvas}
+                accessibilityRole="button"
+                accessibilityLabel="返回上一页"
+                testID="action.infiniteCanvas.error.back"
+              >
+                <Text style={[styles.errorButtonText, { color: colors.text }]}>返回</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
 
@@ -1043,6 +1286,21 @@ const FluidInfiniteCanvasScreenNative = ({ route, navigation }) => {
         autoHideDelay={3000}
         topOffset={60}
       />
+
+      {/* NA-CANVAS-05：标题重命名 */}
+      <NoteTitleEditorModal
+        visible={titleEditorVisible}
+        initialTitle={displayTitle}
+        onClose={() => setTitleEditorVisible(false)}
+        onSubmit={handleRenameCanvas}
+        testID="infiniteCanvas.titleEditor"
+      />
+      {/* NA-CANVAS-09：内容模板选择 */}
+      <CanvasTemplateModal
+        visible={templateModalVisible}
+        onClose={() => setTemplateModalVisible(false)}
+        onSelect={handleApplyTemplate}
+      />
     </View>
   );
 };
@@ -1061,11 +1319,41 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     padding: 20,
   },
+  errorActions: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+  errorButton: {
+    minHeight: 44,
+    minWidth: 96,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginHorizontal: 8,
+  },
+  errorButtonText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
   saveButton: {
     paddingHorizontal: 8,
     paddingVertical: 4,
     marginRight: 4,
     minHeight: 24,
+  },
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  headerIconButton: {
+    minHeight: 44,
+    minWidth: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
   },
 });
 

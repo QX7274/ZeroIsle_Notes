@@ -13,23 +13,32 @@ import {
   Keyboard,
 } from 'react-native';
 import nativeAudioService from '../../services/audio/nativeAudioService';
-import { withPreviewMetadata } from '../../models/utils/notePreview';
 import { useTheme } from '../../context/ThemeContext';
+import { useAutoSaveTimer } from '../../hooks/useAutoSaveTimer';
 import { useDispatch, useSelector } from 'react-redux';
 import { addNote } from '../../redux/slices/notesSlice';
 import { XiaohongshuCard, DouyinCard, ZhihuCard } from '../../components/common/Card';
 import ImagePicker from 'react-native-image-picker';
+import RNFS from 'react-native-fs';
 import uuid from 'react-native-uuid';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
 import realmService from '../../services/database/realmService';
+import notesApi from '../../services/api/notesApi';
+import { ensureNoteUploaded } from '../../services/notes/noteUploadPreparation';
+import {
+  parseAudioFiles,
+  serializeAudioFiles,
+} from '../../services/notes/cardNotePersistence';
 import ViewerLayout from '../../components/viewer/ViewerLayout';
+import NoteOrganizationModal from '../../components/note/NoteOrganizationModal';
+import { showToast } from '../../components/common/ToastHelper';
 // 删除复杂的组件，使用简单的TextInput
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import BackButton from '../../components/viewer/BackButton';
 import SaveButton from '../../components/common/SaveButton';
 import networkErrorService from '../../services/networkErrorService';
 // 「最近访问」记录（WS-U）：只有打开既有笔记时才写，createNew/isNew 由守卫跳过
-import { markNoteOpenedFromParams } from '../../services/offline/getNotes';
+import { markNoteOpenedFromParams, resolveLocalOwnerId } from '../../services/offline/getNotes';
 
 /**
  * 卡片笔记屏幕
@@ -42,6 +51,9 @@ const CardNoteScreen = ({ route, navigation }) => {
   const dispatch = useDispatch();
   const { user } = useSelector(state => state.auth);
   const notesEntities = useSelector(state => state.notes.entities);
+  // 与文本编辑器/分页画布同一口径：settings.autoSave === false 时停用周期性自动保存，
+  // 手动保存、失焦与卸载时的安全落盘仍然保留。
+  const autoSaveEnabled = useSelector(state => state.settings?.autoSave !== false);
 
 
   const [title, setTitle] = useState(initialTitle);
@@ -54,10 +66,26 @@ const CardNoteScreen = ({ route, navigation }) => {
   const [recognizedText, setRecognizedText] = useState('');
   const [audioFiles, setAudioFiles] = useState([]);
   const [isVoicePaused, setIsVoicePaused] = useState(false);
+  // NA-CARD-05：语音回调在 useEffect 空依赖里注册，拿不到最新 state；
+  // 用 ref 让「暂停」真正阻止后续识别结果写入正文。
+  const isVoicePausedRef = useRef(false);
   const [partialText, setPartialText] = useState(''); // 实时显示的部分识别结果
   const [recordingDuration, setRecordingDuration] = useState(0);
   const [currentRecordingPath, setCurrentRecordingPath] = useState('');
   const [noteCreated, setNoteCreated] = useState(false); // 跟踪笔记是否已创建
+  // NA-CARD-12：卡片笔记与文本编辑器共用标签/分类面板与置顶。新建时先保存，
+  // 拿到落库 id 后再打开，避免把 local-only 笔记写成另一条。
+  const [savedNoteId, setSavedNoteId] = useState(noteId || null);
+  const [isPinned, setIsPinned] = useState(false);
+  const [showOrganization, setShowOrganization] = useState(false);
+  // NA-CARD-11：录音列表/播放/删除，替代「只能播放最新一条」的弹窗。
+  const [showAudioList, setShowAudioList] = useState(false);
+  const [organizationInitial, setOrganizationInitial] = useState({
+    tags: [],
+    categoryId: null,
+    isPublic: false,
+    isEncrypted: false,
+  });
 
   // 卡片样式相关状态
   const [cardStyle, setCardStyle] = useState('default'); // default, xiaohongshu, douyin, zhihu
@@ -73,6 +101,19 @@ const CardNoteScreen = ({ route, navigation }) => {
     shares: 0,
   });
 
+  // NA-STACK-08：卡片自动保存（8 秒）同样抽到 useAutoSaveTimer。
+  // 只有真实内容且不是初始态才排程，避免打开空卡片就触发保存。
+  const hasRealCardContent = content.trim().length > 0 || title.trim().length > 0;
+  const isNotInitialCardState =
+    content.trim() !== '' || title.trim() !== (initialTitle || '');
+  useAutoSaveTimer({
+    enabled: autoSaveEnabled,
+    hasUnsavedChanges: hasRealCardContent && isNotInitialCardState,
+    noteId,
+    onAutoSave: () => saveNoteRef.current?.(),
+    delayMs: 8000,
+  });
+
   // 卡片分享预览使用当前登录用户的昵称/头像，避免写死 via.placeholder 与「用户」
   useEffect(() => {
     if (!user) {return;}
@@ -84,12 +125,15 @@ const CardNoteScreen = ({ route, navigation }) => {
   }, [user]);
 
   const contentInputRef = useRef(null);
-  const autoSaveTimeoutRef = useRef(null);
   const recordingTimerRef = useRef(null);
   const recordTimeRef = useRef(recordTime);
   const createNewNoteRef = useRef(null);
   const saveNoteRef = useRef(null);
   const stopRecordingRef = useRef(null);
+  const stopSpeechRecognitionRef = useRef(null);
+  // 卸载清理只允许在真正卸载时执行：依赖渲染值会让每次输入都触发一次保存/停录音（NA-CARD-01）。
+  const latestCardRef = useRef({ noteId, title, content, isRecording, isListening });
+  latestCardRef.current = { noteId, title, content, isRecording, isListening };
 
   recordTimeRef.current = recordTime;
 
@@ -136,7 +180,12 @@ const CardNoteScreen = ({ route, navigation }) => {
     };
 
     const speechPartialResultsListener = (e) => {
-      if (isMounted && e.value && e.value.length > 0) {
+      if (
+        isMounted &&
+        !isVoicePausedRef.current &&
+        e.value &&
+        e.value.length > 0
+      ) {
         const partialResult = e.value[0];
         setPartialText(partialResult);
       }
@@ -144,11 +193,19 @@ const CardNoteScreen = ({ route, navigation }) => {
 
     const speechResultsListener = (e) => {
       if (isMounted && e.value && e.value.length > 0) {
+        if (isVoicePausedRef.current) {
+          // 暂停期间不把识别结果写入正文；原生引擎产完最终结果即结束，
+          // 这里同步回到未监听状态，避免 UI 停在「已暂停」但引擎已停。
+          setPartialText('');
+          setIsListening(false);
+          isVoicePausedRef.current = false;
+          setIsVoicePaused(false);
+          return;
+        }
         const finalText = e.value[0];
         setRecognizedText(finalText);
 
         // 实时写入文件内容
-        const timestamp = new Date().toLocaleString();
         const textToInsert = `${finalText} `;
         setContent(prev => prev + textToInsert);
 
@@ -203,6 +260,8 @@ const CardNoteScreen = ({ route, navigation }) => {
             setContent(existingNote.content || initialContent);
             setWordCount(existingNote.word_count || 0);
             setNoteCreated(true); // 标记笔记已存在
+            setSavedNoteId(noteId);
+            setIsPinned(Boolean(existingNote.is_pinned));
 
             // 恢复卡片样式和数据
             if (existingNote.cardStyle) {
@@ -219,7 +278,7 @@ const CardNoteScreen = ({ route, navigation }) => {
 
             // 恢复其他状态
             if (existingNote.audioFiles) {
-              setAudioFiles(existingNote.audioFiles);
+              setAudioFiles(parseAudioFiles(existingNote.audioFiles));
             }
 
             console.log('CardNoteScreen: 笔记数据恢复完成');
@@ -304,6 +363,11 @@ const CardNoteScreen = ({ route, navigation }) => {
       const newNoteId = noteId || uuid.v4();
       console.log('CardNoteScreen: 创建新笔记，ID:', newNoteId, '使用传入ID:', !!noteId, '传入ID:', noteId);
 
+      // owner 与读取侧（getNotes 的 LOCAL_NOTES_QUERY）同一口径：
+      // 以前写 user?._id（登录上下文为 user.id，恒为 undefined）会落成
+      // 'anonymous_user'，新建卡片在列表里不可见（AUD-A-001）。
+      const ownerId = await resolveLocalOwnerId();
+
       const newNote = {
         _id: newNoteId, // 使用字符串，Realm 会自动转换为 ObjectId
         id: newNoteId,
@@ -312,30 +376,29 @@ const CardNoteScreen = ({ route, navigation }) => {
         type: 'card',
         noteType: 'card',
         file_type: 'card',
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: new Date(),
+        updated_at: new Date(),
         word_count: 0,
         is_deleted: false,
         is_synced: false,
         is_offline: true,
-        user_id: user?._id || 'anonymous_user',
+        user_id: ownerId,
+        cardStyle,
+        cardData: JSON.stringify(cardData),
+        audioFiles: serializeAudioFiles(audioFiles),
         // 添加文件URI用于识别
         file_uri: `card://${newNoteId}`,
         uri: `card://${newNoteId}`,
       };
 
-      // 保存到离线存储
-      const realm = await realmService.getRealm();
-      let savedNote;
-      realm.write(() => {
-        // ✅ 使用'modified'模式：如果对象存在则更新，不存在则创建
-        savedNote = realm.create('Note', withPreviewMetadata(newNote), 'modified');
-      });
+      // NA-CARD-07：创建也走 notesApi 统一写路径（owner、OfflineQueue、上行、索引）。
+      const created = await notesApi.createNote(newNote);
+      const savedNote = created && created.data ? created.data : created;
 
       if (savedNote) {
-        // 更新Redux store
+        // 更新Redux store（使用落库后的记录，而不是仅内存对象）
         if (dispatch) {
-          dispatch(addNote(newNote));
+          dispatch(addNote(savedNote));
         }
 
         console.log('CardNoteScreen: 新笔记创建成功', {
@@ -349,6 +412,7 @@ const CardNoteScreen = ({ route, navigation }) => {
         setContent(newNote.content);
         setWordCount(newNote.word_count);
         setNoteCreated(true); // 标记笔记已创建
+        setSavedNoteId(newNoteId);
 
         // 重要：更新noteId，确保后续保存使用正确的ID
         // 由于noteId是从route.params来的，我们需要通过navigation.setParams来更新
@@ -356,8 +420,8 @@ const CardNoteScreen = ({ route, navigation }) => {
           navigation.setParams({ noteId: newNoteId });
         }
       } else {
-        console.error('CardNoteScreen: Realm.create返回null或undefined');
-        throw new Error('保存新笔记失败：未能创建Realm对象');
+        console.error('CardNoteScreen: notesApi.createNote 未返回笔记');
+        throw new Error('保存新笔记失败：未能创建笔记');
       }
 
     } catch (error) {
@@ -369,30 +433,10 @@ const CardNoteScreen = ({ route, navigation }) => {
   createNewNoteRef.current = createNewNote;
 
   useEffect(() => {
-    // 计算字数
+    // 计算字数；自动保存由 useAutoSaveTimer 负责。
     const count = content.replace(/\s/g, '').length;
     setWordCount(count);
-
-    // 自动保存（降低保存条件，确保内容能够保存）
-    const hasRealContent = content.trim().length > 0 || title.trim().length > 0;
-    const isNotInitialState = content.trim() !== '' || title.trim() !== (initialTitle || '');
-
-    if (hasRealContent && isNotInitialState && noteId) {
-      if (autoSaveTimeoutRef.current) {
-        clearTimeout(autoSaveTimeoutRef.current);
-      }
-
-      autoSaveTimeoutRef.current = setTimeout(() => {
-        saveNoteRef.current();
-      }, 8000); // 8秒后自动保存，给用户更多时间输入
-    }
-
-    return () => {
-      if (autoSaveTimeoutRef.current) {
-        clearTimeout(autoSaveTimeoutRef.current);
-      }
-    };
-  }, [title, content, noteId, initialTitle]);
+  }, [content]);
 
   // 添加到文件历史（进入页面或标题变化时）
   useEffect(() => {
@@ -449,32 +493,32 @@ const CardNoteScreen = ({ route, navigation }) => {
     };
   }, [navigation, noteId, title, content]);
 
-  // 组件卸载时的清理函数
+  // 组件卸载时的清理函数：只在卸载时执行（空依赖），最新值从 ref 读取。
   useEffect(() => {
     return () => {
-      // 清理所有定时器
-      if (autoSaveTimeoutRef.current) {
-        clearTimeout(autoSaveTimeoutRef.current);
-      }
+      const latest = latestCardRef.current;
+      // 清理所有定时器（自动保存定时器由 useAutoSaveTimer 卸载清理）
       if (recordingTimerRef.current) {
         clearInterval(recordingTimerRef.current);
       }
 
       // 停止录音和语音识别
-      if (isRecording) {
-        stopRecordingRef.current();
+      if (latest.isRecording) {
+        stopRecordingRef.current?.();
       }
-      if (isListening) {
-        stopSpeechRecognition();
+      if (latest.isListening) {
+        stopSpeechRecognitionRef.current?.();
       }
 
       // ✅ 组件卸载时保存 - 只有在有noteId且有内容时才保存
       console.log('[CardNoteScreen] 组件卸载，保存数据...');
-      if (noteId && (title.trim() || content.trim())) {
-        saveNoteRef.current().catch(err => console.warn('[CardNoteScreen] 组件卸载时保存笔记失败:', err));
+      if (latest.noteId && (latest.title.trim() || latest.content.trim())) {
+        Promise.resolve(saveNoteRef.current?.()).catch(err =>
+          console.warn('[CardNoteScreen] 组件卸载时保存笔记失败:', err),
+        );
       }
     };
-  }, [noteId, title, content, isRecording, isListening]);
+  }, []);
 
 
   // 新增：处理图片选择
@@ -487,15 +531,30 @@ const CardNoteScreen = ({ route, navigation }) => {
       },
     };
 
-    ImagePicker.launchImageLibrary(options, (response) => {
+    ImagePicker.launchImageLibrary(options, async (response) => {
       if (response.didCancel) {
         console.log('用户取消了图片选择');
       } else if (response.error) {
         console.log('ImagePicker 错误: ', response.error);
         Alert.alert('错误', '选择图片失败');
       } else if (response.assets && response.assets.length > 0) {
-        const source = { uri: response.assets[0].uri };
-        setCardData(prev => ({ ...prev, [imageField]: source.uri }));
+        // NA-CARD-10：图片选择器给的是临时 URI，必须复制到应用目录，
+        // 否则系统清理临时目录后卡片图片会失效。
+        try {
+          const dir = `${RNFS.DocumentDirectoryPath}/card_images`;
+          if (!(await RNFS.exists(dir))) {
+            await RNFS.mkdir(dir);
+          }
+          const sourceUri = response.assets[0].uri;
+          const extMatch = sourceUri.match(/\.([a-zA-Z0-9]+)(?:\?|$)/);
+          const ext = extMatch ? extMatch[1].toLowerCase() : 'jpg';
+          const dest = `${dir}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+          await RNFS.copyFile(sourceUri, dest);
+          setCardData(prev => ({ ...prev, [imageField]: `file://${dest}` }));
+        } catch (copyError) {
+          console.error('[CardNoteScreen] 图片持久化失败:', copyError);
+          Alert.alert('图片保存失败', '无法把图片复制到应用目录，请重试。');
+        }
       }
     });
   };
@@ -514,10 +573,11 @@ const CardNoteScreen = ({ route, navigation }) => {
       }
 
       // 如果没有noteId，不保存，避免创建重复笔记
-      let currentNoteId = noteId;
+      const currentNoteId = noteId;
       if (!currentNoteId) {
         console.log('CardNoteScreen: 没有noteId，跳过保存，避免创建重复笔记');
-        return { success: false, error: 'No noteId available' };
+        // NA-CARD-02：必须抛错，否则 SaveButton 会把「未保存」提示成成功。
+        throw new Error('缺少笔记 ID，无法保存卡片笔记');
       }
 
       // 确保有标题
@@ -533,74 +593,73 @@ const CardNoteScreen = ({ route, navigation }) => {
         file_type: 'card',
         cardStyle: cardStyle, // 新增：保存卡片样式
         cardData: JSON.stringify(cardData), // 新增：保存卡片数据
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: new Date(),
+        updated_at: new Date(),
         word_count: wordCount,
         is_deleted: false,
         is_synced: false,
         is_offline: true, // 标记为离线笔记
-        user_id: user?._id || 'anonymous_user',
+        user_id: null, // 由下面 resolveLocalOwnerId 统一解析
         // 确保有文件URI
         file_uri: `card://${currentNoteId}`,
         uri: `card://${currentNoteId}`,
       };
 
-      const realm = await realmService.getRealm();
-      let savedNote;
-      realm.write(() => {
-        // ✅ 使用'modified'模式：如果对象存在则更新，不存在则创建
-        savedNote = realm.create('Note', withPreviewMetadata(noteData), 'modified');
-      });
+      noteData.audioFiles = serializeAudioFiles(audioFiles);
+      noteData.updated_at = new Date();
 
-      if (savedNote) {
-        // 使用保存后返回的笔记数据，确保ID字段一致
-        // savedNote 已经是 Realm 对象，需要转换为普通对象
+      // NA-CARD-07：保存走 notesApi.updateNote（本地写入 + OfflineQueue + 上行 + 索引），
+      // 不再直接 realm.write 绕过同步链路。
+      const updated = await notesApi.updateNote(currentNoteId, noteData);
+      const savedNote = updated && updated.data ? updated.data : updated;
 
-        // 确保ID字段一致
-        const finalNote = {
-          ...savedNote,
-          id: savedNote.id || savedNote._id || currentNoteId,
-          _id: savedNote._id || savedNote.id || currentNoteId,
-          file_uri: savedNote.file_uri || `card://${savedNote.id || savedNote._id || currentNoteId}`,
-          uri: savedNote.uri || `card://${savedNote.id || savedNote._id || currentNoteId}`,
-          // 确保所有必要字段都是正确的类型
-          type: 'card',
-          noteType: 'card',
-          file_type: 'card',
-          title: finalTitle,
-          content: content,
-          word_count: wordCount,
-          created_at: savedNote.created_at || new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          is_deleted: false,
-          is_synced: false,
-          is_offline: true,
-          user_id: user?._id || 'anonymous_user',
-        };
-
-        // Redux store 将通过监听 Realm 的变化来自动更新，此处不再需要手动 dispatch。
-
-        // 如果noteId是新创建的，更新路由参数
-        if (!noteId && currentNoteId) {
-          if (navigation && navigation.setParams) {
-            navigation.setParams({ noteId: currentNoteId });
-          }
-        }
-
-        console.log('卡片笔记保存成功:', finalNote.id);
-        console.log('保存的笔记数据:', {
-          id: finalNote.id,
-          title: finalNote.title,
-          type: finalNote.type,
-          noteType: finalNote.noteType,
-          file_type: finalNote.file_type,
-          contentLength: finalNote.content?.length || 0,
-        });
-        return { success: true, note: finalNote };
-      } else {
-        console.error('CardNoteScreen: Realm.create返回null或undefined');
-        throw new Error('保存失败：未能创建Realm对象');
+      if (!savedNote) {
+        console.error('CardNoteScreen: notesApi.updateNote 未返回笔记');
+        throw new Error('保存失败：未能写入笔记');
       }
+
+      // 使用保存后返回的笔记数据，确保ID字段一致
+      const finalNote = {
+        ...savedNote,
+        id: savedNote.id || savedNote._id || currentNoteId,
+        _id: savedNote._id || savedNote.id || currentNoteId,
+        file_uri: savedNote.file_uri || `card://${savedNote.id || savedNote._id || currentNoteId}`,
+        uri: savedNote.uri || `card://${savedNote.id || savedNote._id || currentNoteId}`,
+        // 确保所有必要字段都是正确的类型
+        type: 'card',
+        noteType: 'card',
+        file_type: 'card',
+        title: finalTitle,
+        content: content,
+        word_count: wordCount,
+        audioFiles: noteData.audioFiles,
+        created_at: savedNote.created_at || new Date(),
+        updated_at: new Date(),
+        is_deleted: false,
+        is_synced: false,
+        is_offline: true,
+        user_id: savedNote.user_id || null,
+      };
+
+      // Redux store 将通过监听 Realm 的变化来自动更新，此处不再需要手动 dispatch。
+
+      // 如果noteId是新创建的，更新路由参数
+      if (!noteId && currentNoteId) {
+        if (navigation && navigation.setParams) {
+          navigation.setParams({ noteId: currentNoteId });
+        }
+      }
+
+      console.log('卡片笔记保存成功:', finalNote.id);
+      console.log('保存的笔记数据:', {
+        id: finalNote.id,
+        title: finalNote.title,
+        type: finalNote.type,
+        noteType: finalNote.noteType,
+        file_type: finalNote.file_type,
+        contentLength: finalNote.content?.length || 0,
+      });
+      return { success: true, note: finalNote };
     } catch (error) {
       console.error('保存失败:', error.message);
       if (networkErrorService.isNetworkError(error)) {
@@ -614,6 +673,33 @@ const CardNoteScreen = ({ route, navigation }) => {
   };
 
   saveNoteRef.current = saveNote;
+
+  const exitCardNote = () => {
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate('Home');
+    }
+  };
+
+  // NA-CARD-08：返回前先 await 保存；失败留在页面或明确选择退出。
+  const handleCardBack = async () => {
+    try {
+      await saveNote();
+    } catch (error) {
+      console.warn('[CardNoteScreen] 返回保存失败:', error);
+      Alert.alert(
+        '保存失败',
+        '卡片笔记尚未保存。可以留在页面重试，或仍然退出。',
+        [
+          { text: '留在页面', style: 'cancel' },
+          { text: '仍然退出', style: 'destructive', onPress: exitCardNote },
+        ],
+      );
+      return;
+    }
+    exitCardNote();
+  };
 
   // 请求录音权限
   const requestRecordPermission = async () => {
@@ -641,6 +727,13 @@ const CardNoteScreen = ({ route, navigation }) => {
   // 开始录音
   const startRecording = async () => {
     try {
+      // NA-CARD-04：录音前必须请求权限；旧实现定义了 requestRecordPermission 却从未调用。
+      const hasPermission = await requestRecordPermission();
+      if (!hasPermission) {
+        Alert.alert('无法录音', '请在系统设置中允许录音权限后重试');
+        return;
+      }
+
       const recordingPath = await nativeAudioService.startRecording({
         fileName: `card_note_${Date.now()}`,
       });
@@ -698,29 +791,14 @@ const CardNoteScreen = ({ route, navigation }) => {
           [
             { text: '取消', style: 'cancel' },
             {
-              text: '插入录音',
+              text: '插入录音标记',
               onPress: () => {
-                // 在内容中插入音频引用
-                const audioReference = `\n\n[🎵 ${audioFile.name} - ${formatDuration(recordingDuration)}]\n[点击播放录音]\n\n`;
+                // NA-CARD-06：只插入不可点击的录音标记，不再写可点击播放的假链接；
+                // 播放/删除在录音列表里完成。
+                const audioReference = `\n\n[录音：${audioFile.name} · ${formatDuration(recordingDuration)}]\n\n`;
                 setContent(prev => prev + audioReference);
 
-                console.log('录音已插入到笔记中:', audioFile);
-              },
-            },
-            {
-              text: '转为文字',
-              onPress: async () => {
-                Alert.alert(
-                  '语音转文字',
-                  '请重新说一遍内容，系统将自动识别并转换为文字',
-                  [
-                    { text: '取消', style: 'cancel' },
-                    {
-                      text: '开始识别',
-                      onPress: () => startSpeechRecognition(),
-                    },
-                  ]
-                );
+                console.log('录音标记已插入到笔记中:', audioFile);
               },
             },
           ]
@@ -758,6 +836,7 @@ const CardNoteScreen = ({ route, navigation }) => {
       setIsListening(false);
     }
   };
+  stopSpeechRecognitionRef.current = stopSpeechRecognition;
 
   // 播放录音文件
   const playAudio = async (filePath) => {
@@ -769,13 +848,15 @@ const CardNoteScreen = ({ route, navigation }) => {
     }
   };
 
-  // 暂停语音识别
+  // 暂停语音识别：原生层没有 pause API，这里阻止结果写入正文。
   const pauseVoiceRecognition = () => {
+    isVoicePausedRef.current = true;
     setIsVoicePaused(true);
   };
 
   // 恢复语音识别
   const resumeVoiceRecognition = () => {
+    isVoicePausedRef.current = false;
     setIsVoicePaused(false);
   };
 
@@ -875,23 +956,182 @@ const CardNoteScreen = ({ route, navigation }) => {
   };
 
   // 新增：渲染工具栏
+  const handleTogglePin = async () => {
+    if (!savedNoteId) {
+      Alert.alert('请先保存', '笔记保存后才能置顶');
+      return;
+    }
+    const next = !isPinned;
+    try {
+      await notesApi.updateNote(savedNoteId, {is_pinned: next});
+      setIsPinned(next);
+      showToast.success(next ? '已置顶' : '已取消置顶');
+    } catch (error) {
+      showToast.error(`置顶失败：${error?.message || '未知错误'}`);
+    }
+  };
+
+  const handleOpenOrganization = async () => {
+    if (!savedNoteId) {
+      Alert.alert('请先保存', '笔记保存后才能添加标签与分类');
+      return;
+    }
+    let initial = {
+      tags: [],
+      categoryId: null,
+      isPublic: false,
+      isEncrypted: false,
+    };
+    try {
+      const realm = await realmService.getRealm();
+      const existingNote = realm.objectForPrimaryKey('Note', savedNoteId);
+      if (existingNote) {
+        initial = {
+          tags: existingNote.tags ? Array.from(existingNote.tags) : [],
+          categoryId: existingNote.category_id || null,
+          isPublic: Boolean(existingNote.is_public),
+          isEncrypted: Boolean(existingNote.is_encrypted),
+        };
+      }
+    } catch (error) {
+      console.warn('CardNoteScreen: 读取标签/分类失败', error);
+    }
+    setOrganizationInitial(initial);
+    setShowOrganization(true);
+  };
+
+  // NA-CARD-12：为卡片笔记创建提醒。后端 from-note 按服务端 Note UUID 查笔记，
+  // 因此与文本编辑器一致，先确保上行；离线或失败时明确提示，不进入创建页。
+  const handleOpenReminder = async () => {
+    if (!savedNoteId) {
+      Alert.alert('请先保存', '笔记保存后才能创建提醒');
+      return;
+    }
+    try {
+      const prepared = await ensureNoteUploaded(savedNoteId);
+      if (!prepared.ok) {
+        const reasonMessages = {
+          realm_unavailable: '本地笔记库暂时不可用，请稍后重试',
+          not_found: '笔记不存在或已被删除',
+          offline: '当前离线，请联网并同步笔记后再创建提醒',
+          push_failed: '笔记尚未同步到服务端，请稍后重试',
+        };
+        Alert.alert(
+          '无法创建提醒',
+          reasonMessages[prepared.reason] || '请先联网并同步笔记后再创建提醒',
+        );
+        return;
+      }
+      navigation.navigate('AddReminder', {
+        noteId: prepared.serverId,
+        noteTitle: title || '未命名笔记',
+      });
+    } catch (error) {
+      Alert.alert('无法创建提醒', error?.message || '同步笔记失败，请稍后重试');
+    }
+  };
+
+  const handleDeleteAudio = audio => {
+    const index = audioFiles.findIndex(item => item === audio);
+    if (index < 0) {
+      return;
+    }
+    Alert.alert('删除录音', `确定删除「${audio?.name || '这段录音'}」吗？`, [
+      {text: '取消', style: 'cancel'},
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: async () => {
+          const next = audioFiles.filter((_, itemIndex) => itemIndex !== index);
+          setAudioFiles(next);
+          try {
+            if (audio?.path) {
+              await RNFS.unlink(audio.path);
+            }
+          } catch (error) {
+            console.warn('CardNoteScreen: 删除录音文件失败', error);
+          }
+          if (!savedNoteId) {
+            return;
+          }
+          try {
+            await notesApi.updateNote(savedNoteId, {
+              audioFiles: serializeAudioFiles(next),
+            });
+            showToast.success('录音已删除');
+          } catch (error) {
+            showToast.error(`删除录音失败：${error?.message || '未知错误'}`);
+          }
+        },
+      },
+    ]);
+  };
+
   const renderToolbar = () => {
     return (
-      <View style={[styles.toolbar, { backgroundColor: colors.surface }]}>
-        <TouchableOpacity style={styles.toolButton} onPress={() => setShowStylePicker(true)} testID="action.cardNote.tool.style">
+      <View
+        style={[
+          styles.toolbar,
+          {
+            backgroundColor: colors.surface,
+            borderTopColor: colors.border || 'rgba(0,0,0,0.1)',
+          },
+        ]}
+      >
+        <TouchableOpacity style={styles.toolButton} onPress={() => setShowStylePicker(true)} accessibilityRole="button" accessibilityLabel="选择卡片样式" testID="action.cardNote.tool.style">
           <Icon name="palette" size={20} color={colors.primary} />
           <Text style={[styles.toolButtonText, { color: colors.text }]}>样式</Text>
         </TouchableOpacity>
 
+        <TouchableOpacity
+          style={styles.toolButton}
+          onPress={handleTogglePin}
+          accessibilityRole="button"
+          accessibilityLabel={isPinned ? '取消置顶卡片笔记' : '置顶卡片笔记'}
+          accessibilityState={{selected: isPinned}}
+          testID="action.cardNote.tool.pin"
+        >
+          <Icon
+            name="vertical-align-top"
+            size={20}
+            color={isPinned ? colors.primary : colors.textSecondary}
+          />
+          <Text style={[styles.toolButtonText, { color: colors.text }]}>
+            {isPinned ? '已置顶' : '置顶'}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.toolButton}
+          onPress={handleOpenOrganization}
+          accessibilityRole="button"
+          accessibilityLabel="编辑卡片笔记的标签与分类"
+          testID="action.cardNote.tool.organize"
+        >
+          <Icon name="label" size={20} color={colors.primary} />
+          <Text style={[styles.toolButtonText, { color: colors.text }]}>标签</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.toolButton}
+          onPress={handleOpenReminder}
+          accessibilityRole="button"
+          accessibilityLabel="为卡片笔记创建提醒"
+          testID="action.cardNote.tool.reminder"
+        >
+          <Icon name="alarm" size={20} color={colors.primary} />
+          <Text style={[styles.toolButtonText, { color: colors.text }]}>提醒</Text>
+        </TouchableOpacity>
+
         {(cardStyle === 'xiaohongshu' || cardStyle === 'zhihu') && (
-          <TouchableOpacity style={styles.toolButton} onPress={() => handleChooseImage('image')} testID="action.cardNote.tool.image">
+          <TouchableOpacity style={styles.toolButton} onPress={() => handleChooseImage('image')} accessibilityRole="button" accessibilityLabel="添加图片" testID="action.cardNote.tool.image">
             <Icon name="image" size={20} color={colors.primary} />
             <Text style={[styles.toolButtonText, { color: colors.text }]}>图片</Text>
           </TouchableOpacity>
         )}
 
         {cardStyle === 'douyin' && (
-          <TouchableOpacity style={styles.toolButton} onPress={() => handleChooseImage('cover')} testID="action.cardNote.tool.cover">
+          <TouchableOpacity style={styles.toolButton} onPress={() => handleChooseImage('cover')} accessibilityRole="button" accessibilityLabel="选择封面" testID="action.cardNote.tool.cover">
             <Icon name="videocam" size={20} color={colors.primary} />
             <Text style={[styles.toolButtonText, { color: colors.text }]}>封面</Text>
           </TouchableOpacity>
@@ -927,23 +1167,16 @@ const CardNoteScreen = ({ route, navigation }) => {
           showHistoryNavigation={true}
           historyNavigationHeight={25}
           contentStyle={{ paddingTop: 0, marginTop: -8 }}
-          onBack={() => {
-            saveNote();
-            navigation.goBack();
-          }}
+          onBack={handleCardBack}
           showToolbar={true}
+          // NA-CARD-09：卡片笔记没有画布工具，禁用外部工具栏，
+          // 避免 ViewerLayout 回退到空 toolbarProps 的假画布工具栏。
+          showExternalToolbar={false}
           headerLeft={
             /* BackButton 位于禁改的公共组件内，锚点挂在布局等价的宿主 View 上 */
             <View testID="action.cardNote.back" pointerEvents="box-none">
               <BackButton
-                onPress={() => {
-                  saveNote();
-                  if (navigation.canGoBack()) {
-                    navigation.goBack();
-                  } else {
-                    navigation.navigate('Home');
-                  }
-                }}
+                onPress={handleCardBack}
                 color={colors.primary}
                 background={colors.primary + '20'}
               />
@@ -983,6 +1216,7 @@ const CardNoteScreen = ({ route, navigation }) => {
               multiline={false}
               returnKeyType="next"
               onSubmitEditing={() => contentInputRef.current?.focus()}
+              accessibilityLabel="笔记标题"
               testID="input.cardNote.title"
             />
 
@@ -1011,6 +1245,7 @@ const CardNoteScreen = ({ route, navigation }) => {
                 }]}
                 multiline
                 textAlignVertical="top"
+                accessibilityLabel="笔记正文"
                 testID="input.cardNote.content"
               />
 
@@ -1018,25 +1253,10 @@ const CardNoteScreen = ({ route, navigation }) => {
               {audioFiles.length > 0 && (
                 <TouchableOpacity
                   style={[styles.audioHint, { backgroundColor: colors.primaryContainer }]}
+                  accessibilityRole="button"
+                  accessibilityLabel={`管理录音文件，共 ${audioFiles.length} 个`}
                   testID="action.cardNote.audio.manage"
-                  onPress={() => {
-                    Alert.alert(
-                      '音频文件管理',
-                      `共有 ${audioFiles.length} 个录音文件`,
-                      [
-                        { text: '取消', style: 'cancel' },
-                        {
-                          text: '播放最新录音',
-                          onPress: () => {
-                            const latestAudio = audioFiles[audioFiles.length - 1];
-                            if (latestAudio) {
-                              playAudio(latestAudio.path);
-                            }
-                          },
-                        },
-                      ]
-                    );
-                  }}
+                  onPress={() => setShowAudioList(true)}
                 >
                   <Icon name="music-note" size={16} color={colors.onPrimaryContainer} />
                   <Text style={[styles.audioHintText, { color: colors.onPrimaryContainer }]}>
@@ -1057,6 +1277,8 @@ const CardNoteScreen = ({ route, navigation }) => {
                 <TouchableOpacity
                   style={styles.voiceCloseButton}
                   onPress={stopSpeechRecognition}
+                  accessibilityRole="button"
+                  accessibilityLabel="关闭语音识别"
                   testID="action.cardNote.voice.close"
                 >
                   <Icon name="close" size={16} color={colors.onSurfaceVariant} />
@@ -1077,6 +1299,8 @@ const CardNoteScreen = ({ route, navigation }) => {
                 <TouchableOpacity
                   style={[styles.voiceControlButton, { backgroundColor: isVoicePaused ? colors.primary : colors.outline }]}
                   onPress={isVoicePaused ? resumeVoiceRecognition : pauseVoiceRecognition}
+                  accessibilityRole="button"
+                  accessibilityLabel={isVoicePaused ? '继续语音识别' : '暂停语音识别'}
                   testID="action.cardNote.voice.pauseToggle"
                 >
                   <Icon
@@ -1094,6 +1318,8 @@ const CardNoteScreen = ({ route, navigation }) => {
                 <TouchableOpacity
                   style={[styles.voiceControlButton, { backgroundColor: colors.error }]}
                   onPress={stopSpeechRecognition}
+                  accessibilityRole="button"
+                  accessibilityLabel="停止语音识别"
                   testID="action.cardNote.voice.stop"
                 >
                   <Icon name="stop" size={16} color={colors.onError} />
@@ -1114,8 +1340,15 @@ const CardNoteScreen = ({ route, navigation }) => {
             <Text style={[styles.modalTitle, { color: colors.text }]}>选择卡片样式</Text>
 
             <TouchableOpacity
-              style={[styles.styleOption, cardStyle === 'default' && styles.styleOptionActive]}
+              style={[
+                styles.styleOption,
+                cardStyle === 'default' && styles.styleOptionActive,
+                cardStyle === 'default' && { borderColor: colors.primary },
+              ]}
               onPress={() => handleStyleChange('default')}
+              accessibilityRole="button"
+              accessibilityLabel="默认样式"
+              accessibilityState={{ selected: cardStyle === 'default' }}
               testID="option.cardNote.style.default"
             >
               <Icon name="note" size={24} color={colors.primary} />
@@ -1123,8 +1356,15 @@ const CardNoteScreen = ({ route, navigation }) => {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.styleOption, cardStyle === 'xiaohongshu' && styles.styleOptionActive]}
+              style={[
+                styles.styleOption,
+                cardStyle === 'xiaohongshu' && styles.styleOptionActive,
+                cardStyle === 'xiaohongshu' && { borderColor: colors.primary },
+              ]}
               onPress={() => handleStyleChange('xiaohongshu')}
+              accessibilityRole="button"
+              accessibilityLabel="小红书风格"
+              accessibilityState={{ selected: cardStyle === 'xiaohongshu' }}
               testID="option.cardNote.style.xiaohongshu"
             >
               <Icon name="photo-library" size={24} color="#FF2442" />
@@ -1132,17 +1372,31 @@ const CardNoteScreen = ({ route, navigation }) => {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.styleOption, cardStyle === 'douyin' && styles.styleOptionActive]}
+              style={[
+                styles.styleOption,
+                cardStyle === 'douyin' && styles.styleOptionActive,
+                cardStyle === 'douyin' && { borderColor: colors.primary },
+              ]}
               onPress={() => handleStyleChange('douyin')}
+              accessibilityRole="button"
+              accessibilityLabel="抖音风格"
+              accessibilityState={{ selected: cardStyle === 'douyin' }}
               testID="option.cardNote.style.douyin"
             >
-              <Icon name="video-library" size={24} color="#000" />
+              <Icon name="video-library" size={24} color={colors.text} />
               <Text style={[styles.styleOptionText, { color: colors.text }]}>抖音风格</Text>
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.styleOption, cardStyle === 'zhihu' && styles.styleOptionActive]}
+              style={[
+                styles.styleOption,
+                cardStyle === 'zhihu' && styles.styleOptionActive,
+                cardStyle === 'zhihu' && { borderColor: colors.primary },
+              ]}
               onPress={() => handleStyleChange('zhihu')}
+              accessibilityRole="button"
+              accessibilityLabel="知乎风格"
+              accessibilityState={{ selected: cardStyle === 'zhihu' }}
               testID="option.cardNote.style.zhihu"
             >
               <Icon name="question-answer" size={24} color="#0084FF" />
@@ -1152,6 +1406,8 @@ const CardNoteScreen = ({ route, navigation }) => {
             <TouchableOpacity
               style={[styles.modalCloseButton, { backgroundColor: colors.primary }]}
               onPress={() => setShowStylePicker(false)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭样式选择器"
               testID="action.cardNote.stylePicker.close"
             >
               <Text style={[styles.modalCloseButtonText, { color: colors.onPrimary }]}>关闭</Text>
@@ -1159,6 +1415,84 @@ const CardNoteScreen = ({ route, navigation }) => {
           </View>
         </View>
       )}
+
+      {/* NA-CARD-11：录音列表（播放/删除） */}
+      {showAudioList ? (
+        <View style={styles.modalOverlay} testID="overlay.cardNote.audioList">
+          <View
+            style={[styles.stylePickerModal, {backgroundColor: colors.surface}]}
+            testID="modal.cardNote.audioList"
+          >
+            <Text style={[styles.modalTitle, {color: colors.text}]}>录音文件</Text>
+            <ScrollView style={styles.audioListScroll}>
+              {audioFiles.map((audio, index) => (
+                <View
+                  key={audio?.id || String(index)}
+                  style={styles.audioListRow}
+                >
+                  <TouchableOpacity
+                    style={styles.audioListMain}
+                    onPress={() => playAudio(audio?.path)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`播放录音 ${audio?.name || index + 1}`}
+                    testID={`action.cardNote.audio.play.${audio?.id || index}`}
+                  >
+                    <Icon name="play-circle-outline" size={24} color={colors.primary} />
+                    <View style={styles.audioListText}>
+                      <Text
+                        style={[styles.styleOptionText, {color: colors.text}]}
+                        numberOfLines={1}
+                      >
+                        {audio?.name || `录音 ${index + 1}`}
+                      </Text>
+                      <Text style={[styles.audioListMeta, {color: colors.textSecondary}]}>
+                        {formatDuration(audio?.duration || 0)}
+                        {audio?.timestamp ? ` · ${audio.timestamp}` : ''}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.audioDeleteButton}
+                    onPress={() => handleDeleteAudio(audio)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`删除录音 ${audio?.name || index + 1}`}
+                    testID={`action.cardNote.audio.delete.${audio?.id || index}`}
+                  >
+                    <Icon name="delete-outline" size={22} color={colors.error} />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </ScrollView>
+            <TouchableOpacity
+              style={[styles.modalCloseButton, {backgroundColor: colors.primary}]}
+              onPress={() => setShowAudioList(false)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭录音列表"
+              testID="action.cardNote.audio.close"
+            >
+              <Text style={[styles.modalCloseButtonText, {color: colors.onPrimary}]}>
+                关闭
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      ) : null}
+
+      {/* NA-CARD-12：与文本编辑器共用标签/分类面板 */}
+      {showOrganization ? (
+        <NoteOrganizationModal
+          visible
+          noteId={savedNoteId}
+          initialTags={organizationInitial.tags}
+          initialCategoryId={organizationInitial.categoryId}
+          initialIsPublic={organizationInitial.isPublic}
+          initialIsEncrypted={organizationInitial.isEncrypted}
+          onClose={() => setShowOrganization(false)}
+          onSaved={() => {
+            showToast.success('标签与分类已保存');
+          }}
+        />
+      ) : null}
 
       {/* 右下角语音按钮 - 使用绝对定位，确保不受键盘影响 */}
       <TouchableOpacity
@@ -1210,8 +1544,8 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   saveButton: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 6,
     elevation: 2,
     shadowColor: '#000',
@@ -1219,7 +1553,10 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.1,
     shadowRadius: 2,
     marginRight: 4,
-    minHeight: 24,
+    minHeight: 44,
+    minWidth: 64,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   wordCount: {
     fontSize: 11,
@@ -1341,8 +1678,7 @@ const styles = StyleSheet.create({
     padding: 20,
     borderRadius: 16,
     borderWidth: 2,
-    // 移除阴影和elevation
-    backgroundColor: 'rgba(255, 255, 255, 0.98)',
+    // 背景与边框由调用方按主题注入，避免暗色模式回落成不透明白底
   },
   voiceStatusHeader: {
     flexDirection: 'row',
@@ -1398,7 +1734,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     padding: 12,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(0,0,0,0.1)',
   },
   toolButton: {
     flexDirection: 'row',
@@ -1445,7 +1780,6 @@ const styles = StyleSheet.create({
   },
   styleOptionActive: {
     borderWidth: 2,
-    borderColor: '#007AFF',
   },
   styleOptionText: {
     fontSize: 16,
@@ -1460,6 +1794,33 @@ const styles = StyleSheet.create({
   modalCloseButtonText: {
     fontSize: 16,
     fontWeight: 'bold',
+  },
+  audioListScroll: {
+    maxHeight: 320,
+  },
+  audioListRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+  },
+  audioListMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  audioListText: {
+    flex: 1,
+    marginLeft: 10,
+  },
+  audioListMeta: {
+    marginTop: 2,
+    fontSize: 12,
+  },
+  audioDeleteButton: {
+    minWidth: 44,
+    minHeight: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
 

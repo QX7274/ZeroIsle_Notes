@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState } from 'react';
 import {
   View,
@@ -170,7 +171,7 @@ const CardTypeModal = ({ visible, onClose, onSelectType }) => {
     <Modal
       visible={visible}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={onClose}
       statusBarTranslucent={true}
       presentationStyle="overFullScreen"

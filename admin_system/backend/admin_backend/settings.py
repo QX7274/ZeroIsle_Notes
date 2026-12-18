@@ -14,6 +14,8 @@ from pathlib import Path
 from datetime import timedelta
 import os
 
+from django.core.exceptions import ImproperlyConfigured
+
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -21,13 +23,39 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-)^7v^)tzs6exa4)0@75cw5pa%0cq7&y_recb78u&7j(i#ul7!$'
+# AUD-H-020：此前 SECRET_KEY 硬编码、DEBUG 恒为 True、ALLOWED_HOSTS 为空，
+# 直接部署即不可用且不安全。现在按 ADMIN_ENV 区分：
+# - development（默认）：保留原来的开发默认值，测试/本地体验不变；
+# - production：必须显式提供 ADMIN_SECRET_KEY 与 ADMIN_ALLOWED_HOSTS，
+#   缺失时在导入阶段直接失败，避免带着开发密钥上线。
+ADMIN_ENV = os.environ.get('ADMIN_ENV', 'development').strip().lower()
+_IS_PRODUCTION = ADMIN_ENV == 'production'
 
-# SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+SECRET_KEY = os.environ.get('ADMIN_SECRET_KEY', '').strip()
+if not SECRET_KEY:
+    if _IS_PRODUCTION:
+        raise ImproperlyConfigured(
+            '生产环境必须通过环境变量 ADMIN_SECRET_KEY 提供 SECRET_KEY'
+        )
+    SECRET_KEY = 'django-insecure-)^7v^)tzs6exa4)0@75cw5pa%0cq7&y_recb78u&7j(i#ul7!$'
 
-ALLOWED_HOSTS = []
+DEBUG = os.environ.get(
+    'ADMIN_DEBUG',
+    '0' if _IS_PRODUCTION else '1',
+) == '1'
+
+ALLOWED_HOSTS = [
+    host.strip()
+    for host in os.environ.get('ADMIN_ALLOWED_HOSTS', '').split(',')
+    if host.strip()
+]
+if _IS_PRODUCTION and not ALLOWED_HOSTS:
+    raise ImproperlyConfigured(
+        '生产环境必须通过环境变量 ADMIN_ALLOWED_HOSTS 提供允许域名'
+    )
+if not ALLOWED_HOSTS:
+    # 本地开发默认值；testserver 供 pytest/Django 测试客户端使用。
+    ALLOWED_HOSTS = ['localhost', '127.0.0.1', 'testserver']
 
 
 # Application definition
@@ -98,6 +126,7 @@ DATABASES = {
 # MongoDB设置
 import mongoengine
 import os
+import logging
 from dotenv import load_dotenv
 
 # 加载环境变量
@@ -106,14 +135,28 @@ load_dotenv()
 # 连接到主软件的MongoDB数据库
 MONGO_HOST = os.environ.get('MONGO_HOST', 'localhost')
 MONGO_PORT = int(os.environ.get('MONGO_PORT', 27017))
-MONGO_DB = os.environ.get('MONGO_DB', 'zeroislenotes')
+# NA-STACK-03：默认库名必须与主后端一致（backend/backend/settings/base.py
+# 的 DEFAULT_DB_NAME = 'ZeroIsle_Notes'）。此前这里默认 'zeroislenotes'，
+# 双栈都不显式配置时管理后台看到的是另一个空库。
+# 新名 MONGO_DB_NAME 优先，旧名 MONGO_DB 兼容；settings.MONGO_DB 仍供
+# settings_api/backup 等服务读取，保持与 MONGO_DB_NAME 同值。
+MONGO_DB_NAME = (
+    os.environ.get('MONGO_DB_NAME')
+    or os.environ.get('MONGO_DB')
+    or 'ZeroIsle_Notes'
+)
+MONGO_DB = MONGO_DB_NAME
+if not os.environ.get('MONGO_DB_NAME') and os.environ.get('MONGO_DB'):
+    logging.getLogger(__name__).warning(
+        'MONGO_DB 已弃用，请改用 MONGO_DB_NAME（当前值: %s）', MONGO_DB_NAME,
+    )
 MONGO_USER = os.environ.get('MONGO_USER', '')
 MONGO_PASSWORD = os.environ.get('MONGO_PASSWORD', '')
 
 # 连接到MongoDB
 if MONGO_USER and MONGO_PASSWORD:
     mongoengine.connect(
-        db=MONGO_DB,
+        db=MONGO_DB_NAME,
         host=MONGO_HOST,
         port=MONGO_PORT,
         username=MONGO_USER,
@@ -122,7 +165,7 @@ if MONGO_USER and MONGO_PASSWORD:
     )
 else:
     mongoengine.connect(
-        db=MONGO_DB,
+        db=MONGO_DB_NAME,
         host=MONGO_HOST,
         port=MONGO_PORT
     )

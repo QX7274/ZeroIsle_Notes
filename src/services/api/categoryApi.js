@@ -5,6 +5,45 @@
 import instance from './apiClient';
 import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../config/api';
+import { categoryAdapter } from '../../adapters';
+import { networkService } from '../network/networkService';
+import { resolveLocalOwnerId } from '../offline/getNotes';
+
+const resolveUserId = async params => {
+  if (params?.userId) {
+    return String(params.userId);
+  }
+  try {
+    return String(await resolveLocalOwnerId());
+  } catch {
+    return 'current_user';
+  }
+};
+
+/** NA-ORG-16：离线时把本地扁平分类组装成树，字段与后端 tree 接口同名。 */
+export const buildCategoryTree = categories => {
+  const nodes = new Map();
+  (Array.isArray(categories) ? categories : []).forEach(category => {
+    nodes.set(String(category.id), {...category, children: []});
+  });
+  const roots = [];
+  nodes.forEach(node => {
+    const parent = node.parentId
+      ? nodes.get(String(node.parentId))
+      : null;
+    if (parent && parent !== node) {
+      parent.children.push(node);
+    } else {
+      roots.push(node);
+    }
+  });
+  return roots;
+};
+
+const loadLocalCategories = async params => {
+  const userId = await resolveUserId(params);
+  return categoryAdapter.getCategories(userId, params);
+};
 
 /**
  * 获取分类列表
@@ -12,6 +51,10 @@ import { API_ENDPOINTS } from '../../config/api';
  * @returns {Promise} - 分类列表
  */
 export const getCategories = async (params = {}) => {
+  if (!networkService.isOnline()) {
+    const data = await loadLocalCategories(params);
+    return {success: true, data, isOffline: true};
+  }
   try {
     console.log('分类API: 开始获取分类列表');
     const response = await instance.get(API_ENDPOINTS.NOTES.CATEGORIES, { params });
@@ -23,6 +66,11 @@ export const getCategories = async (params = {}) => {
     };
   } catch (error) {
     console.error('分类API: 获取分类列表失败:', error);
+    if (!networkService.isOnline()) {
+      // 请求途中断网：回退本地缓存，避免分类页整页不可用。
+      const data = await loadLocalCategories(params);
+      return {success: true, data, isOffline: true};
+    }
     throw error;
   }
 };
@@ -32,6 +80,10 @@ export const getCategories = async (params = {}) => {
  * @returns {Promise} - 分类树
  */
 export const getCategoryTree = async () => {
+  if (!networkService.isOnline()) {
+    const data = buildCategoryTree(await loadLocalCategories());
+    return {success: true, data, isOffline: true};
+  }
   try {
     console.log('分类API: 开始获取分类树');
     const response = await instance.get(`${API_ENDPOINTS.NOTES.CATEGORIES}tree/`);
@@ -43,6 +95,10 @@ export const getCategoryTree = async () => {
     };
   } catch (error) {
     console.error('分类API: 获取分类树失败:', error);
+    if (!networkService.isOnline()) {
+      const data = buildCategoryTree(await loadLocalCategories());
+      return {success: true, data, isOffline: true};
+    }
     throw error;
   }
 };
@@ -53,6 +109,15 @@ export const getCategoryTree = async () => {
  * @returns {Promise} - 分类详情
  */
 export const getCategoryDetail = async (id) => {
+  if (!networkService.isOnline()) {
+    try {
+      const data = await categoryAdapter.getCategoryById(id);
+      return {success: true, data, isOffline: true};
+    } catch (localError) {
+      console.error('分类API: 离线读取分类详情失败:', localError);
+      throw localError;
+    }
+  }
   try {
     console.log('分类API: 开始获取分类详情', id);
     const response = await instance.get(`${API_ENDPOINTS.NOTES.CATEGORIES}${id}/`);
@@ -64,6 +129,10 @@ export const getCategoryDetail = async (id) => {
     };
   } catch (error) {
     console.error('分类API: 获取分类详情失败:', error);
+    if (!networkService.isOnline()) {
+      const data = await categoryAdapter.getCategoryById(id);
+      return {success: true, data, isOffline: true};
+    }
     throw error;
   }
 };

@@ -8,6 +8,7 @@
  * - 笔触预览
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useCallback, useMemo, useEffect } from 'react';
 import {
     View,
@@ -188,7 +189,7 @@ const PenSelector = ({
         <Modal
             visible={visible}
             transparent
-            animationType="slide"
+            animationType={modalAnimationType('slide')}
             onRequestClose={onClose}
         >
             <View style={styles.modalOverlay}>

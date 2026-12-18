@@ -6,6 +6,8 @@ from rest_framework.permissions import IsAuthenticated
 from common.filters import MongoFilterBackend, MongoSearchFilter
 from django.utils import timezone
 from mongoengine.queryset.visitor import Q
+from mongoengine.errors import ValidationError as MongoValidationError
+import uuid
 from .models import NoteCategory, Tag, ContentReport, Note, Comment, Attachment, NoteVersion
 from .serializers import (
     NoteCategorySerializer,
@@ -27,6 +29,89 @@ from .services import content_service
 import logging
 
 logger = logging.getLogger(__name__)
+
+
+def _note_status_flags(status_value):
+    """管理端状态 → 主后端真实字段。"""
+    if status_value == 'published':
+        return {'is_public': True, 'is_archived': False, 'is_deleted': False}
+    if status_value == 'draft':
+        return {'is_public': False, 'is_archived': False, 'is_deleted': False}
+    if status_value == 'archived':
+        return {'is_archived': True, 'is_deleted': False}
+    if status_value == 'deleted':
+        return {'is_deleted': True}
+    return {}
+
+
+def _apply_note_status_compat(validated_data):
+    """NA-STACK-02：把管理端的 status 写成主后端真实字段。
+
+    主 App 只认 is_public/is_archived/is_deleted；管理后台的
+    「发布/草稿/归档/删除」动作必须落到这些字段，否则状态只写在一个
+    主 App 从不读取的 status 字段里，页面看起来改了、实际没变。
+
+    同时把历史 status 清空：如果保留旧的 status，resolved_status 会
+    一直优先返回它，主 App 之后修改 is_* 也无法反映到管理后台。
+    """
+    status_value = validated_data.pop('status', None)
+    if status_value:
+        validated_data.update(_note_status_flags(status_value))
+        validated_data['status'] = None
+    return status_value
+
+
+def _parse_uuid(value):
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _filter_notes_by_status(queryset, status_value):
+    """NA-STACK-02：把管理端状态映射到主后端真实字段。
+
+    判定口径与 `Note.resolved_status` 完全一致：历史 `status` 字段优先，
+    没有 status 时才由 is_deleted > is_archived > is_public 推导。
+    这样筛选结果与列表展示的状态一致，四个状态也互不重叠，
+    `stats` 按状态计数不会重复。
+    """
+    if status_value == 'deleted':
+        return queryset.filter(
+            Q(status='deleted') | (Q(status=None) & Q(is_deleted=True))
+        )
+    if status_value == 'archived':
+        return queryset.filter(
+            Q(status='archived')
+            | (Q(status=None) & Q(is_deleted=False) & Q(is_archived=True))
+        )
+    if status_value == 'published':
+        return queryset.filter(
+            Q(status='published')
+            | (
+                Q(status=None)
+                & Q(is_deleted=False)
+                & Q(is_archived=False)
+                & Q(is_public=True)
+            )
+        )
+    if status_value == 'draft':
+        return queryset.filter(
+            Q(status='draft')
+            | (
+                Q(status=None)
+                & Q(is_deleted=False)
+                & Q(is_archived=False)
+                & Q(is_public=False)
+            )
+        )
+    if status_value:
+        return queryset.filter(status=status_value)
+    return queryset
+
+
+NOTE_TYPE_DISPLAY = dict(Note.NOTE_TYPE_CHOICES)
+NOTE_STATUS_DISPLAY = dict(Note.NOTE_STATUS_CHOICES)
 
 class NoteCategoryViewSet(viewsets.ModelViewSet):
     """笔记分类视图集"""
@@ -391,20 +476,23 @@ class NoteViewSet(viewsets.ModelViewSet):
         """自定义查询集"""
         queryset = Note.objects.all()
 
-        # 按状态筛选
+        # 按状态筛选（NA-STACK-02：兼容主后端的 is_public/is_archived/is_deleted）
         status_filter = self.request.query_params.get('status')
-        if status_filter:
-            queryset = queryset.filter(status=status_filter)
+        queryset = _filter_notes_by_status(queryset, status_filter)
 
         # 按用户筛选
         # 同时接受 user_id（后端口径）与 userId（前端历史写法）。
-        # 此前只认 user_id，而前端 getUserNotes 传的是 userId，
-        # 导致该筛选被静默忽略 —— 用户详情页的"笔记"标签会列出**所有人的笔记**，
-        # 而不只是该用户的，属于数据正确性问题（不是单纯显示问题）。
+        # 主后端笔记没有 user_id，作者在 user 引用上；这里两种口径都查。
         user_id = (self.request.query_params.get('user_id')
                    or self.request.query_params.get('userId'))
         if user_id:
-            queryset = queryset.filter(user_id=user_id)
+            user_uuid = _parse_uuid(user_id)
+            if user_uuid is not None:
+                queryset = queryset.filter(
+                    Q(user=user_uuid) | Q(user_id=str(user_id))
+                )
+            else:
+                queryset = queryset.filter(user_id=user_id)
 
         # 按分类筛选
         category_id = self.request.query_params.get('category_id')
@@ -439,18 +527,30 @@ class NoteViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         """创建笔记时的操作"""
+        _apply_note_status_compat(serializer.validated_data)
         note = serializer.save()
         logger.info(f"管理员 {self.request.user} 创建了笔记: {note.title}")
 
     def perform_update(self, serializer):
         """更新笔记时的操作"""
+        _apply_note_status_compat(serializer.validated_data)
         note = serializer.save()
         logger.info(f"管理员 {self.request.user} 更新了笔记: {note.title}")
 
         # 同步到主应用
+        # 注意：不能把 serializer.data 整体写回 notes 集合——它包含
+        # status_display/category_name 等只读展示字段，会把脏字段塞进
+        # 主 App 的共享文档。这里只同步主后端真实存在的列。
         try:
-            note_data = serializer.data
-            note_data['updated_at'] = timezone.now()
+            note_data = {
+                'title': note.title,
+                'content': note.content,
+                'note_type': note.note_type,
+                'is_public': note.is_public,
+                'is_archived': note.is_archived,
+                'is_deleted': note.is_deleted,
+                'updated_at': timezone.now(),
+            }
             content_service.update_note_in_main_app(note.id, note_data)
         except Exception as e:
             logger.error(f"同步笔记数据到主应用时出错: {str(e)}")
@@ -488,6 +588,95 @@ class NoteViewSet(viewsets.ModelViewSet):
             'results': serializer.data,
         })
 
+    @action(detail=True, methods=['post'], url_path='restore_version')
+    def restore_version(self, request, pk=None):
+        """把笔记恢复到指定历史版本（NA-STACK-01）。
+
+        与主后端 `NoteVersionViewSet.restore` 保持同一语义：先把笔记的
+        title/content 改写为所选版本，再生成一条新的「当前版本」记录，
+        其他版本取消 is_current。恢复不删除历史，仍可再次回退。
+
+        管理后台与主 App 共享 `note_versions` 集合；这里必须写入主后端
+        声明的 user / restored_from / updated_at，否则主 App 的版本
+        序列化器会因缺少 user 而 500。
+        """
+        note = self.get_object()
+        version_id = request.data.get('version_id')
+        if not version_id:
+            return Response(
+                {'detail': '缺少 version_id 参数'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            version = NoteVersion.objects.get(id=version_id, note=note)
+        except (NoteVersion.DoesNotExist, MongoValidationError, ValueError, TypeError):
+            return Response(
+                {'detail': '版本不存在或不属于该笔记'},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        if version.is_deleted:
+            return Response(
+                {'detail': '已删除的版本不能恢复'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # 版本记录必须带创建者；优先沿用历史版本的 user，缺失时退回笔记作者。
+        try:
+            actor = version.user
+        except Exception:
+            actor = None
+        if actor is None:
+            try:
+                actor = note.user
+            except Exception:
+                actor = None
+        if actor is None:
+            return Response(
+                {'detail': '无法确定版本操作者，版本记录缺少 user'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        latest = (
+            NoteVersion.objects(note=note)
+            .order_by('-version_number')
+            .first()
+        )
+        next_number = (latest.version_number + 1) if latest else 1
+
+        note.title = version.title
+        note.content = version.content
+        note.updated_at = timezone.now()
+        note.save()
+
+        NoteVersion.objects(note=note, is_current=True).update(set__is_current=False)
+        restored = NoteVersion(
+            note=note,
+            user=actor,
+            title=version.title,
+            content=version.content,
+            description=f'从版本 {version.version_number} 恢复',
+            version_number=next_number,
+            is_auto_save=False,
+            is_current=True,
+            restored_from=version,
+            created_at=timezone.now(),
+            updated_at=timezone.now(),
+        )
+        restored.save()
+
+        logger.info(
+            "管理员 %s 将笔记 %s 恢复到版本 %s",
+            request.user,
+            note.id,
+            version.version_number,
+        )
+        return Response(
+            NoteVersionSerializer(restored).data,
+            status=status.HTTP_201_CREATED,
+        )
+
     @action(detail=False, methods=['get'])
     def stats(self, request):
         """获取笔记统计信息"""
@@ -503,11 +692,14 @@ class NoteViewSet(viewsets.ModelViewSet):
                     'display': note_type_display
                 }
 
-            # 按状态统计
+            # 按状态统计（NA-STACK-02：按主后端真实字段推导，
+            # 不能只数 status 字段——主 App 写的笔记根本没有该字段）
             note_status = {}
-            for status, status_display in Note.NOTE_STATUS_CHOICES:
-                note_status[status] = {
-                    'count': Note.objects.filter(status=status).count(),
+            for status_value, status_display in Note.NOTE_STATUS_CHOICES:
+                note_status[status_value] = {
+                    'count': _filter_notes_by_status(
+                        Note.objects.all(), status_value
+                    ).count(),
                     'display': status_display
                 }
 
@@ -714,21 +906,27 @@ class NoteViewSet(viewsets.ModelViewSet):
                 )
 
             # 批量更新笔记状态
+            status_flags = _note_status_flags(new_status)
             updated_count = 0
             for note_id in note_ids:
                 try:
                     note = Note.objects.get(id=note_id)
-                    old_status = note.status
-                    note.status = new_status
+                    old_status = note.resolved_status
+                    # NA-STACK-02：状态必须落到主 App 真正读取的字段；
+                    # 清空历史 status，避免它压过 is_* 让状态永远停在旧值。
+                    note.status = None
+                    for field_name, field_value in status_flags.items():
+                        setattr(note, field_name, field_value)
                     note.updated_at = timezone.now()
                     note.save()
 
-                    # 同步到主应用
+                    # 同步到主应用（主 App 只认 is_public/is_archived/is_deleted，
+                    # 不能把 status 写回共享文档）
                     try:
                         note_data = {
-                            "status": new_status,
                             "updated_at": timezone.now()
                         }
+                        note_data.update(status_flags)
                         content_service.update_note_in_main_app(note.id, note_data)
                     except Exception as e:
                         logger.error(f"同步笔记状态到主应用时出错: {str(e)}")
@@ -831,7 +1029,7 @@ class NoteViewSet(viewsets.ModelViewSet):
                 )
 
             if 'status' in filters and filters['status'] != 'all':
-                queryset = queryset.filter(status=filters['status'])
+                queryset = _filter_notes_by_status(queryset, filters['status'])
 
             if 'note_type' in filters and filters['note_type'] != 'all':
                 queryset = queryset.filter(note_type=filters['note_type'])
@@ -849,11 +1047,11 @@ class NoteViewSet(viewsets.ModelViewSet):
                     'id': str(note.id),
                     'title': note.title,
                     'note_type': note.note_type,
-                    'note_type_display': note.get_note_type_display(),
-                    'status': note.status,
-                    'status_display': note.get_status_display(),
-                    'user_id': note.user_id,
-                    'username': note.username,
+                    'note_type_display': NOTE_TYPE_DISPLAY.get(note.note_type, note.note_type),
+                    'status': note.resolved_status,
+                    'status_display': NOTE_STATUS_DISPLAY.get(note.resolved_status, note.resolved_status),
+                    'user_id': note.resolved_user_id,
+                    'username': note.resolved_username,
                     'category': str(note.category.id) if note.category else '',
                     'category_name': note.category.name if note.category else '',
                     'tags_count': len(note.tags) if note.tags else 0,

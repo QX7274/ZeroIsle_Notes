@@ -1,6 +1,9 @@
 const {
   buildPagedNoteRecord,
   buildPagedNoteStoragePayload,
+  MAX_PAGED_NOTE_PAGES,
+  resolvePagedNotePageState,
+  resolveExportedUiPage,
 } = require('../pagedNoteHelpers');
 const { generateNoteDataHash } = require('../../../services/data/noteDataHash');
 
@@ -17,7 +20,9 @@ describe('pagedNoteHelpers', () => {
 
     expect(record._id).toBe('note-1');
     expect(record.title).toBe('分页笔记');
-    expect(record.noteStyle).toBe('grid');
+    // NA-PAGED-04：Realm 记录统一写 pageStyle，不再写 noteStyle。
+    expect(record.pageStyle).toBe('grid');
+    expect(record.noteStyle).toBeUndefined();
     expect(record.currentPage).toBe(3);
     expect(record.totalPages).toBe(7);
     expect(record.scale).toBe(1.5);
@@ -71,5 +76,48 @@ describe('pagedNoteHelpers', () => {
     expect(payload.pageStyle).toBe('cornell');
     expect(payload.pages).toBe(JSON.stringify([{ content: 'hello' }]));
     expect(payload.updated_at).toBe(updatedAt);
+  });
+
+  test('resolvePagedNotePageState 把原生 0 基索引归一为 1 基（NA-PAGED-08）', () => {
+    expect(resolvePagedNotePageState(5, 0)).toEqual({
+      total: 5,
+      index: 0,
+      uiPage: 1,
+      capped: false,
+    });
+    expect(resolvePagedNotePageState(5, 4)).toEqual({
+      total: 5,
+      index: 4,
+      uiPage: 5,
+      capped: false,
+    });
+    // 越界索引收敛到首/尾页，不再出现 0 页或超出总页数
+    expect(resolvePagedNotePageState(5, -2).uiPage).toBe(1);
+    expect(resolvePagedNotePageState(5, 99).uiPage).toBe(5);
+  });
+
+  test('resolvePagedNotePageState 对异常页数保守回退，超上限时保留可见上限（NA-PAGED-05）', () => {
+    expect(resolvePagedNotePageState(undefined, 0).total).toBe(1);
+    expect(resolvePagedNotePageState(0, 0).total).toBe(1);
+    expect(resolvePagedNotePageState(-3, 0).total).toBe(1);
+
+    const capped = resolvePagedNotePageState(MAX_PAGED_NOTE_PAGES + 50, 0);
+    expect(capped.total).toBe(MAX_PAGED_NOTE_PAGES);
+    expect(capped.total).not.toBe(1);
+    expect(capped.capped).toBe(true);
+  });
+
+  test('resolveExportedUiPage 把导出的 0 基索引转为 1 基并收敛越界（NA-PAGED-06）', () => {
+    expect(resolveExportedUiPage(0, 3)).toBe(1);
+    expect(resolveExportedUiPage(1, 3)).toBe(2);
+    expect(resolveExportedUiPage(2, 3)).toBe(3);
+    // 第 3 页保存后 reopen 不再落到第 2 页（旧实现直接写 noteData.currentPage）
+    expect(resolveExportedUiPage(2, 3, 1)).toBe(3);
+    // 越界与非法值收敛
+    expect(resolveExportedUiPage(-5, 3)).toBe(1);
+    expect(resolveExportedUiPage(99, 3)).toBe(3);
+    expect(resolveExportedUiPage(undefined, 3, 2)).toBe(2);
+    expect(resolveExportedUiPage(null, 3, 2)).toBe(1); // Number(null) === 0 → 第 1 页
+    expect(resolveExportedUiPage(1, undefined, 4)).toBe(2);
   });
 });

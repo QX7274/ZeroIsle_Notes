@@ -8,8 +8,11 @@ import axios from 'axios';
 import { Platform, ToastAndroid } from 'react-native';
 
 import apiCache from './apiCache';
-import authStorage from '../auth/authStorage';
-import realmService from '../database/realmService';
+import {
+  appendOfflineRequest,
+  readOfflineQueue,
+  writeOfflineQueue,
+} from './offlineRequestQueue';
 import networkErrorService from '../networkErrorService';
 import networkService from '../network/networkService';
 import tokenService from '../auth/tokenService';
@@ -141,33 +144,22 @@ const checkNetworkConnection = async () => {
 
 // 保存离线请求
 const saveOfflineRequest = async (config) => {
-  try {
-    // 获取当前离线请求队列
-    const item = await authStorage.getItem('offline_queue');
-    const offlineQueue = item ? JSON.parse(item) : [];
+  // 与 getOfflineQueue / processOfflineQueue 共用同一存储与同一套读写实现（AUD-F-002）。
+  // 写入失败会抛错，调用方不会再误报「请求已保存」。
+  await appendOfflineRequest({
+    url: config.url,
+    method: config.method,
+    data: config.data,
+    params: config.params,
+    timestamp: new Date().toISOString(),
+  });
 
-    // 添加新的请求到队列
-    offlineQueue.push({
-      url: config.url,
-      method: config.method,
-      data: config.data,
-      params: config.params,
-      timestamp: new Date().toISOString(),
-    });
-
-    // 保存更新后的队列
-    await authStorage.setItem('offline_queue', JSON.stringify(offlineQueue));
-
-    // 显示提示
-    if (Platform.OS === 'android') {
-      ToastAndroid.show('请求已保存，将在网络恢复时发送', ToastAndroid.SHORT);
-    }
-
-    return true;
-  } catch (error) {
-    console.error('保存离线请求失败:', error);
-    throw error;
+  // 显示提示
+  if (Platform.OS === 'android') {
+    ToastAndroid.show('请求已保存，将在网络恢复时发送', ToastAndroid.SHORT);
   }
+
+  return true;
 };
 
 
@@ -654,9 +646,7 @@ apiClient.clearCache = async (url) => {
 // 获取离线队列
 apiClient.getOfflineQueue = async () => {
   try {
-    const realm = await realmService.getRealm();
-    const item = realm.objects('StorageItem').filtered('key = "offline_queue"');
-    return item.length > 0 ? JSON.parse(item[0].value) : [];
+    return await readOfflineQueue();
   } catch (error) {
     console.error('获取离线队列失败:', error);
     throw error;
@@ -666,11 +656,7 @@ apiClient.getOfflineQueue = async () => {
 // 清空离线队列
 apiClient.clearOfflineQueue = async () => {
   try {
-    const realm = await realmService.getRealm();
-    realm.write(() => {
-      const itemsToDelete = realm.objects('StorageItem').filtered('key = "offline_queue"');
-      realm.delete(itemsToDelete);
-    });
+    await writeOfflineQueue([]);
     return true;
   } catch (error) {
     console.error('清空离线队列失败:', error);
@@ -734,8 +720,8 @@ apiClient.processOfflineQueue = async () => {
     // 过滤出失败的请求
     const failedRequests = results.filter(result => !result.succeeded).map(result => result.request);
 
-    // 更新离线队列，只保留失败的请求
-    await authStorage.setItem('offline_queue', JSON.stringify(failedRequests));
+    // 更新离线队列，只保留失败的请求（与写入侧同一存储）
+    await writeOfflineQueue(failedRequests);
 
     // 显示处理结果提示
     const successCount = results.length - failedRequests.length;

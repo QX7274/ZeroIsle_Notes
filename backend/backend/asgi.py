@@ -9,13 +9,17 @@ https://docs.djangoproject.com/en/4.2/howto/deployment/asgi/
 
 import os
 import django
+import logging
 from django.core.asgi import get_asgi_application
 from channels.routing import ProtocolTypeRouter, URLRouter
 from channels.auth import AuthMiddlewareStack
 from django.contrib.auth import get_user_model
 from urllib.parse import parse_qs
+from asgiref.sync import sync_to_async
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from channels.security.websocket import AllowedHostsOriginValidator
+
+logger = logging.getLogger(__name__)
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'backend.settings')
 django.setup()
@@ -43,18 +47,23 @@ class QueryStringJWTAuthMiddleware:
                 class Dummy:
                     META = { 'HTTP_AUTHORIZATION': f'Bearer {token}' }
                     headers = [(b'authorization', f'Bearer {token}'.encode('utf-8'))]
-                user_auth = self.jwt_auth.authenticate(Dummy())
+                # JWTAuthentication 会同步查询用户表；ASGI 事件循环里必须
+                # 走线程，否则抛 SynchronousOnlyOperation 并被下方 except 吞掉。
+                user_auth = await sync_to_async(self.jwt_auth.authenticate)(Dummy())
                 if user_auth and user_auth[0]:
                     scope['user'] = user_auth[0]
         except Exception:
-            # 鉴权失败则保持原有匿名用户
-            pass
+            # 鉴权失败则保持原有匿名用户；记录原因但绝不记录 token。
+            logger.warning('WebSocket 查询参数 JWT 鉴权失败', exc_info=True)
 
         return await self.inner(scope, receive, send)
 
 
 def QueryStringJWTAuthMiddlewareStack(inner):
-    return QueryStringJWTAuthMiddleware(AuthMiddlewareStack(inner))
+    # 顺序不能反：AuthMiddleware 会无条件用 session 覆盖 scope["user"]
+    # （无会话时即 AnonymousUser）。必须先让它落位，再由查询参数 JWT 覆盖；
+    # 反过来写会让所有 ?token= 连接都被消费者以 4001 拒绝。
+    return AuthMiddlewareStack(QueryStringJWTAuthMiddleware(inner))
 
 
 application = ProtocolTypeRouter({

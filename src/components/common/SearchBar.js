@@ -64,6 +64,8 @@ const SearchBar = ({
         <TouchableOpacity
           onPress={() => onChangeText && onChangeText('')}
           style={styles.clearButton}
+          accessibilityRole="button"
+          accessibilityLabel="清除搜索内容"
         >
           <Icon name="close" size={20} color={colors.textSecondary} />
         </TouchableOpacity>

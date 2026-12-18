@@ -3,6 +3,7 @@
  * 为用户提供美观友好的网络错误提示
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect } from 'react';
 import {
   View,
@@ -171,7 +172,7 @@ const NetworkErrorAlert = ({
     <Modal
       visible={visible}
       transparent={true}
-      animationType="none"
+      animationType={modalAnimationType('none')}
       onRequestClose={handleDismissPress}
     >
       <View style={[styles.overlay, { backgroundColor: 'rgba(0, 0, 0, 0.5)' }]}>

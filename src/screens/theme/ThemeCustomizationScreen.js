@@ -123,6 +123,8 @@ const ThemeCustomizationScreen = ({ navigation }) => {
         <TouchableOpacity
           style={styles.resetButton}
           onPress={handleResetColors}
+          accessibilityRole="button"
+          accessibilityLabel="重置主题颜色"
           testID="action.themeCustomization.reset"
         >
           <Icon name="refresh" size={24} color={colors.primary} />

@@ -3,6 +3,7 @@
  * 本地优先加载与保存
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   View,
@@ -356,6 +357,9 @@ const MindMapEditScreen = () => {
           <TouchableOpacity
             style={styles.headerButton}
             onPress={() => setShowLayoutOptions(true)}
+            accessibilityRole="button"
+            accessibilityLabel="选择布局"
+            accessibilityState={{ expanded: showLayoutOptions }}
           >
             <Icon name="view-quilt" size={24} color={colors.text} />
           </TouchableOpacity>
@@ -363,6 +367,9 @@ const MindMapEditScreen = () => {
           <TouchableOpacity
             style={styles.headerButton}
             onPress={() => setShowExportOptions(true)}
+            accessibilityRole="button"
+            accessibilityLabel="导出思维导图"
+            accessibilityState={{ expanded: showExportOptions }}
           >
             <Icon name="save-alt" size={24} color={colors.text} />
           </TouchableOpacity>
@@ -439,7 +446,7 @@ const MindMapEditScreen = () => {
       <Modal
         visible={showNodeEditor}
         transparent
-        animationType="slide"
+        animationType={modalAnimationType('slide')}
         onRequestClose={() => setShowNodeEditor(false)}
       >
         <KeyboardAvoidingView
@@ -489,7 +496,7 @@ const MindMapEditScreen = () => {
       <Modal
         visible={showExportOptions}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setShowExportOptions(false)}
       >
         <View style={styles.modalContainer}>
@@ -519,7 +526,7 @@ const MindMapEditScreen = () => {
       <Modal
         visible={showLayoutOptions}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setShowLayoutOptions(false)}
       >
         <View style={styles.modalContainer}>

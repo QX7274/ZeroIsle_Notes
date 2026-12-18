@@ -16,6 +16,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { Text } from '../../components/common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import * as Haptics from '../../utils/haptics';
+import { getReduceMotionEnabled } from '../../utils/motion';
 import { useFocusEffect } from '@react-navigation/native';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 
@@ -29,13 +30,14 @@ import QuickAddButton from './components/QuickAddButton';
 import {
   fetchActivities,
 } from '../../redux/slices/personalActivitySlice';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const PersonalActivityScreen = ({ navigation }) => {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const dispatch = useDispatch();
 
-  const { activities, loading } = useSelector(state => state.personalActivity);
+  const { activities, loading, error } = useSelector(state => state.personalActivity);
 
   const [refreshing, setRefreshing] = useState(false);
   const [imageViewerVisible, setImageViewerVisible] = useState(false);
@@ -97,6 +99,11 @@ const PersonalActivityScreen = ({ navigation }) => {
   };
 
   useEffect(() => {
+    // NA-UX-22：减弱动态时停止装饰性的旋转/呼吸循环。
+    if (getReduceMotionEnabled()) {
+      pulse.setValue(0);
+      return undefined;
+    }
     const loop = Animated.loop(
       Animated.timing(pulse, {
         toValue: 1,
@@ -202,6 +209,8 @@ const PersonalActivityScreen = ({ navigation }) => {
       <ActivityList
         activities={currentActivities}
         loading={loading}
+        error={error}
+        onRetry={loadInitialData}
         onActivityPress={(activity) => navigateToActivityForm(activity)}
         onImagePress={handleImagePress}
         onRefresh={onRefresh}
@@ -326,4 +335,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default PersonalActivityScreen;
+export default withHorizontalSafeArea(PersonalActivityScreen);

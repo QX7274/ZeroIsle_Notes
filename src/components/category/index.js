@@ -10,6 +10,8 @@ import CategoryCard from './CategoryCard';
 import CategoryEditor from './CategoryEditor';
 import CategoryPicker from './CategoryPicker';
 import CategoryStatistics from './CategoryStatistics';
+import MergeCategoryModal from './MergeCategoryModal';
+import MoveNotesModal from './MoveNotesModal';
 
 export {
   CategoryManager,
@@ -19,6 +21,8 @@ export {
   CategoryEditor,
   CategoryPicker,
   CategoryStatistics,
+  MergeCategoryModal,
+  MoveNotesModal,
 };
 
 export default {
@@ -29,6 +33,8 @@ export default {
   CategoryEditor,
   CategoryPicker,
   CategoryStatistics,
+  MergeCategoryModal,
+  MoveNotesModal,
 };
 
 

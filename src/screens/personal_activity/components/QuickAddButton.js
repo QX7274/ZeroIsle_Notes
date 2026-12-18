@@ -21,6 +21,8 @@ const QuickAddButton = ({ onPress }) => {
         style={[styles.button, { backgroundColor: colors.primary }]}
         onPress={handlePress}
         activeOpacity={0.8}
+        accessibilityRole="button"
+        accessibilityLabel="快速添加"
       >
         <Icon name="add" size={28} color="#fff" />
       </TouchableOpacity>

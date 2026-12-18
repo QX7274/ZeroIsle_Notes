@@ -17,6 +17,8 @@ class Tag(Document):
     user = ReferenceField(User, required=True, verbose_name='用户')
     name = StringField(max_length=50, required=True, verbose_name='标签名称')
     category = ReferenceField(Category, verbose_name='分类')
+    # NA-ORG-11：多级标签。父标签必须是同一用户未删除的标签，最多 5 级。
+    parent = ReferenceField('self', required=False, null=True, verbose_name='父标签')
     color = StringField(max_length=20, default='#2196F3', verbose_name='标签颜色')
     is_deleted = BooleanField(default=False, verbose_name='是否删除')
     deleted_at = DateTimeField(verbose_name='删除时间')

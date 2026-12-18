@@ -41,7 +41,9 @@ const BindEmail = ({ navigation }) => {
     try {
       setIsSendingCode(true);
       Haptics.lightFeedback();
-      await userApi.sendVerificationCode({ email, type: 'bind' });
+      // AUD-G-002：userApi 并没有 sendVerificationCode，原调用恒失败；
+      // 邮箱绑定走真实存在的 sendEmailCode。
+      await userApi.sendEmailCode(email);
       setCountdown(60);
       const timer = setInterval(() => {
         setCountdown((prev) => {

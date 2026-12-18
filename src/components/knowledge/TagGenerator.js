@@ -140,6 +140,8 @@ const TagGenerator = ({
               <TouchableOpacity
                 style={styles.removeTagButton}
                 onPress={() => removeTag(tag)}
+                accessibilityRole="button"
+                accessibilityLabel={`移除标签 ${tag}`}
               >
                 <Icon name="close" size={16} color={theme.primary} />
               </TouchableOpacity>
@@ -169,6 +171,9 @@ const TagGenerator = ({
           ]}
           onPress={addCustomTag}
           disabled={!customTag.trim()}
+          accessibilityRole="button"
+          accessibilityLabel="添加自定义标签"
+          accessibilityState={{ disabled: !customTag.trim() }}
         >
           <Icon name="add" size={20} color="#FFFFFF" />
         </TouchableOpacity>

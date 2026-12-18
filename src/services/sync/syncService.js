@@ -20,6 +20,10 @@ import * as syncUtils from './syncUtils';
 import { eventEmitter } from '../utils/eventEmitter';
 import STORAGE_KEYS from '../../constants/storageKeys';
 import { pullNotes } from '../notes/notePull';
+import { resolveServerTagIds } from '../notes/noteTags';
+import { resolveServerCategoryId } from '../notes/noteCategory';
+import { planNoteSyncOutcome, resolveServerNoteId } from './noteSyncReplay';
+import { getCurrentSyncUserId, isOwnedByUser } from './syncOwner';
 
 class SyncService {
   constructor() {
@@ -183,8 +187,13 @@ class SyncService {
    */
   async loadOfflineQueue() {
     try {
+      const currentUserId = await getCurrentSyncUserId();
       const offlineOperations = await realmService.find('OfflineQueue', { status: 'pending' });
-      this.offlineQueue = (offlineOperations || []).map(op => op?._id).filter(Boolean);
+      // AUD-F-007：只加载当前用户的操作，避免换账号后重放上一账号的改动。
+      this.offlineQueue = (offlineOperations || [])
+        .filter(operation => isOwnedByUser(operation, currentUserId))
+        .map(op => op?._id)
+        .filter(Boolean);
       logService.info('加载离线队列', { count: this.offlineQueue.length });
     } catch (error) {
       logService.error('加载离线队列失败', error);
@@ -383,6 +392,7 @@ class SyncService {
 
       // 使用工具函数创建同步操作对象
       const operation = syncUtils.createSyncOperation(type, collection, documentId, data);
+      const currentUserId = await getCurrentSyncUserId();
 
       // 创建离线队列项
       const createdOperation = await realmService.create('OfflineQueue', {
@@ -391,7 +401,7 @@ class SyncService {
         entity_type: operation.collection,
         operation: operation.type,
         data: JSON.stringify(operation.data),
-        user_id: null,
+        user_id: currentUserId,
         status: 'pending',
         created_at: new Date(),
         updated_at: new Date(),
@@ -557,6 +567,7 @@ class SyncService {
 
     // 复制队列，避免处理过程中的修改
     const queue = [...this.offlineQueue];
+    const currentUserId = await getCurrentSyncUserId();
 
     // 按集合分组操作
     const operationsByCollection = {};
@@ -565,6 +576,13 @@ class SyncService {
       try {
         const operation = await realmService.findById('OfflineQueue', operationId);
         if (!operation || operation.status === 'synced') {
+          continue;
+        }
+
+        // AUD-F-007：换账号后不得重放上一账号的离线操作。
+        if (!isOwnedByUser(operation, currentUserId)) {
+          logService.info('跳过非当前用户的离线操作', { operationId });
+          skipped++;
           continue;
         }
 
@@ -602,16 +620,56 @@ class SyncService {
       // 处理不同类型的集合
       switch (collection) {
         case 'Note':
-        case 'Notes':
+        case 'Notes': {
           syncData.notes = [];
+          const noteOperations = [];
+
           for (const { id, operation, entityId } of operations) {
             try {
               const data = JSON.parse(operation.data);
-              data._id = entityId;
+              // AUD-A-010：队列里存的是本地标签名称；/sync/notes/ 会把字段原样 $set，
+              // 必须换成服务端标签 UUID，否则会把名称写进 ReferenceField。
+              if (data && Array.isArray(data.tags)) {
+                data.tags = await resolveServerTagIds(data.tags);
+              }
+              // 服务端 Note.id 是 UUIDField，本地 _id 多为 24 位 ObjectId；
+              // 必须走 noteUplink 的派生/回写规则，否则后端判非法 UUID 记 failed（AUD-F-001）。
+              let localNote = null;
+              try {
+                localNote = await realmService.findById('Note', entityId);
+              } catch (lookupError) {
+                logService.warn('读取本地笔记失败，按派生规则生成服务端ID', lookupError);
+              }
+              const serverId = resolveServerNoteId(entityId, localNote);
+              data._id = serverId;
               data._operation = operation.operation || operation.type;
+              // NA-ORG-08：/sync/notes/ 只认 category（UUID），本地快照里的
+              // category_id 是 ObjectId，按名称映射后再上行，否则服务端分类丢失。
+              const hasCategoryField =
+                Object.prototype.hasOwnProperty.call(data, 'category_id') ||
+                Object.prototype.hasOwnProperty.call(data, 'category');
+              const operationName = String(
+                operation.operation || operation.type || '',
+              ).toLowerCase();
+              if (
+                hasCategoryField &&
+                operationName !== 'delete' &&
+                operationName !== 'permanent_delete'
+              ) {
+                const rawCategoryId =
+                  data.category_id != null ? data.category_id : data.category;
+                data.category =
+                  rawCategoryId != null && String(rawCategoryId) !== ''
+                    ? await resolveServerCategoryId(rawCategoryId)
+                    : null;
+                delete data.category_id;
+              }
               syncData.notes.push(data);
+              noteOperations.push({ id, serverId });
             } catch (error) {
               logService.error(`处理笔记操作数据失败: ${id}`, error);
+              await this.updateOperationError(id, error);
+              failed++;
             }
           }
 
@@ -620,11 +678,19 @@ class SyncService {
             try {
               const result = await apiClient.post('/sync/notes/', syncData);
 
-              // 处理结果
-              if (result && result.success) {
-                // 标记操作为已同步
-                for (const { id } of operations) {
-                  await realmService.update('OfflineQueue', id, {
+              if (!result || result.success === false) {
+                throw new Error(
+                  result?.error ||
+                    (result?.errors && result.errors[0] && result.errors[0].message) ||
+                    '同步笔记失败',
+                );
+              }
+
+              // 只有服务端明确接受（未出现在 failed/conflict 明细中）的项才算同步成功。
+              const outcomes = planNoteSyncOutcome(noteOperations, result);
+              for (const outcome of outcomes) {
+                if (outcome.action === 'mark_synced') {
+                  await realmService.update('OfflineQueue', outcome.id, {
                     status: 'synced',
                     completed_at: new Date(),
                     updated_at: new Date(),
@@ -632,27 +698,45 @@ class SyncService {
                   });
 
                   // 从内存队列中移除
-                  const index = this.offlineQueue.indexOf(id);
+                  const index = this.offlineQueue.indexOf(outcome.id);
                   if (index !== -1) {
                     this.offlineQueue.splice(index, 1);
                   }
 
                   processed++;
+                } else if (outcome.action === 'mark_conflict') {
+                  // 服务端获胜：保留一条 conflict 记录供排查，但不再自动重放（避免覆盖服务端新版本）。
+                  await realmService.update('OfflineQueue', outcome.id, {
+                    status: 'conflict',
+                    error: outcome.rejection.message,
+                    updated_at: new Date(),
+                  });
+                  const index = this.offlineQueue.indexOf(outcome.id);
+                  if (index !== -1) {
+                    this.offlineQueue.splice(index, 1);
+                  }
+                  failed++;
+                } else {
+                  // 失败项必须留在队列中等待下次同步，绝不静默移除。
+                  await this.updateOperationError(
+                    outcome.id,
+                    new Error(outcome.rejection.message),
+                  );
+                  failed++;
                 }
-              } else {
-                throw new Error(result?.error || '同步笔记失败');
               }
             } catch (error) {
               logService.error('同步笔记失败', error);
 
-              // 更新操作状态
-              for (const { id } of operations) {
+              // 更新操作状态（仅包含已成功构造的请求，解析失败的项已在上面计过）
+              for (const { id } of noteOperations) {
                 await this.updateOperationError(id, error);
                 failed++;
               }
             }
           }
           break;
+        }
 
         case 'Reminder':
         case 'Reminders':
@@ -893,15 +977,27 @@ class SyncService {
       const pendingOperations = await Promise.all(
         this.offlineQueue.map(id => realmService.findById('OfflineQueue', id).catch(() => null))
       );
+      // AUD-F-004：OfflineQueue 的 schema 是 entity_type/entity_id，
+      // 不能再用不存在的 collection/document_id（否则 pending 集合恒空，拉取会覆盖本地未上传编辑）。
+      const resolveEntityType = op => op?.entity_type || op?.collection;
+      const resolveEntityId = op => op?.entity_id || op?.document_id;
       const offlineNoteIds = new Set(
         pendingOperations
-          .filter(op => op && (op.collection === 'Note' || op.collection === 'Notes'))
-          .map(op => op.document_id)
+          .filter(op => {
+            const entityType = resolveEntityType(op);
+            return entityType === 'Note' || entityType === 'Notes';
+          })
+          .map(resolveEntityId)
+          .filter(Boolean)
       );
       const offlineReminderIds = new Set(
         pendingOperations
-          .filter(op => op && (op.collection === 'Reminder' || op.collection === 'Reminders'))
-          .map(op => op.document_id)
+          .filter(op => {
+            const entityType = resolveEntityType(op);
+            return entityType === 'Reminder' || entityType === 'Reminders';
+          })
+          .map(resolveEntityId)
+          .filter(Boolean)
       );
 
       // 笔记：走专用分页拉取（/sync/notes/），按 metadata.server_id 对齐两端身份
@@ -1093,16 +1189,44 @@ class SyncService {
     await this.initialize();
 
     try {
-      // 获取所有未同步的操作
-      const offlineOperations = await realmService.find('OfflineQueue', { status: 'pending' });
-
-      // 删除所有操作
-      for (const operation of offlineOperations) {
+      // AUD-F-006：清空所有状态（pending/failed/conflict/syncing），
+      // 仅删 pending 会留下失败项，下次同步继续补传旧改动。
+      const offlineOperations = await realmService.find('OfflineQueue', {});
+      for (const operation of offlineOperations || []) {
         await realmService.deleteById('OfflineQueue', operation._id);
+      }
+
+      // SyncInfo 记录同样属于离线同步状态，必须一起清除。
+      try {
+        const syncInfos = await realmService.find('SyncInfo', {});
+        for (const syncInfo of syncInfos || []) {
+          await realmService.deleteById('SyncInfo', syncInfo._id);
+        }
+      } catch (syncInfoError) {
+        logService.warn('清空 SyncInfo 失败', syncInfoError);
+      }
+
+      // apiClient 自带的离线请求队列是第二套存储，清空时必须一起处理。
+      try {
+        if (typeof apiClient.clearOfflineQueue === 'function') {
+          await apiClient.clearOfflineQueue();
+        }
+      } catch (apiQueueError) {
+        logService.warn('清空 apiClient 离线队列失败', apiQueueError);
+      }
+
+      // 重置离线同步服务的内存队列（存在时）。
+      try {
+        const offlineModule = require('../offline/offlineSyncService');
+        const offlineSyncService = offlineModule.default || offlineModule;
+        offlineSyncService.clearSyncQueue?.();
+      } catch (memoryQueueError) {
+        logService.warn('重置离线同步内存队列失败', memoryQueueError);
       }
 
       // 清空内存队列
       this.offlineQueue = [];
+      this.syncQueue = [];
 
       return true;
     } catch (error) {

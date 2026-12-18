@@ -102,8 +102,9 @@ JS → native handwriting/canvas commands are routed through `src/config/nativeC
 - Mongo via MongoEngine (`backend/*/mongodb_models/`), not Django ORM. Settings are split:
   `DJANGO_ENV` selects `backend/backend/settings/{development,testing,production}.py` (default `development`).
 - DB env naming: **`MONGO_DB_NAME` is the current name, `MONGO_DB` is deprecated-but-supported** (fallback + warning
-  in `settings/base.py`). Main backend default db is `ZeroIsle_Notes`; **admin backend defaults to `zeroislenotes`** —
-  if the two stacks seem to see different data, this is why.
+  in `settings/base.py`). Both backends now default to db `ZeroIsle_Notes` (`MONGO_DB_NAME` takes precedence in both);
+  if the two stacks still seem to see different data, check for a stale `MONGO_DB`/`.env` override or a different
+  `MONGO_URI`.
 - `DJANGO_ENV=testing` uses mongomock and unmounts `common.middleware.*`, including `DevAuthMiddleware`. A dev token
   proves nothing about real auth; only `DJANGO_ENV=development` loads dev login.
 

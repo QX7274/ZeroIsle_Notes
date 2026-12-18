@@ -24,6 +24,9 @@ import {PlusOutlined,
 import {PageHeader} from '../../components/common';
 import {getReportTemplates,
   getReportTemplateDetail,
+  createReportTemplate,
+  updateReportTemplate,
+  deleteReportTemplate,
   generateReportFromTemplate} from '../../services/analyticsService';
 import moment from 'dayjs';
 
@@ -110,7 +113,7 @@ const ReportTemplates = () => {
     form.setFieldsValue({
       template_type: 'user',
       is_system: false,
-      template_config: {}
+      template_config: '{}'
     });
     setCurrentTemplate(null);
     setModalVisible(true);
@@ -126,7 +129,9 @@ const ReportTemplates = () => {
       form.resetFields();
       form.setFieldsValue({
         ...templateDetail,
-        template_config: templateDetail.template_config || {}
+        // template_config 是对象，TextArea 只能显示字符串；
+        // 之前直接塞对象会显示 [object Object]，一旦保存还会破坏配置。
+        template_config: JSON.stringify(templateDetail.template_config || {}, null, 2)
       });
       
       setModalVisible(true);
@@ -147,20 +152,38 @@ const ReportTemplates = () => {
   const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
-      
+
+      // AUD-H-007：此前新建/编辑只弹「成功」，从未调用接口。
+      // template_config 在表单里是 JSON 文本，后端 DictField 需要对象；
+      // 解析失败时明确提示，不能带着非法 JSON 发请求。
+      const payload = { ...values };
+      if (typeof payload.template_config === 'string') {
+        const raw = payload.template_config.trim();
+        try {
+          payload.template_config = raw ? JSON.parse(raw) : {};
+        } catch (parseError) {
+          message.error('模板配置必须是合法 JSON');
+          return;
+        }
+      }
+
       if (currentTemplate) {
-        // 更新模板
+        await updateReportTemplate(currentTemplate.id, payload);
         message.success('模板更新成功');
       } else {
-        // 创建模板
+        await createReportTemplate(payload);
         message.success('模板创建成功');
       }
-      
+
       setModalVisible(false);
       fetchTemplates();
     } catch (error) {
       console.error('提交模板表单错误:', error);
-      message.error('操作失败，请稍后重试');
+      message.error(
+        error?.response?.data?.message ||
+          error?.response?.data?.error ||
+          '操作失败，请稍后重试'
+      );
     }
   };
 
@@ -318,10 +341,20 @@ const ReportTemplates = () => {
           <Tooltip title="删除">
             <Popconfirm
               title="确定要删除这个模板吗？"
-              onConfirm={() => {
-                // 删除模板的逻辑
-                message.success('模板已删除');
-                fetchTemplates();
+              onConfirm={async () => {
+                // AUD-H-007：此前只弹成功提示，模板实际从未删除。
+                try {
+                  await deleteReportTemplate(record.id);
+                  message.success('模板已删除');
+                  fetchTemplates();
+                } catch (error) {
+                  console.error('删除模板错误:', error);
+                  message.error(
+                    error?.response?.data?.message ||
+                      error?.response?.data?.error ||
+                      '删除模板失败，请稍后重试'
+                  );
+                }
               }}
               okText="确定"
               cancelText="取消"

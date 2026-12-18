@@ -126,12 +126,19 @@ const AdvancedMarkdownPreview = ({
     html = processMarkdownTables(html);
 
     // Task lists with interactive checkboxes
+    // 与 markdownEditing.MARKDOWN_TASK_LINE_PATTERN 同一口径：支持 - / * / + 与 [x]/[X]。
     let taskIndex = 0;
-    html = html.replace(/^(\s*)- \[([ x])\]\s+(.*)$/gm, (match, indent, checked, text) => {
-      const isChecked = checked === 'x';
-      const taskId = `task-${++taskIndex}`;
-      return `${indent}<li class="task-item"><input type="checkbox" ${isChecked ? 'checked' : ''} id="${taskId}" onchange="handleTaskToggle('${taskId}', this.checked)"> <label for="${taskId}">${text}</label></li>`;
-    });
+    html = html.replace(
+      /^(\s*)([-*+])(\s+)\[([ xX])\](\s+)(.*)$/gm,
+      (match, ...groups) => {
+        const indent = groups[0];
+        const checked = groups[3];
+        const text = groups[5];
+        const isChecked = checked === 'x' || checked === 'X';
+        const taskId = `task-${++taskIndex}`;
+        return `${indent}<li class="task-item"><input type="checkbox" ${isChecked ? 'checked' : ''} id="${taskId}" onchange="handleTaskToggle('${taskId}', this.checked)"> <label for="${taskId}">${text}</label></li>`;
+      },
+    );
 
     // Regular lists
     html = html.replace(/^(\s*)[-*+]\s+(.*)$/gm, '$1<li>$2</li>');
@@ -471,7 +478,9 @@ const AdvancedMarkdownPreview = ({
             document.querySelectorAll('.markdown-link').forEach(link => {
               link.addEventListener('click', function(e) {
                 e.preventDefault();
-                handleLinkClick(this.href);
+                // getAttribute 保留 markdown 里的原始 URL，避免相对地址被 WebView
+                // 解析成 about:blank 之类的绝对地址后再交给 RN 校验。
+                handleLinkClick(this.getAttribute('href') || this.href);
               });
             });
 

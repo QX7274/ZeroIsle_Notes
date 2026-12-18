@@ -61,21 +61,34 @@ export const getKnowledgeGraph = async (params = {}) => {
     console.log('知识图谱API: 开始获取知识图谱数据');
     const response = await instance.get(API_ENDPOINTS.KNOWLEDGE_GRAPH.BASE, { params });
 
-    console.log('知识图谱API: 获取知识图谱数据成功');
+    // 后端 KGResponse 形状：{data: {nodes, edges}, error, meta}。
+    // 旧实现断言响应顶层就是 {nodes, edges}，把正常响应当成错误（AUD-C-001）。
+    const body = unwrapResponse(response);
+    const payload = body && typeof body === 'object' && 'data' in body ? body.data : body;
 
-    // 检查响应数据格式
-    if (unwrapResponse(response) && (unwrapResponse(response).nodes !== undefined || unwrapResponse(response).edges !== undefined)) {
-      // 如果响应已经包含nodes和edges，直接返回
-      return {
-        success: true,
-        data: unwrapResponse(response),
-      };
-    } else {
-      // 如果响应不包含nodes和edges，但响应本身就是数据
-      console.log('知识图谱API: 响应数据格式不包含nodes和edges，使用响应本身作为数据');
-      throw new Error('知识图谱响应缺少 nodes/edges 字段');
+    if (
+      !payload ||
+      typeof payload !== 'object' ||
+      (!Array.isArray(payload.nodes) && !Array.isArray(payload.edges))
+    ) {
+      // 协议错误不是网络错误；打标记避免被下面的 catch 误报为「网络连接失败」。
+      const protocolError = new Error('知识图谱响应缺少 nodes/edges 字段');
+      protocolError.isProtocolError = true;
+      throw protocolError;
     }
+
+    return {
+      success: true,
+      data: {
+        nodes: Array.isArray(payload.nodes) ? payload.nodes : [],
+        edges: Array.isArray(payload.edges) ? payload.edges : [],
+      },
+    };
   } catch (error) {
+    if (error?.isProtocolError) {
+      throw error;
+    }
+
     // 根据错误类型返回不同的错误信息
     let errorMessage = '获取知识图谱失败';
     let isNetworkError = false;

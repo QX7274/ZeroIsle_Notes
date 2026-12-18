@@ -7,12 +7,14 @@ import {
   TouchableOpacity,
   ActivityIndicator,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { LineChart, PieChart } from 'react-native-chart-kit';
 import { Dimensions } from 'react-native';
 import { format, subDays } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
 import reminderApi from '../../services/api/reminderApi';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const mapCategoryStats = (categories) => {
   if (!categories || typeof categories !== 'object') {
@@ -71,6 +73,7 @@ const loadDailyStats = async (range) => {
 
 const AnalyticsScreen = () => {
   const { theme } = useTheme();
+  const insets = useSafeAreaInsets();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(null);
   const [timeRange, setTimeRange] = useState('week');
@@ -128,7 +131,7 @@ const AnalyticsScreen = () => {
   }
 
   return (
-    <ScrollView style={[styles.container, { backgroundColor: theme.background }]}>
+    <ScrollView style={[styles.container, { backgroundColor: theme.background }]} contentContainerStyle={{ paddingTop: Math.max(insets.top, 12) }}>
       {loadError && (
         <View style={[styles.errorBanner, { backgroundColor: theme.errorLight || '#FEE2E2' }]}>
           <Text style={[styles.errorText, { color: theme.error || '#DC2626' }]} testID="state.analytics.error">
@@ -329,4 +332,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default AnalyticsScreen;
+export default withHorizontalSafeArea(AnalyticsScreen);

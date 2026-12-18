@@ -1,6 +1,6 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  SafeAreaView,
   View,
   TextInput,
   FlatList,
@@ -13,7 +13,7 @@ import {
   Modal,
 } from 'react-native';
 import { BlurView } from '@react-native-community/blur';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
 import { Text } from '../../components/common/Typography';
 import Icon from 'react-native-vector-icons/MaterialIcons';
@@ -314,7 +314,7 @@ const KnowledgeBaseSearchScreen = ({ route, navigation }) => {
 
       <Modal
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         visible={showActionMenu}
         onRequestClose={closeActionMenu}
         testID="modal.kbSearch.actionMenu"

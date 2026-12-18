@@ -5,3 +5,4 @@
 
 from .reminder import ReminderViewSet
 from .reminder_notification import ReminderNotificationViewSet
+from .from_note import create_reminder_from_note

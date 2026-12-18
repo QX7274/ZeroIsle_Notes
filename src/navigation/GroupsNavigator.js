@@ -4,6 +4,7 @@
 import React from 'react';
 import { createStackNavigator } from '@react-navigation/stack';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
+import { useReduceMotion } from '../hooks/useReduceMotion';
 import GroupsScreen from '../screens/groups/GroupsScreen';
 import GroupDetailScreen from '../screens/groups/GroupDetailScreen';
 import CreateGroupScreen from '../screens/groups/CreateGroupScreen';
@@ -19,6 +20,7 @@ const Stack = createStackNavigator();
  * 包含群组列表、群组详情、创建群组、加入群组、屏幕共享等功能
  */
 const GroupsNavigator = () => {
+  const { isReduceMotionEnabled } = useReduceMotion();
   const navigation = useNavigation();
 
   useFocusEffect(
@@ -54,6 +56,8 @@ const GroupsNavigator = () => {
     <Stack.Navigator
       initialRouteName="GroupsList"
       screenOptions={{
+        // NA-UX-22：系统减弱动态时关闭页面切换动画。
+        animation: isReduceMotionEnabled ? 'none' : 'default',
         headerShown: false,
         cardStyle: { backgroundColor: 'white' },
       }}

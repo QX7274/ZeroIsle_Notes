@@ -12,9 +12,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
+import ScreenState from '../../components/common/ScreenState';
 import UserProfile from '../../components/community/UserProfile';
 import useHideMainTabBar from './useHideMainTabBar';
 import communityApi from '../../services/api/communityApi';
+import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const FALLBACK_COLORS = {
   background: '#F2F7FB',
@@ -103,11 +105,7 @@ const UserProfileScreen = ({ navigation, route }) => {
 
   const loadProfile = useCallback(async (silent = false) => {
     if (!targetUserId) {
-      setStatusCard({
-        tone: 'error',
-        title: '个人主页暂不可用',
-        message: '当前没有可用的用户标识，暂时无法继续加载社区个人主页。',
-      });
+      setStatusCard(null);
       setIsLoading(false);
       setRefreshing(false);
       return;
@@ -141,11 +139,19 @@ const UserProfileScreen = ({ navigation, route }) => {
       }));
 
       const failedCount = [followersResult, followingResult, postsResult].filter((item) => item.status === 'rejected').length;
-      if (failedCount > 0) {
+      if (failedCount === 3) {
+        setStatusCard({
+          tone: 'error',
+          title: '个人主页加载失败',
+          message: '基础资料已按缓存展示，但统计与最近发布均未取回，请重试。',
+          retryable: true,
+        });
+      } else if (failedCount > 0) {
         setStatusCard({
           tone: 'info',
           title: '部分资料已降级展示',
-          message: '当前已尽量展示个人主页基础信息，但部分统计或最近发布未能从后端取回，稍后可下拉重试。',
+          message: '当前已尽量展示个人主页基础信息，但部分统计或最近发布未能从后端取回，稍后可重试。',
+          retryable: true,
         });
       } else {
         setStatusCard(null);
@@ -154,7 +160,8 @@ const UserProfileScreen = ({ navigation, route }) => {
       setStatusCard({
         tone: 'error',
         title: '个人主页加载失败',
-        message: '当前无法获取这位用户的社区资料，请稍后下拉重试。',
+        message: '当前无法获取这位用户的社区资料，请稍后重试。',
+        retryable: true,
       });
     } finally {
       setIsLoading(false);
@@ -284,42 +291,59 @@ const UserProfileScreen = ({ navigation, route }) => {
         </View>
       </View>
 
-      {statusCard ? (
-        <View
-          style={[
-            styles.statusCard,
-            {
-              borderColor: `${statusAccent}22`,
-              backgroundColor: `${statusAccent}10`,
-            },
-          ]}
-          testID={`state.community.userProfile.status.${statusCard.tone}`}
-        >
-          <Text style={[styles.statusTitle, { color: statusAccent }]}>{statusCard.title}</Text>
-          <Text style={[styles.statusMessage, { color: colors.textSecondary || FALLBACK_COLORS.textSecondary }]}>
-            {statusCard.message}
-          </Text>
-        </View>
-      ) : null}
-
-      {isLoading ? (
-        <View style={styles.loadingWrap} testID="state.community.userProfile.loading">
-          <ActivityIndicator size="large" color={colors.primary || FALLBACK_COLORS.primary} />
-          <Text style={[styles.loadingText, { color: colors.textSecondary || FALLBACK_COLORS.textSecondary }]}>
-            正在整理个人主页资料...
-          </Text>
-        </View>
-      ) : (
-        <UserProfile
-          user={profileUser}
-          isCurrentUser={isCurrentUser}
-          isFollowing={Boolean(profileUser?.isFollowing)}
-          onFollow={handleFollowToggle}
-          onUnfollow={handleFollowToggle}
-          onMessage={handleMessage}
-          onEditProfile={handleEditProfile}
-          onPostPress={handlePostPress}
+      {!targetUserId ? (
+        <ScreenState
+          status="error"
+          scope="community.userProfile"
+          title="个人主页暂不可用"
+          message="当前没有可用的用户标识，暂时无法继续加载社区个人主页。"
         />
+      ) : isLoading ? (
+        <ScreenState
+          status="loading"
+          scope="community.userProfile"
+          loadingText="正在整理个人主页资料..."
+        />
+      ) : (
+        <>
+          {statusCard ? (
+            <View
+              style={[
+                styles.statusCard,
+                {
+                  borderColor: `${statusAccent}22`,
+                  backgroundColor: `${statusAccent}10`,
+                },
+              ]}
+              testID={`state.community.userProfile.status.${statusCard.tone}`}
+            >
+              <Text style={[styles.statusTitle, { color: statusAccent }]}>{statusCard.title}</Text>
+              <Text style={[styles.statusMessage, { color: colors.textSecondary || FALLBACK_COLORS.textSecondary }]}>
+                {statusCard.message}
+              </Text>
+              {statusCard.retryable ? (
+                <TouchableOpacity
+                  style={[styles.statusAction, { borderColor: `${statusAccent}55` }]}
+                  onPress={handleRefresh}
+                  testID="action.community.userProfile.retry"
+                >
+                  <Text style={[styles.statusActionText, { color: statusAccent }]}>重试</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          ) : null}
+
+          <UserProfile
+            user={profileUser}
+            isCurrentUser={isCurrentUser}
+            isFollowing={Boolean(profileUser?.isFollowing)}
+            onFollow={handleFollowToggle}
+            onUnfollow={handleFollowToggle}
+            onMessage={handleMessage}
+            onEditProfile={handleEditProfile}
+            onPostPress={handlePostPress}
+          />
+        </>
       )}
     </View>
   );
@@ -389,16 +413,18 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 18,
   },
-  loadingWrap: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 24,
+  statusAction: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
   },
-  loadingText: {
-    marginTop: 12,
-    fontSize: 14,
+  statusActionText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
 });
 
-export default UserProfileScreen;
+export default withHorizontalSafeArea(UserProfileScreen);

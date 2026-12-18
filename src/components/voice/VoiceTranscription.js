@@ -19,6 +19,7 @@ import VoiceRecorder from './VoiceRecorder';
 import VoicePlayer from './VoicePlayer';
 import { voiceService } from '../../services/voice/voiceService';
 import { analyticsService } from '../../services/analytics/analyticsService';
+import { showToast } from '../common/ToastHelper';
 
 /**
  * 语音转写组件
@@ -250,7 +251,7 @@ const VoiceTranscription = ({
 
     try {
       Clipboard.setString(transcription);
-      Alert.alert('成功', '转写文本已复制到剪贴板');
+      showToast.success('转写文本已复制到剪贴板');
 
       // 记录分析事件
       analyticsService.trackVoiceAction('copy_transcription', {
@@ -370,6 +371,8 @@ const VoiceTranscription = ({
                 <TouchableOpacity
                   style={styles.actionButton}
                   onPress={copyTranscription}
+                  accessibilityRole="button"
+                  accessibilityLabel="复制转写结果"
                 >
                   <Icon name="content-copy" size={20} color={colors.primary} />
                 </TouchableOpacity>
@@ -377,6 +380,8 @@ const VoiceTranscription = ({
                 <TouchableOpacity
                   style={styles.actionButton}
                   onPress={clearTranscription}
+                  accessibilityRole="button"
+                  accessibilityLabel="清除转写结果"
                 >
                   <Icon name="clear" size={20} color={colors.error} />
                 </TouchableOpacity>

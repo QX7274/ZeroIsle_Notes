@@ -17,6 +17,7 @@ const {
   fireEvent,
   act,
 } = require('@testing-library/react-native');
+const { Alert } = require('react-native');
 
 const mockTheme = {
   colors: {
@@ -93,9 +94,55 @@ jest.mock('../../../services/database/realmService', () => ({
   },
 }));
 
+// 保存链路现在走 notesApi.updateNote（入离线队列），锚点用例只关心保存后的状态锚点
+jest.mock('../../../services/api/notesApi', () => ({
+  __esModule: true,
+  default: {
+    updateNote: jest.fn(async () => ({ success: true })),
+    restoreNoteVersion: jest.fn(async () => ({
+      title: '旧标题',
+      content: '旧内容',
+      version_number: 3,
+    })),
+  },
+}));
+
+// NA-DATA-10：保存为服务端模板。锚点用例只验证标题弹窗与提交参数。
+jest.mock('../../../services/api/templateApi', () => ({
+  __esModule: true,
+  default: {
+    createTemplate: jest.fn(async () => ({ id: 'template-1' })),
+  },
+}));
+
+// NA-EXT-08：评论数徽标。默认离线，避免所有锚点用例都触发计数请求；
+// 其余方法保留为桩，供 apiClient/tagApi 等模块加载时调用。
+const mockNetworkService = {
+  isOnline: jest.fn(() => false),
+  addNetworkListener: jest.fn(() => jest.fn()),
+  removeNetworkListener: jest.fn(),
+  checkConnection: jest.fn(async () => false),
+  isConnected: jest.fn(async () => false),
+  getConnectionType: jest.fn(() => 'unknown'),
+  getNetworkState: jest.fn(() => ({isOnline: false})),
+};
+jest.mock('../../../services/network/networkService', () => ({
+  __esModule: true,
+  default: mockNetworkService,
+  networkService: mockNetworkService,
+}));
+jest.mock('../../../services/api/noteCommentApi', () => ({
+  __esModule: true,
+  default: {
+    getCommentCounts: jest.fn(async () => ({})),
+  },
+  resolveNoteId: jest.fn(id => id),
+}));
+
 jest.mock('../../../services/api/noteVersionApi', () => ({
   compareVersions: jest.fn(async () => ({ title_diff: [], content_diff: [] })),
   restoreVersion: jest.fn(async () => ({})),
+  createVersion: jest.fn(async () => ({ created: false })),
 }));
 
 // Markdown 编辑器集成体：锚点不在其中，仅需占位以免拉起重型依赖
@@ -109,10 +156,49 @@ jest.mock('../../../components/common', () => {
 });
 
 jest.mock('../../../components/common/BlockReferenceModal', () => () => null);
-jest.mock('../components/VersionHistoryDrawer', () => () => null);
+// NA-EXT-03/04：协作连接与面板不承载本套件的锚点，最小 mock 隔离。
+jest.mock('../../../hooks/useCollaboration', () => ({
+  __esModule: true,
+  default: () => ({
+    isConnected: false,
+    isConnecting: false,
+    collaborators: {},
+    collaboratorCount: 0,
+    error: null,
+    connect: jest.fn(),
+    disconnect: jest.fn(),
+  }),
+}));
+jest.mock('../../../services/auth/tokenService', () => ({
+  __esModule: true,
+  default: { getAccessToken: jest.fn(async () => null) },
+}));
+jest.mock('../../../services/sync/syncOwner', () => ({
+  getCurrentSyncUserId: jest.fn(async () => null),
+}));
+jest.mock('../components/CollaborationPanel', () => () => null);
+jest.mock('../components/VersionHistoryDrawer', () => {
+  const ReactMock = require('react');
+  const { TouchableOpacity, Text } = require('react-native');
+  return ({ onRestore }) => ReactMock.createElement(
+    TouchableOpacity,
+    {
+      testID: 'test.version.restore',
+      onPress: () => onRestore && onRestore('v1', { source: 'local' }),
+    },
+    ReactMock.createElement(Text, null, 'restore'),
+  );
+});
 jest.mock('../components/DiffView', () => () => null);
+jest.mock('../../../components/common/ToastHelper', () => ({
+  showToast: { success: jest.fn(), error: jest.fn() },
+}));
 
 const realmService = require('../../../services/database/realmService').default;
+const notesApi = require('../../../services/api/notesApi').default;
+const templateApi = require('../../../services/api/templateApi').default;
+const noteCommentApi = require('../../../services/api/noteCommentApi').default;
+const { networkService } = require('../../../services/network/networkService');
 const NoteEditorScreen = require('../NoteEditorScreen').default;
 const NoteStyleModal = require('../../../components/note/NoteStyleModal').default;
 const { noteStyles } = require('../../../components/note/NoteStyleModal');
@@ -147,6 +233,9 @@ describe('NoteEditorScreen 锚点', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     realmService.getRealm.mockResolvedValue(createFakeRealm(createNoteRecord()));
+    notesApi.updateNote.mockResolvedValue({ success: true });
+    networkService.isOnline.mockReturnValue(false);
+    noteCommentApi.getCommentCounts.mockResolvedValue({});
   });
 
   const mountEditor = () => {
@@ -186,6 +275,30 @@ describe('NoteEditorScreen 锚点', () => {
     expect(getByTestId('state.noteEditor.diff.visibility.hidden')).toBeTruthy();
   });
 
+  it('联网时在评论入口显示服务端评论数，超过 99 显示 99+', async () => {
+    networkService.isOnline.mockReturnValue(true);
+    noteCommentApi.getCommentCounts.mockResolvedValue({ 'mock-uuid': 120 });
+
+    const { getByTestId, getByText } = mountEditor();
+
+    await waitFor(() => {
+      expect(getByTestId('state.noteEditor.commentCount')).toBeTruthy();
+    });
+    expect(getByText('99+')).toBeTruthy();
+    expect(noteCommentApi.getCommentCounts).toHaveBeenCalledWith([NOTE_ID]);
+  });
+
+  it('离线时不请求评论计数，也不显示徽标', async () => {
+    const { queryByTestId } = mountEditor();
+
+    await waitFor(() => {
+      expect(queryByTestId('state.noteEditor.state.idle')).toBeTruthy();
+    });
+
+    expect(noteCommentApi.getCommentCounts).not.toHaveBeenCalled();
+    expect(queryByTestId('state.noteEditor.commentCount')).toBeNull();
+  });
+
   it('顶栏提供保存操作锚点与工具栏历史锚点', async () => {
     const { navigation, getByTestId } = mountEditor();
 
@@ -198,6 +311,10 @@ describe('NoteEditorScreen 锚点', () => {
     expect(header.getByTestId('action.noteEditor.save')).toBeTruthy();
     expect(header.getByTestId('action.noteEditor.tool.history')).toBeTruthy();
     expect(header.getByTestId('action.noteEditor.tool.share')).toBeTruthy();
+    // NA-EXT-01：编辑页评论区入口锚点。
+    expect(header.getByTestId('action.noteEditor.tool.comments')).toBeTruthy();
+    // NA-EXT-03：编辑页协作入口锚点。
+    expect(header.getByTestId('action.noteEditor.tool.collaboration')).toBeTruthy();
 
     // 历史锚点可驱动：点击后版本历史抽屉可见性锚点翻转
     fireEvent.press(header.getByTestId('action.noteEditor.tool.history'));
@@ -205,6 +322,118 @@ describe('NoteEditorScreen 锚点', () => {
     await waitFor(() => {
       expect(getByTestId('state.noteEditor.history.visibility.visible')).toBeTruthy();
     });
+  });
+
+  it('NA-DATA-10：顶栏可把当前笔记保存为服务端模板', async () => {
+    const { getByTestId, navigation } = mountEditor();
+
+    await waitFor(() => {
+      expect(getByTestId('state.noteEditor.state.idle')).toBeTruthy();
+    });
+
+    const header = mountHeader(navigation);
+    fireEvent.press(header.getByTestId('action.noteEditor.tool.saveAsTemplate'));
+
+    await waitFor(() => {
+      expect(getByTestId('input.noteEditor.templateTitleEditor')).toBeTruthy();
+    });
+    // RNTL 对编辑器内嵌 Modal 子树不派发合成事件（同一用例直接渲染弹窗时可派发），
+    // 这里直接调用宿主 handler，仍覆盖「输入 → 提交 → 服务」整条链路。
+    act(() => {
+      getByTestId('input.noteEditor.templateTitleEditor').props.onChangeText(
+        '  我的模板  ',
+      );
+    });
+    await act(async () => {
+      await getByTestId(
+        'action.noteEditor.templateTitleEditor.save',
+      ).props.onPress();
+    });
+
+    await waitFor(() => {
+      expect(templateApi.createTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: '我的模板',
+          content: '第一行内容\n第二行内容 ^blockanchor1',
+          template_type: 'custom',
+        }),
+      );
+    });
+    expect(Alert.alert).toHaveBeenCalledWith(
+      '已保存为模板',
+      expect.stringContaining('我的模板'),
+    );
+  });
+
+  it('顶栏在页面内真实渲染，历史按钮可直接打开版本抽屉', async () => {
+    // 回归：顶栏此前只存在于 navigation.setOptions.headerRight，
+    // 而路由注册为 headerShown:false，运行时分享/历史/保存全部不可达。
+    const { getByTestId } = mountEditor();
+
+    await waitFor(() => {
+      expect(getByTestId('state.noteEditor.state.idle')).toBeTruthy();
+    });
+
+    expect(getByTestId('header.noteEditor')).toBeTruthy();
+    expect(getByTestId('action.noteEditor.back')).toBeTruthy();
+    expect(getByTestId('action.noteEditor.save')).toBeTruthy();
+    expect(getByTestId('action.noteEditor.tool.share')).toBeTruthy();
+
+    fireEvent.press(getByTestId('action.noteEditor.tool.history'));
+
+    await waitFor(() => {
+      expect(getByTestId('state.noteEditor.history.visibility.visible')).toBeTruthy();
+    });
+  });
+
+  it('NA-VER-03：恢复历史版本前二次确认，确认后才落库', async () => {
+    Alert.alert.mockClear();
+    notesApi.restoreNoteVersion.mockClear();
+
+    const { getByTestId } = mountEditor();
+
+    await waitFor(() => {
+      expect(getByTestId('state.noteEditor.state.idle')).toBeTruthy();
+    });
+
+    fireEvent.press(getByTestId('test.version.restore'));
+
+    expect(Alert.alert).toHaveBeenCalledWith(
+      '恢复历史版本',
+      expect.any(String),
+      expect.any(Array),
+    );
+    // 未确认前不得覆盖当前正文
+    expect(notesApi.restoreNoteVersion).not.toHaveBeenCalled();
+
+    const confirmCall = Alert.alert.mock.calls.find(call => call[0] === '恢复历史版本');
+    const confirmButton = confirmCall[2].find(button => button.text === '恢复');
+    await act(async () => {
+      await confirmButton.onPress();
+    });
+
+    expect(notesApi.restoreNoteVersion).toHaveBeenCalledWith(NOTE_ID, 'v1');
+  });
+
+  it('NA-EDIT-03：笔记不存在时显示错误态，重试成功后进入编辑态', async () => {
+    // 旧实现只有成功分支：objectForPrimaryKey 返回 null 时永久停在 loading。
+    realmService.getRealm.mockResolvedValue(createFakeRealm(null));
+    const { getByTestId, getByText, queryByTestId } = mountEditor();
+
+    await waitFor(() => {
+      expect(getByTestId('state.noteEditor.state.error')).toBeTruthy();
+    });
+    expect(getByText('笔记不存在或已被删除')).toBeTruthy();
+    expect(getByTestId('action.noteEditor.backFromError')).toBeTruthy();
+
+    // 重试时笔记已经可用：错误态消失，进入正常编辑态。
+    realmService.getRealm.mockResolvedValue(createFakeRealm(createNoteRecord()));
+    fireEvent.press(getByTestId('action.noteEditor.retryLoad'));
+
+    await waitFor(() => {
+      expect(getByTestId('state.noteEditor.state.idle')).toBeTruthy();
+    });
+    expect(queryByTestId('state.noteEditor.state.error')).toBeNull();
   });
 
   it('版本差异弹窗提供弹窗根锚点与关闭操作锚点', async () => {
@@ -234,8 +463,8 @@ describe('NoteEditorScreen 锚点', () => {
 
     const header = mountHeader(navigation);
 
-    // 让保存阶段的 realm 读取一直挂起，稳定停留在保存中
-    realmService.getRealm.mockImplementation(() => new Promise(() => {}));
+    // 让保存阶段的上行调用一直挂起，稳定停留在保存中
+    notesApi.updateNote.mockImplementation(() => new Promise(() => {}));
 
     await act(async () => {
       fireEvent.press(header.getByTestId('action.noteEditor.save'));

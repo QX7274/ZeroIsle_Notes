@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 ﻿/**
  * 鐭ヨ瘑鍥捐氨鍒嗘瀽灞忓箷
  * 鐢ㄤ簬鍒嗘瀽鐭ヨ瘑鍥捐氨缁撴瀯銆佹煡鎵捐矾寰勫拰鐩稿叧姒傚康
@@ -80,6 +81,9 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
   const [analysisError, setAnalysisError] = useState(null);
   const [pathError, setPathError] = useState(null);
   const [conceptsError, setConceptsError] = useState(null);
+  // AUD-C-006：请求完成前 nodes 必然为空，直接判空会先闪一帧「暂无数据」，
+  // 且失败时错误态被空态遮住。只有请求真正结束后才允许展示空态。
+  const [hasLoadedGraph, setHasLoadedGraph] = useState(false);
 
   const openNodePicker = (type, title) => {
     setPickerType(type);
@@ -156,6 +160,8 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
       }
     } catch (err) {
       setToastMessage('加载知识图谱失败: ' + (err.message || '请稍后重试'));
+    } finally {
+      setHasLoadedGraph(true);
     }
   }, [activeTab, dispatch, loadStructureAnalysis]);
 
@@ -299,7 +305,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
   };
 
   // 娓叉煋鍔犺浇鐘舵€?
-  if (isLoading && nodes.length === 0) {
+  if ((isLoading || !hasLoadedGraph) && nodes.length === 0 && !error) {
     return <Loading text="加载知识图谱数据中..." />;
   }
 
@@ -315,7 +321,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
   }
 
   // 娓叉煋绌虹姸鎬?
-  if (nodes.length === 0) {
+  if (hasLoadedGraph && (!nodes || nodes.length === 0)) {
     return (
       <View style={dynamicStyles.emptyContainer} testID="screen.knowledgeAnalysis">
         <Icon name="bubble-chart" size={80} color={colors.textSecondary} />
@@ -335,6 +341,8 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
     <TouchableOpacity
       style={dynamicStyles.nodeSelector}
       onPress={() => openNodePicker(type, placeholder)}
+      accessibilityRole="button"
+      accessibilityLabel={`选择${placeholder}`}
     >
       {selectedNode ? (
         <View style={dynamicStyles.selectedNodeContainer}>
@@ -563,7 +571,7 @@ const KnowledgeAnalysisScreen = ({ navigation, route }) => {
       <Modal
         visible={showNodePicker}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={closeNodePicker}
       >
         <View style={dynamicStyles.pickerOverlay}>

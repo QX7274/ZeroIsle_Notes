@@ -78,6 +78,46 @@ export const deleteKnowledgeBase = createAsyncThunk(
   }
 );
 
+export const fetchKnowledgeBaseMembers = createAsyncThunk(
+  'knowledgeBase/fetchKnowledgeBaseMembers',
+  async (id, { rejectWithValue }) => {
+    const response = await knowledgeBaseApi.getKnowledgeBaseMembers(id);
+    if (!response.success) {return rejectWithValue(response);}
+    return response.data;
+  }
+);
+
+export const addKnowledgeBaseMember = createAsyncThunk(
+  'knowledgeBase/addKnowledgeBaseMember',
+  async ({ kbId, memberData }, { rejectWithValue }) => {
+    const response = await knowledgeBaseApi.addKnowledgeBaseMember(kbId, memberData);
+    if (!response.success) {return rejectWithValue(response);}
+    return response.data;
+  }
+);
+
+export const updateKnowledgeBaseMemberRole = createAsyncThunk(
+  'knowledgeBase/updateKnowledgeBaseMemberRole',
+  async ({ kbId, userId, role }, { rejectWithValue }) => {
+    const response = await knowledgeBaseApi.updateKnowledgeBaseMemberRole(
+      kbId,
+      userId,
+      role,
+    );
+    if (!response.success) {return rejectWithValue(response);}
+    return response.data;
+  }
+);
+
+export const removeKnowledgeBaseMember = createAsyncThunk(
+  'knowledgeBase/removeKnowledgeBaseMember',
+  async ({ kbId, userId }, { rejectWithValue }) => {
+    const response = await knowledgeBaseApi.removeKnowledgeBaseMember(kbId, userId);
+    if (!response.success) {return rejectWithValue(response);}
+    return userId;
+  }
+);
+
 export const createKnowledgeBaseNode = createAsyncThunk(
   'knowledgeBase/createNode',
   async ({ kbId, nodeData }, { rejectWithValue }) => {
@@ -105,7 +145,34 @@ const initialState = {
   status: 'idle', // for list and detail
   nodesStatus: 'idle',
   analysisStatus: 'idle',
+  qaStatus: 'idle',
+  qaError: null,
+  membersStatus: 'idle',
+  membersError: null,
+  memberActionStatus: 'idle',
+  memberActionError: null,
   error: null,
+};
+
+/**
+ * 把成员列表写回当前知识库，并同步 memberCount（详情页统计卡读取）。
+ * 后端详情序列化器不含 members，因此成员列表只来自 /members/ 端点。
+ */
+const applyMembersToCurrentKnowledgeBase = (state, members, kbId) => {
+  const list = Array.isArray(members) ? members : [];
+  if (!state.currentKnowledgeBase) {
+    return;
+  }
+  if (
+    kbId &&
+    String(state.currentKnowledgeBase.id) !== String(kbId)
+  ) {
+    // 请求返回前用户已切换到其他知识库：不要把 A 库成员写进 B 库。
+    return;
+  }
+  state.currentKnowledgeBase.members = list;
+  state.currentKnowledgeBase.memberCount = list.length;
+  state.currentKnowledgeBase.member_count = list.length;
 };
 
 const knowledgeBaseSlice = createSlice({
@@ -114,6 +181,8 @@ const knowledgeBaseSlice = createSlice({
   reducers: {
     clearConversation(state) {
         state.conversation = [];
+        state.qaStatus = 'idle';
+        state.qaError = null;
     },
   },
   extraReducers: (builder) => {
@@ -140,6 +209,11 @@ const knowledgeBaseSlice = createSlice({
       .addCase(fetchKnowledgeBaseDetails.pending, (state) => {
         state.status = 'loading';
         state.currentKnowledgeBase = null;
+        // 详情切换时成员随知识库变化，回到 idle 让设置页重新拉取。
+        state.membersStatus = 'idle';
+        state.membersError = null;
+        state.memberActionStatus = 'idle';
+        state.memberActionError = null;
       })
       .addCase(fetchKnowledgeBaseDetails.fulfilled, (state, action) => {
         state.status = 'succeeded';
@@ -152,8 +226,14 @@ const knowledgeBaseSlice = createSlice({
 
       // askKnowledgeBase
       .addCase(askKnowledgeBase.pending, (state, action) => {
-        const userMessage = { role: 'user', content: action.meta.arg.queryData.query };
-        state.conversation.push(userMessage);
+        const query = action.meta.arg.queryData.query;
+        const lastMessage = state.conversation[state.conversation.length - 1];
+        // 重试时 pending 会再次进入，避免把同一条提问重复入列。
+        if (!(lastMessage?.role === 'user' && lastMessage.content === query)) {
+          state.conversation.push({ role: 'user', content: query });
+        }
+        state.qaStatus = 'loading';
+        state.qaError = null;
       })
 
       // createKnowledgeBaseNode
@@ -179,6 +259,11 @@ const knowledgeBaseSlice = createSlice({
           citations: action.payload.response?.citations || action.payload.citations || [],
         };
         state.conversation.push(assistantMessage);
+        state.qaStatus = 'succeeded';
+      })
+      .addCase(askKnowledgeBase.rejected, (state, action) => {
+        state.qaStatus = 'failed';
+        state.qaError = action.payload;
       })
 
       // fetchKnowledgeBaseNodes
@@ -227,6 +312,77 @@ const knowledgeBaseSlice = createSlice({
         if (state.currentKnowledgeBase?.id === deletedId) {
           state.currentKnowledgeBase = null;
         }
+      })
+
+      // fetchKnowledgeBaseMembers
+      .addCase(fetchKnowledgeBaseMembers.pending, (state) => {
+        state.membersStatus = 'loading';
+        state.membersError = null;
+      })
+      .addCase(fetchKnowledgeBaseMembers.fulfilled, (state, action) => {
+        state.membersStatus = 'succeeded';
+        state.membersError = null;
+        applyMembersToCurrentKnowledgeBase(state, action.payload, action.meta.arg);
+      })
+      .addCase(fetchKnowledgeBaseMembers.rejected, (state, action) => {
+        state.membersStatus = 'failed';
+        state.membersError = action.payload;
+      })
+
+      // addKnowledgeBaseMember / updateKnowledgeBaseMemberRole
+      .addCase(addKnowledgeBaseMember.pending, (state) => {
+        state.memberActionStatus = 'loading';
+        state.memberActionError = null;
+      })
+      .addCase(addKnowledgeBaseMember.fulfilled, (state, action) => {
+        state.memberActionStatus = 'succeeded';
+        applyMembersToCurrentKnowledgeBase(
+          state,
+          action.payload,
+          action.meta.arg.kbId,
+        );
+      })
+      .addCase(addKnowledgeBaseMember.rejected, (state, action) => {
+        state.memberActionStatus = 'failed';
+        state.memberActionError = action.payload;
+      })
+      .addCase(updateKnowledgeBaseMemberRole.pending, (state) => {
+        state.memberActionStatus = 'loading';
+        state.memberActionError = null;
+      })
+      .addCase(updateKnowledgeBaseMemberRole.fulfilled, (state, action) => {
+        state.memberActionStatus = 'succeeded';
+        applyMembersToCurrentKnowledgeBase(
+          state,
+          action.payload,
+          action.meta.arg.kbId,
+        );
+      })
+      .addCase(updateKnowledgeBaseMemberRole.rejected, (state, action) => {
+        state.memberActionStatus = 'failed';
+        state.memberActionError = action.payload;
+      })
+
+      // removeKnowledgeBaseMember
+      .addCase(removeKnowledgeBaseMember.pending, (state) => {
+        state.memberActionStatus = 'loading';
+        state.memberActionError = null;
+      })
+      .addCase(removeKnowledgeBaseMember.fulfilled, (state, action) => {
+        state.memberActionStatus = 'succeeded';
+        const removedId = String(action.payload);
+        const remaining = (state.currentKnowledgeBase?.members || []).filter(
+          member => String(member.id) !== removedId,
+        );
+        applyMembersToCurrentKnowledgeBase(
+          state,
+          remaining,
+          action.meta.arg.kbId,
+        );
+      })
+      .addCase(removeKnowledgeBaseMember.rejected, (state, action) => {
+        state.memberActionStatus = 'failed';
+        state.memberActionError = action.payload;
       });
   },
 });

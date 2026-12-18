@@ -115,10 +115,12 @@ def _build_client():
 
 
 def _db_name():
+    # NA-STACK-03：默认库名与主后端一致（ZeroIsle_Notes），
+    # 新名 MONGO_DB_NAME 优先，旧名 MONGO_DB 兼容。
     return (
         os.environ.get('MONGO_DB_NAME')
         or os.environ.get('MONGO_DB')          # 管理后台沿用的旧名
-        or 'zeroislenotes'
+        or 'ZeroIsle_Notes'
     )
 
 

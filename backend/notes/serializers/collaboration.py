@@ -28,12 +28,9 @@ class NoteCollaborationSerializer(serializers.Serializer):
     is_active = serializers.BooleanField(default=True)
 
     def get_user_avatar(self, obj):
-        """
-        获取用户头像
-        """
-        if hasattr(obj.user, 'profile') and obj.user.profile.avatar:
-            return obj.user.profile.avatar.url
-        return None
+        """获取用户头像（MongoUser.avatar 是 URLField，不再假设 profile 关联）。"""
+        avatar = getattr(obj.user, 'avatar', None)
+        return avatar or None
 
     def get_permission_display(self, obj):
         """

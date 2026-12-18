@@ -10,18 +10,86 @@
 import logging
 import json
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone as datetime_timezone
 from django.utils import timezone
 from django.conf import settings
 from bson import ObjectId
 from pymongo.errors import PyMongoError
 from pymongo import UpdateOne, InsertOne, DeleteOne
 
+from common.note_encryption import (
+    ENCRYPTED_NOTE_TITLE,
+    NOTE_ENCRYPTION_VERSION,
+    validate_encrypted_note_plaintext,
+    validate_envelope,
+)
+
 # 导入MongoDB服务 - 修复导入路径
 from .mongodb_service import mongodb_service
 
 # 设置日志
 logger = logging.getLogger(__name__)
+
+# NA-SYNC-17：客户端只能写笔记模型允许的字段，禁止把 local_path/is_synced
+# 等本地状态或任意未知键原样 $set 进服务端集合。
+SYNC_NOTE_ALLOWED_FIELDS = frozenset({
+    'title', 'content', 'search_text', 'vector_clock', 'category', 'tags',
+    'is_favorite', 'is_archived', 'is_pinned', 'note_type', 'attachments',
+    'is_encrypted', 'encrypted_payload', 'encryption_version',
+    'is_public', 'is_deleted', 'deleted_at',
+    'view_count', 'last_viewed_at', 'realm_id', 'realm_partition',
+    'realm_sync_status', 'realm_last_sync_time', 'realm_error_message',
+    # NA-DATA-09：PDF 书签随笔记同步（JSON 字符串，客户端 notesApi 写入该字段）。
+    'pdfBookmarks',
+    # NA-FILE-08 / 分页 / 画布：结构化内容与阅读位置随笔记同步。客户端以 JSON
+    # 字符串上行，端点与模型按同名字段原样保存；不加白名单会在离线重放时被丢弃。
+    'pages', 'strokeData', 'viewport', 'canvasStyle', 'noteStyle', 'pageStyle',
+    'pdfAnnotations', 'pdfCurrentPage', 'pdfTotalPages', 'pdfScale',
+    'currentPage', 'totalPages',
+    # 文件型笔记展示元数据（文件本体在 attachments）。
+    'file_name', 'file_type', 'original_file_name', 'viewer_type', 'original_type',
+})
+
+# NA-EXT-06：加密笔记在同步落库时必须主动覆盖（而不是省略）敏感字段。
+# `$set` 只更新请求里出现的键，若只 pop 入参，数据库中已有的明文会原样保留。
+# 同时覆盖 DRF 写入的 snake_case 列与同步写入的 camelCase 键，避免历史数据残留。
+SYNC_ENCRYPTED_NOTE_CLEARED_FIELDS = {
+    'search_text': '',
+    'attachments': [],
+    'tags': [],
+    'category': None,
+    'pages': None,
+    'strokeData': None,
+    'stroke_data': None,
+    'viewport': None,
+    'canvasStyle': None,
+    'canvas_style': None,
+    'noteStyle': None,
+    'note_style': None,
+    'pageStyle': None,
+    'page_style': None,
+    'pdfAnnotations': None,
+    'pdf_annotations': None,
+    'pdfBookmarks': None,
+    'pdf_bookmarks': None,
+    'pdfCurrentPage': None,
+    'pdf_current_page': None,
+    'pdfTotalPages': None,
+    'pdf_total_pages': None,
+    'pdfScale': None,
+    'pdf_scale': None,
+    'currentPage': None,
+    'current_page': None,
+    'totalPages': None,
+    'total_pages': None,
+    'file_name': None,
+    'file_type': None,
+    'original_file_name': None,
+    'viewer_type': None,
+    'original_type': None,
+    'is_public': False,
+}
+
 
 class SyncService:
     """
@@ -98,6 +166,46 @@ class SyncService:
 
 
     @staticmethod
+    def _normalize_note_encryption(note, note_id):
+        """NA-EXT-06：同步写入的加密护栏。
+
+        `/sync/notes/` 走 pymongo `$set`，绕过 DRF 序列化器；如果不在这一层
+        截住，客户端可以把 `is_encrypted=true` 连同明文正文一起写进服务端。
+        这里做与序列化器相同的校验，并在加密分支强制清空明文字段。
+
+        返回规范化后的 dict；不合法时抛 ValueError（由 sync_notes 记为 failed）。
+        """
+        if note.get('encryption_key'):
+            raise ValueError('同步写入不接受 encryption_key')
+        note.pop('encryption_key', None)
+
+        if note.get('is_encrypted') is True:
+            envelope = note.get('encrypted_payload')
+            validate_envelope(envelope, note_id)
+            validate_encrypted_note_plaintext(note)
+            if note.get('encryption_version') != NOTE_ENCRYPTION_VERSION:
+                raise ValueError('加密信封版本不正确')
+            if note.get('is_public'):
+                raise ValueError('加密笔记不允许公开分享')
+
+            # 清空所有敏感明文列；服务端只保留信封与路由/时间元数据。
+            # 必须显式写入清空值：$set 不会删除请求中未出现的旧字段。
+            note.update(SYNC_ENCRYPTED_NOTE_CLEARED_FIELDS)
+            note['title'] = ENCRYPTED_NOTE_TITLE
+            note['content'] = ''
+            note['encrypted_payload'] = envelope
+            note['encryption_version'] = NOTE_ENCRYPTION_VERSION
+            return note
+
+        if note.get('encrypted_payload') not in (None, {}):
+            raise ValueError('未标记加密的笔记不能携带加密信封')
+        if note.get('encryption_version') not in (None, 0):
+            raise ValueError('未标记加密的笔记不能携带加密版本')
+        note.pop('encrypted_payload', None)
+        note.pop('encryption_version', None)
+        return note
+
+    @staticmethod
     def _get_server_timestamp():
         """
         获取服务器时间戳（timezone-aware）
@@ -106,6 +214,21 @@ class SyncService:
             datetime: 服务器时间戳
         """
         return timezone.now()
+
+    @staticmethod
+    def _normalize_timestamp_for_compare(value):
+        """统一冲突比较的时间基准。
+
+        pymongo 默认 ``tz_aware=False``，从 Mongo 读出的 ``updated_at`` 是 naive UTC；
+        而客户端 ISO 字符串（如 ``...Z``/``+00:00``）解析后是 aware。直接相减会抛
+        ``TypeError: can't subtract offset-naive and offset-aware datetimes``，
+        使每条已有笔记都被记为 failed。这里统一转成 naive UTC 再比较。
+        """
+        if value is None:
+            return None
+        if timezone.is_aware(value):
+            return value.astimezone(datetime_timezone.utc).replace(tzinfo=None)
+        return value
 
     @staticmethod
     def sync_notes(user_id, notes_data, client_timestamp=None, conflict_strategy='latest'):
@@ -125,11 +248,29 @@ class SyncService:
 
             results = {'created': 0, 'updated': 0, 'unchanged': 0, 'deleted': 0, 'conflicts': 0, 'failed': 0, 'details': []}
             bulk_operations = []
+            # 删除类操作走 UpdateOne/DeleteOne，bulk_result.deleted_count 只统计硬删；
+            # 软删必须单独计数，否则「已删除」永远是 0 且 processed 会漏计。
+            soft_deleted = 0
+            hard_deleted = 0
             server_timestamp = SyncService._get_server_timestamp()
 
             # notes.user 引用的是 MongoUser（UUIDField），不是 Django user id，也不是
             # 历史遗留的 pymongo ``user_id`` 字段。先解析出用于查询/写入的 owner 引用值。
             owner = SyncService._resolve_note_owner(user_id)
+
+            # NA-ORG-08：笔记的 category 是 ReferenceField(Category)，客户端历史
+            # 字段名是 category_id。这里先加载该用户可用的分类 id，用于校验归属；
+            # 查询失败时降级为只做 UUID 规范化，不因一次读失败清空用户分类。
+            valid_category_ids = None
+            try:
+                valid_category_ids = {
+                    row['_id']
+                    for row in mongodb_service.db.categories.find(
+                        {'user': owner, 'is_deleted': {'$ne': True}}, {'_id': 1}
+                    )
+                }
+            except PyMongoError as exc:  # pragma: no cover - 防御性降级
+                logger.warning('加载用户分类失败，跳过分类归属校验: %s', exc)
 
             # 1. 批量获取服务器端笔记状态（仅用合法 UUID 的 id 参与查询）
             note_ids_to_check = []
@@ -152,12 +293,29 @@ class SyncService:
 
                     # 使用模型实际字段 user，清理历史遗留的 user_id 字段
                     note.pop('user_id', None)
+                    # 客户端历史字段为 type；服务端模型统一落 note_type。
+                    # 保留 note_type 优先，兼容尚未升级的客户端继续发 type。
+                    if 'type' in note:
+                        note.setdefault('note_type', note.get('type'))
+                        note.pop('type', None)
                     note['user'] = owner
                     operation = note.get('_operation', 'update')
 
                     if operation == 'delete':
-                        # 删除类同步：本地删除按既有契约直接采纳（不参与冲突决策），因此不计 conflict
-                        bulk_operations.append(DeleteOne({'_id': note_id, 'user': owner}))
+                        # 删除类同步：本地删除按既有契约直接采纳（不参与冲突决策），因此不计 conflict。
+                        # NA-HOME-07：必须与 DRF DELETE 一样做软删除，否则离线删除重放会把
+                        # 服务端记录硬删掉，回收站/跨设备恢复都拿不回数据。
+                        bulk_operations.append(UpdateOne(
+                            {'_id': note_id, 'user': owner},
+                            {'$set': {
+                                'is_deleted': True,
+                                'deleted_at': server_timestamp,
+                                'realm_sync_status': 'pending',
+                                'updated_at': server_timestamp,
+                            }},
+                            upsert=False,
+                        ))
+                        results['deleted'] += 1
                         results['details'].append({
                             'id': note_id_str,
                             'status': 'deleted',
@@ -165,6 +323,20 @@ class SyncService:
                             'conflict': False,
                             'reason': 'client_delete_applied',
                         })
+                        soft_deleted += 1
+                        continue
+
+                    if operation == 'permanent_delete':
+                        # 回收站「彻底删除」：这是唯一允许硬删服务端记录的同步操作。
+                        bulk_operations.append(DeleteOne({'_id': note_id, 'user': owner}))
+                        results['details'].append({
+                            'id': note_id_str,
+                            'status': 'permanently_deleted',
+                            'diverged': False,
+                            'conflict': False,
+                            'reason': 'client_permanent_delete_applied',
+                        })
+                        hard_deleted += 1
                         continue
 
                     # 移除元数据（_id/id 不放进 $set，避免修改不可变字段 _id）
@@ -172,7 +344,63 @@ class SyncService:
                     note.pop('_operation', None); note.pop('updated_at', None); note.pop('created_at', None)
                     note.pop('_id', None); note.pop('id', None)
 
+                    # NA-ORG-08：DRF 用 category_id，sync 侧存储字段是 category。
+                    # 兼容两种入参，并把字符串转成 UUID（ReferenceField 按 UUID 匹配）。
+                    if 'category_id' in note and 'category' not in note:
+                        note['category'] = note.pop('category_id')
+                    else:
+                        note.pop('category_id', None)
+                    if 'category' in note:
+                        raw_category = note.get('category')
+                        if raw_category is None or raw_category == '':
+                            # 显式 null 表示「取消分类」，与 DRF update 语义一致。
+                            note['category'] = None
+                        else:
+                            normalized_category = SyncService._normalize_id(raw_category)
+                            category_uuid = (
+                                uuid.UUID(normalized_category)
+                                if normalized_category is not None
+                                else None
+                            )
+                            belongs_to_owner = (
+                                category_uuid is not None
+                                and (
+                                    valid_category_ids is None
+                                    or category_uuid in valid_category_ids
+                                )
+                            )
+                            if belongs_to_owner:
+                                note['category'] = category_uuid
+                            else:
+                                logger.warning(
+                                    'sync_notes 丢弃无效/非本人分类引用: %r', raw_category
+                                )
+                                note.pop('category', None)
+
+                    # NA-SYNC-17：白名单过滤，未知字段（本地路径、is_synced 等）
+                    # 不得落库；类型与必填仍由上层模型/序列化契约保证。
+                    # NA-EXT-06：encryption_key 不得静默丢弃——客户端上传密钥
+                    # 必须整条失败，避免「密钥被丢弃但请求成功」。
+                    if note.get('encryption_key'):
+                        raise ValueError('同步写入不接受 encryption_key')
+                    note.pop('encryption_key', None)
+                    dropped = [k for k in note if k not in SYNC_NOTE_ALLOWED_FIELDS]
+                    if dropped:
+                        logger.warning('sync_notes 丢弃未知字段: %s', ','.join(sorted(dropped)))
+                        note = {k: v for k, v in note.items() if k in SYNC_NOTE_ALLOWED_FIELDS}
+
+                    # NA-EXT-06：加密笔记只落信封，明文列一律清空；非法信封整条记为 failed。
+                    note = SyncService._normalize_note_encryption(note, note_id_str)
+
                     server_note = server_notes.get(note_id_str)
+                    # NA-EXT-06：已加密笔记不能被一次「没带 is_encrypted」的
+                    # 旧客户端/离线重放降级为明文；与 DRF update 的显式校验一致。
+                    if (
+                        server_note
+                        and server_note.get('is_encrypted') is True
+                        and note.get('is_encrypted') is not True
+                    ):
+                        raise ValueError('已加密笔记的同步更新必须显式携带 is_encrypted=true 与信封')
                     decision = 'proceed'
                     # RISK-BE-009：把「检测到分歧」与「本地改动未被采纳」分开。
                     #   diverged: 服务端/客户端时间戳存在 >1s 分歧（原实现直接把它计入 conflicts，语义偏了）
@@ -181,8 +409,11 @@ class SyncService:
 
                     if server_note:
                         # 分歧检测（合并决策逻辑保持不变）
-                        server_updated_at = server_note.get('updated_at')
+                        server_updated_at = SyncService._normalize_timestamp_for_compare(
+                            server_note.get('updated_at')
+                        )
                         client_updated_at = datetime.fromisoformat(client_updated_at_str.replace('Z', '+00:00')) if client_updated_at_str else None
+                        client_updated_at = SyncService._normalize_timestamp_for_compare(client_updated_at)
 
                         if server_updated_at and client_updated_at and abs((server_updated_at - client_updated_at).total_seconds()) > 1:
                             diverged = True
@@ -240,14 +471,42 @@ class SyncService:
                 try:
                     bulk_result = notes_collection.bulk_write(bulk_operations, ordered=False)
                     results['created'] = bulk_result.upserted_count
-                    results['updated'] = bulk_result.modified_count
-                    results['deleted'] = bulk_result.deleted_count
+                    # modified_count 含软删除的 UpdateOne；从 updated 中扣除，统一计入 deleted。
+                    results['updated'] = max(
+                        (bulk_result.modified_count or 0) - soft_deleted, 0
+                    )
+                    results['deleted'] = max(
+                        bulk_result.deleted_count or 0, hard_deleted
+                    ) + soft_deleted
                     results['unchanged'] += bulk_result.matched_count - bulk_result.modified_count
                 except Exception as e:
                     logger.error(f"批量操作失败: {str(e)}")
                     results['failed'] += len(bulk_operations)
 
-            return {'success': True, 'data': results, 'errors': [], 'timestamp': server_timestamp.isoformat()}
+            # success 只在“全部条目都成功”时为 True。此前无论 failed 多少都返回
+            # success=True，客户端只判 success 时会把部分失败（尤其是非法 id）
+            # 当成已同步并从离线队列清除。partial 供调用方区分“全失败/部分成功”。
+            processed = (
+                results['created']
+                + results['updated']
+                + results['deleted']
+                + results['unchanged']
+            )
+            failed = results['failed']
+            errors = []
+            if failed:
+                errors.append({
+                    'code': 'SYNC_PARTIAL_FAILED' if processed else 'SYNC_ALL_FAILED',
+                    'message': f'{failed} 条笔记同步失败',
+                })
+
+            return {
+                'success': failed == 0,
+                'partial': failed > 0 and processed > 0,
+                'data': results,
+                'errors': errors,
+                'timestamp': server_timestamp.isoformat(),
+            }
         except Exception as e:
             logger.error(f"笔记同步失败: {str(e)}")
             return {'success': False, 'data': None, 'errors': [{'code': 'SYNC_NOTES_FAILED', 'message': str(e)}], 'timestamp': SyncService._get_server_timestamp().isoformat()}
@@ -299,6 +558,8 @@ class SyncService:
 
             # 转换 UUID / ObjectId / datetime 为字符串以进行序列化
             for note in notes:
+                # 历史文档可能残留明文密钥；下行永不下发，客户端也不应收到。
+                note.pop('encryption_key', None)
                 if isinstance(note.get('_id'), (uuid.UUID, ObjectId)):
                     note['_id'] = str(note['_id'])
                 if isinstance(note.get('user'), uuid.UUID):

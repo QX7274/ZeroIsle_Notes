@@ -4,7 +4,6 @@
  */
 
 import axios from 'axios';
-import { Platform } from 'react-native';
 import { API_ENDPOINTS } from '../../config/api';
 import { API_BASE_URL } from '../../config/api';
 import { networkService } from '../network/networkService';
@@ -396,14 +395,10 @@ class NoteAIService {
 
     const fullPrompt = `${requestOptions.prompt}\n\nUser's text: "${text}"`;
 
-    // Decide whether to use native or backend streaming
-    if (Platform.OS === 'android' && AIAssistant.sendNativeStreamingMessage) {
-      // Use direct native streaming on Android if available
-      return AIAssistant.sendNativeStreamingMessage(fullPrompt, requestOptions);
-    } else {
-      // Fallback to backend API streaming for iOS and web
-      return AIAssistant.sendMessageStream(fullPrompt, requestOptions);
-    }
+    // AUD-B-003：Android 不能再走 AIAssistant.sendNativeStreamingMessage——
+    // 那是 Java 里的英文模拟串（"This is a simulated streaming response..."），
+    // 会让任何文本工具输出假结果。统一走后端 /chat/stream/ 的真实 SSE。
+    return AIAssistant.sendMessageStream(fullPrompt, requestOptions);
   }
 
 }

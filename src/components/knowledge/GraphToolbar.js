@@ -4,6 +4,7 @@
  * Refactored with Design Tokens
  */
 
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState } from 'react';
 import { View, TouchableOpacity, StyleSheet, Modal } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
@@ -14,12 +15,27 @@ import { SPACING, RADIUS, ELEVATION, BORDER, SIZE } from '../../theme/tokens';
 /**
  * 工具栏按钮组件
  */
+const TOOLBAR_A11Y_LABELS = {
+  'view-comfy': '布局',
+  'filter-list': '过滤',
+  refresh: '重置视图',
+  'add-circle-outline': '添加节点',
+  timeline: '添加关系',
+  'file-download': '导出图谱',
+};
+
 const ToolbarButton = ({ icon, label, onPress, active = false }) => {
   const { colors } = useTheme();
   const styles = getButtonStyles(colors, active);
 
   return (
-    <TouchableOpacity style={styles.button} onPress={onPress}>
+    <TouchableOpacity
+      style={styles.button}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityLabel={label || TOOLBAR_A11Y_LABELS[icon] || icon}
+      accessibilityState={{ selected: active }}
+    >
       <Icon name={icon} size={SIZE.icon.lg} color={active ? colors.primary : colors.text} />
       {label && <Text style={styles.label}>{label}</Text>}
     </TouchableOpacity>
@@ -119,7 +135,7 @@ const GraphToolbar = ({
       <Modal
         visible={showLayoutMenu}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setShowLayoutMenu(false)}
       >
         <TouchableOpacity
@@ -166,7 +182,7 @@ const GraphToolbar = ({
       <Modal
         visible={showFilterMenu}
         transparent
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => setShowFilterMenu(false)}
       >
         <TouchableOpacity

@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Platform } from 'react-native';
+import { MAX_FONT_SIZE_MULTIPLIER } from '../../../utils/responsiveLayout';
 
 // Simple unified diff renderer
 // Props:
@@ -9,30 +10,52 @@ import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Platform } from '
 export default function DiffView({ titleDiff = [], contentDiff = [], initialTab = 'content', theme }) {
   const [tab, setTab] = useState(initialTab);
 
+  // NA-UX-08：diff 行背景跟随主题，暗色下不再使用浅色底；无主题时保留旧色。
+  const palette = useMemo(() => {
+    const fallback = {
+      add: '#E6FFED',
+      del: '#FFECEC',
+      meta: '#F1F0FF',
+      ctx: '#FFFFFF',
+    };
+    const colors = theme && theme.colors;
+    if (!colors) {
+      return fallback;
+    }
+    return {
+      add: `${colors.success || '#16A34A'}22`,
+      del: `${colors.error || '#DC2626'}22`,
+      meta: `${colors.primary || '#6A5ACD'}22`,
+      ctx: colors.card || colors.background || fallback.ctx,
+    };
+  }, [theme]);
+
+  const textColor = (theme && theme.colors && theme.colors.text) || '#111111';
+
   const renderLine = (line, idx) => {
     const isAdd = line.startsWith('+') && !line.startsWith('+++');
     const isDel = line.startsWith('-') && !line.startsWith('---');
     const isMeta = line.startsWith('@@') || line.startsWith('---') || line.startsWith('+++');
 
-    let style = styles.line;
-    if (isMeta) {style = [style, styles.meta];}
-    else if (isAdd) {style = [style, styles.add];}
-    else if (isDel) {style = [style, styles.del];}
-    else {style = [style, styles.ctx];}
+    const backgroundColor = isMeta
+      ? palette.meta
+      : isAdd
+        ? palette.add
+        : isDel
+          ? palette.del
+          : palette.ctx;
 
     return (
-      <Text key={idx} style={style} selectable>
+      <Text
+        key={idx}
+        style={[styles.line, { backgroundColor, color: textColor }, isMeta && styles.meta]}
+        maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+        selectable
+      >
         {line}
       </Text>
     );
   };
-
-  const palette = useMemo(() => ({
-    add: '#0B7F3B11',
-    del: '#AD1D1D11',
-    meta: '#6A5ACD22',
-    ctx: '#00000000',
-  }), []);
 
   const themed = (base) => {
     if (!theme) {return base;}
@@ -50,17 +73,32 @@ export default function DiffView({ titleDiff = [], contentDiff = [], initialTab 
     <View style={themed(styles.container)}>
       <View style={themed(styles.tabBar)}>
         <TouchableOpacity onPress={() => setTab('title')} style={[styles.tab, tab === 'title' && styles.tabActive]}>
-          <Text style={themed(styles.tabText)}>Title</Text>
+          <Text
+            style={themed(styles.tabText)}
+            maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+          >
+            标题
+          </Text>
         </TouchableOpacity>
         <TouchableOpacity onPress={() => setTab('content')} style={[styles.tab, tab === 'content' && styles.tabActive]}>
-          <Text style={themed(styles.tabText)}>Content</Text>
+          <Text
+            style={themed(styles.tabText)}
+            maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+          >
+            正文
+          </Text>
         </TouchableOpacity>
       </View>
       <ScrollView style={themed(styles.diffArea)}>
         {current && current.length > 0 ? (
           current.map(renderLine)
         ) : (
-          <Text style={themed(styles.empty)}>No differences</Text>
+          <Text
+            style={themed(styles.empty)}
+            maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+          >
+            没有差异
+          </Text>
         )}
       </ScrollView>
     </View>
@@ -101,9 +139,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     marginBottom: 2,
   },
-  add: { backgroundColor: '#E6FFED' },
-  del: { backgroundColor: '#FFECEC' },
-  meta: { backgroundColor: '#F1F0FF', fontWeight: '700' },
-  ctx: { backgroundColor: '#FFFFFF' },
+  // 背景色由 palette 按主题注入；这里只保留排版样式，避免覆盖主题色。
+  meta: { fontWeight: '700' },
   empty: { opacity: 0.6, fontStyle: 'italic' },
 });

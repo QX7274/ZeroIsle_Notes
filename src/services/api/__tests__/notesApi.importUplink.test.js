@@ -20,11 +20,21 @@ jest.mock('../apiClient', () => ({
 }));
 
 jest.mock('../../database/realmService', () => {
+  const store = { notes: {}, queue: [] };
   const realm = {
+    __store: store,
     objects: () => ({ filtered: () => [] }),
     write: (callback) => callback(),
-    create: (schemaName, data) => data,
-    objectForPrimaryKey: () => null,
+    create: (schemaName, data) => {
+      if (schemaName === 'Note') {
+        store.notes[data._id] = data;
+      } else if (schemaName === 'OfflineQueue') {
+        store.queue.push(data);
+      }
+      return data;
+    },
+    objectForPrimaryKey: (schemaName, id) =>
+      schemaName === 'Note' ? store.notes[id] || null : null,
   };
   return {
     __esModule: true,
@@ -34,6 +44,12 @@ jest.mock('../../database/realmService', () => {
     },
   };
 });
+
+jest.mock('../../network/networkService', () => ({
+  networkService: {
+    isOnline: jest.fn(() => true),
+  },
+}));
 
 jest.mock('../../app/deviceIdentityService', () => ({
   __esModule: true,
@@ -111,6 +127,9 @@ global.FormData = TestFormData;
 const RNFS = require('react-native-fs');
 const noteUplink = require('../../notes/noteUplink');
 const notesApi = require('../notesApi').default;
+const apiClient = require('../apiClient').default;
+const realmService = require('../../database/realmService').default;
+const { networkService } = require('../../network/networkService');
 
 const wordForm = () => ({
   _parts: [
@@ -134,15 +153,27 @@ const mockJson = (payload, status = 200) => ({
 });
 
 describe('notesApi.importNote word/ppt 转换上行契约', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     global.fetch = jest.fn();
     RNFS.downloadFile.mockClear();
     noteUplink.pushNoteSafe.mockReset();
+    apiClient.post.mockReset();
+    networkService.isOnline.mockReturnValue(true);
+    const realm = await realmService.getRealm();
+    realm.__store.notes = {};
+    realm.__store.queue = [];
     // 上行成功，服务端 id 用真实 toServerNoteId 派生
     noteUplink.pushNoteSafe.mockImplementation(async (note) => ({
       pushed: true,
       serverId: noteUplink.toServerNoteId(note._id),
     }));
+    apiClient.post.mockResolvedValue({
+      id: 'attachment-1',
+      file_name: '文档.docx',
+      file_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      file_size: 128,
+      file: 'https://cdn.example.com/attachment-1',
+    });
   });
 
   it('转换请求体携带 note_id，且等于 toServerNoteId(本地id)', async () => {
@@ -176,9 +207,17 @@ describe('notesApi.importNote word/ppt 转换上行契约', () => {
     const expectedServerId = noteUplink.toServerNoteId(LOCAL_DOC_ID);
     const result = await notesApi.importNote(wordForm());
 
-    // 先上行：拿到了服务端 server_id
-    expect(noteUplink.pushNoteSafe).toHaveBeenCalledTimes(1);
+    // 先上行：拿到了服务端 server_id（保存后还会再上行一次，把 PDF 元数据写入服务端）
+    expect(noteUplink.pushNoteSafe).toHaveBeenCalled();
     expect(noteUplink.pushNoteSafe.mock.calls[0][0]._id).toBe(LOCAL_DOC_ID);
+
+    // 原始文件本体也上传为附件，note 指向同一服务端 UUID
+    const attachCall = apiClient.post.mock.calls.find(
+      call => call[0] === '/notes/attachments/',
+    );
+    expect(attachCall).toBeTruthy();
+    expect(findPart(attachCall[1], 'file')).toMatchObject({ name: '文档.docx' });
+    expect(findPart(attachCall[1], 'note')).toBe(expectedServerId);
 
     // convert 请求体：note_id 存在，且等于确定性服务端 id
     const convertCall = global.fetch.mock.calls[0];
@@ -246,5 +285,55 @@ describe('notesApi.importNote word/ppt 转换上行契约', () => {
     });
 
     await expect(notesApi.importNote(wordForm())).rejects.toThrow(/400/);
+  });
+
+  it('PDF 导入也会上行元数据并上传文件本体（NA-FILE-09）', async () => {
+    const result = await notesApi.importNote({
+      _parts: [
+        ['type', 'pdf'],
+        ['file', { uri: 'file:///tmp/报告.pdf', name: '报告.pdf' }],
+      ],
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data.syncPending).toBe(false);
+
+    const realm = await realmService.getRealm();
+    const noteId = result.data.note_id;
+    expect(realm.__store.queue.some(item => item.entity_type === 'Note')).toBe(true);
+
+    const attachCall = apiClient.post.mock.calls.find(
+      call => call[0] === '/notes/attachments/',
+    );
+    expect(attachCall).toBeTruthy();
+    expect(findPart(attachCall[1], 'file')).toMatchObject({ name: '报告.pdf' });
+    expect(findPart(attachCall[1], 'note')).toBe(noteUplink.toServerNoteId(noteId));
+  });
+
+  it('离线导入 PDF：文件本体进入 OfflineQueue，不伪装已上传（NA-FILE-09）', async () => {
+    networkService.isOnline.mockReturnValue(false);
+
+    const result = await notesApi.importNote({
+      _parts: [
+        ['type', 'pdf'],
+        ['file', { uri: 'file:///tmp/离线.pdf', name: '离线.pdf' }],
+      ],
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data.attachmentQueued).toBe(true);
+
+    const realm = await realmService.getRealm();
+    const attachmentQueue = realm.__store.queue.filter(
+      item => item.entity_type === 'attachment',
+    );
+    expect(attachmentQueue).toHaveLength(1);
+    expect(JSON.parse(attachmentQueue[0].data)).toMatchObject({
+      noteId: result.data.note_id,
+      fileUri: 'file:///tmp/离线.pdf',
+    });
+    expect(
+      apiClient.post.mock.calls.filter(call => call[0] === '/notes/attachments/'),
+    ).toHaveLength(0);
   });
 });

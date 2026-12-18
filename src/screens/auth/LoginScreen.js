@@ -13,6 +13,7 @@ import { useTheme } from '../../context/ThemeContext';
 import authApi from '../../services/api/authApi';
 import authStorage from '../../services/auth/authStorage';
 import networkErrorService from '../../services/networkErrorService';
+import { motionDuration } from '../../utils/motion';
 import { DEV_MODE_CONFIG } from '../../config';
 
 // 导入LinearGradient组件
@@ -81,7 +82,7 @@ const LoginScreen = ({ navigation }) => {
   useEffect(() => {
     Animated.timing(indicatorPosition, {
       toValue: loginType === 'password' ? 0 : 1,
-      duration: 300,
+      duration: motionDuration(300),
       useNativeDriver: false,
     }).start();
   }, [loginType, indicatorPosition]);
@@ -615,6 +616,7 @@ const LoginScreen = ({ navigation }) => {
       style={[styles.container, { backgroundColor: colors.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 64 : 0}
+      testID="screen.login"
     >
       <ScrollView
         contentContainerStyle={styles.scrollContainer}
@@ -639,6 +641,7 @@ const LoginScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={styles.tabButton}
                   onPress={() => setIsRegister(false)}
+                  testID="action.login.tab.login"
                 >
                   <Text
                     style={{
@@ -653,6 +656,7 @@ const LoginScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={styles.tabButton}
                   onPress={() => setIsRegister(true)}
+                  testID="action.login.tab.register"
                 >
                   <Text
                     style={{
@@ -674,6 +678,7 @@ const LoginScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={styles.tabButton}
                   onPress={() => setIsRegister(false)}
+                  testID="action.login.tab.login"
                 >
                   <Text
                     style={{
@@ -688,6 +693,7 @@ const LoginScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={styles.tabButton}
                   onPress={() => setIsRegister(true)}
+                  testID="action.login.tab.register"
                 >
                   <Text
                     style={{
@@ -711,7 +717,7 @@ const LoginScreen = ({ navigation }) => {
             },
           ]}>
             {error ? (
-              <View style={styles.errorContainer}>
+              <View style={styles.errorContainer} testID="state.login.error">
                 <Text
                   style={[styles.errorText, { fontSize: 14 }]}
                 >
@@ -728,6 +734,7 @@ const LoginScreen = ({ navigation }) => {
                   loginType === 'password' && styles.activeLoginType,
                 ]}
                 onPress={() => setLoginType('password')}
+                testID="action.login.type.password"
               >
                 <Text
                   style={{
@@ -745,6 +752,7 @@ const LoginScreen = ({ navigation }) => {
                   loginType === 'code' && styles.activeLoginType,
                 ]}
                 onPress={() => setLoginType('code')}
+                testID="action.login.type.code"
               >
                 <Text
                   style={{
@@ -797,6 +805,7 @@ const LoginScreen = ({ navigation }) => {
               size="small"
               inputStyle={styles.customInputField}
               labelStyle={styles.customInputLabel}
+              testID="input.login.identifier"
             />
 
             {/* 验证码输入框 - 验证码登录/注册时显示 */}
@@ -812,6 +821,7 @@ const LoginScreen = ({ navigation }) => {
                       keyboardType="number-pad"
                       style={styles.codeInputText}
                       placeholderTextColor="#999"
+                      testID="input.login.code"
                     />
                   </View>
                 </View>
@@ -829,6 +839,7 @@ const LoginScreen = ({ navigation }) => {
                     styles.codeButtonTouchable,
                     { opacity: countdown > 0 || !/^1\d{10}$/.test(identifier) ? 0.5 : 1 },
                   ]}
+                  testID="action.login.sendCode"
                 >
                   <LinearGradient
                     colors={['#1E90FF', '#87CEFA']}
@@ -856,10 +867,12 @@ const LoginScreen = ({ navigation }) => {
                     secureTextEntry={!passwordVisible}
                     style={styles.passwordInputField}
                     placeholderTextColor="#999"
+                    testID="input.login.password"
                   />
                   <TouchableOpacity
                     style={styles.passwordVisibilityToggle}
                     onPress={() => setPasswordVisible(!passwordVisible)}
+                    testID="action.login.togglePassword"
                   >
                     <Text style={styles.passwordVisibilityText}>
                       {passwordVisible ? '隐藏' : '显示'}
@@ -881,10 +894,12 @@ const LoginScreen = ({ navigation }) => {
                     secureTextEntry={!confirmPasswordVisible}
                     style={styles.passwordInputField}
                     placeholderTextColor="#999"
+                    testID="input.login.confirmPassword"
                   />
                   <TouchableOpacity
                     style={styles.passwordVisibilityToggle}
                     onPress={() => setConfirmPasswordVisible(!confirmPasswordVisible)}
+                    testID="action.login.toggleConfirmPassword"
                   >
                     <Text style={styles.passwordVisibilityText}>
                       {confirmPasswordVisible ? '隐藏' : '显示'}
@@ -899,6 +914,7 @@ const LoginScreen = ({ navigation }) => {
               onPress={handleSubmit}
               disabled={isLoading}
               style={styles.gradientButtonContainer}
+              testID="action.login.submit"
             >
               <LinearGradient
                 colors={['#1E90FF', '#87CEFA']}
@@ -922,6 +938,7 @@ const LoginScreen = ({ navigation }) => {
                   activeOpacity={0.8}
                   onPress={handleEnterDevMode}
                   style={styles.devModeButton}
+                  testID="action.login.devSkip"
                 >
                   <Text style={styles.devModeButtonText}>跳过登录（开发者模式）</Text>
                 </TouchableOpacity>
@@ -934,6 +951,7 @@ const LoginScreen = ({ navigation }) => {
                     styles.directDevLoginButton,
                     isDirectDevLoginLoading && styles.devModeButtonDisabled,
                   ]}
+                  testID="action.login.devDirect"
                 >
                   {isDirectDevLoginLoading ? (
                     <ActivityIndicator color="#1E90FF" size="small" />
@@ -952,6 +970,7 @@ const LoginScreen = ({ navigation }) => {
                   onPress={() => navigation.navigate('ForgotPassword')}
                   style={styles.linkButton}
                   size="small"
+                  testID="action.login.forgotPassword"
                 />
               </View>
             )}
@@ -965,6 +984,7 @@ const LoginScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={styles.thirdPartyButton}
                   onPress={() => handleThirdPartyLogin('wechat')}
+                  testID="action.login.wechat"
                 >
                   <Image
                     source={require('../../assets/images/wechat.png')}
@@ -978,6 +998,7 @@ const LoginScreen = ({ navigation }) => {
                 <TouchableOpacity
                   style={styles.thirdPartyButton}
                   onPress={() => handleThirdPartyLogin('qq')}
+                  testID="action.login.qq"
                 >
                   <Image
                     source={require('../../assets/images/QQ.png')}

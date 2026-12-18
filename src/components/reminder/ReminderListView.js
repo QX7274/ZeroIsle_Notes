@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useFocusEffect } from '@react-navigation/native';
 import {
@@ -6,7 +7,6 @@ import {
   StyleSheet,
   TouchableOpacity,
   Alert,
-  ActivityIndicator,
   SectionList,
   RefreshControl,
   Platform,
@@ -15,10 +15,12 @@ import {
   Easing,
   ScrollView,
   Modal,
-  SafeAreaView,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../../context/ThemeContext';
+import { getReduceMotionEnabled } from '../../utils/motion';
+// NA-UX-11：提醒列表首屏也用结构骨架，不再只有居中转圈。
+import ListSkeleton from '../common/ListSkeleton';
 
 import { useDispatch, useSelector } from 'react-redux';
 import {
@@ -33,6 +35,7 @@ import * as reminderApi from '../../services/api/reminderApi';
 import { format, isToday, isPast, isFuture, addDays } from 'date-fns';
 import { zhCN } from 'date-fns/locale';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import { ScreenState } from '../../components/common';
 import networkService from '../../services/network/networkService';
 
 const ReminderListView = ({ navigation, route }) => {
@@ -65,6 +68,7 @@ const ReminderListView = ({ navigation, route }) => {
   const [isApplyingFilters, setIsApplyingFilters] = useState(false);
   const [inlineHint, setInlineHint] = useState('');
   const [listState, setListState] = useState('idle');
+  const [loadError, setLoadError] = useState('');
   const resolveReminderSelectionKey = useCallback((reminder) => {
     if (reminder == null) {
       return null;
@@ -122,6 +126,7 @@ const ReminderListView = ({ navigation, route }) => {
             dispatch(loadReminders(response.data.results));
             await reminderNotificationService.saveAllReminders(response.data.results);
             setInlineHint('');
+            setLoadError('');
             setListState(response.data.results.length > 0 ? 'ready' : 'empty');
             if (Platform.OS === 'android') {
               ToastAndroid.show('提醒数据已更新', ToastAndroid.SHORT);
@@ -131,6 +136,7 @@ const ReminderListView = ({ navigation, route }) => {
           const logMethod = error?.isNetworkError && __DEV__ ? console.log : console.error;
           logMethod('从服务器加载提醒数据失败:', error);
           dispatch(loadReminders(localReminders));
+          setLoadError('');
           setListState(localReminders.length > 0 ? 'offline' : 'offline-empty');
           notifyNonBlocking(
             error?.isNetworkError
@@ -142,12 +148,14 @@ const ReminderListView = ({ navigation, route }) => {
         }
       } else {
         dispatch(loadReminders(localReminders));
+        setLoadError('');
         setListState(localReminders.length > 0 ? 'offline' : 'offline-empty');
         notifyNonBlocking('当前处于离线模式，已显示本地提醒');
       }
     } catch (error) {
       const logMethod = error?.isNetworkError && __DEV__ ? console.log : console.error;
       logMethod('加载提醒数据失败:', error);
+      setLoadError(error?.message || '加载提醒失败，请稍后重试');
       setListState('error');
       notifyNonBlocking('加载提醒失败，已尽量回退到本地数据');
     } finally {
@@ -378,14 +386,17 @@ const ReminderListView = ({ navigation, route }) => {
   useEffect(() => {
     if (syncing) {
       setShowSyncIndicator(true);
-      Animated.loop(
-        Animated.timing(syncRotation, {
-          toValue: 1,
-          duration: 1000,
-          easing: Easing.linear,
-          useNativeDriver: true,
-        })
-      ).start();
+      // NA-UX-22：减弱动态时不旋转同步图标，仅保留状态提示。
+      if (!getReduceMotionEnabled()) {
+        Animated.loop(
+          Animated.timing(syncRotation, {
+            toValue: 1,
+            duration: 1000,
+            easing: Easing.linear,
+            useNativeDriver: true,
+          })
+        ).start();
+      }
     } else {
       setTimeout(() => {
         setShowSyncIndicator(false);
@@ -990,6 +1001,9 @@ const ReminderListView = ({ navigation, route }) => {
                    borderColor: getThemeColor('primary', '#2196F3') + '2E',
                  },
                ]}
+               accessibilityRole="switch"
+               accessibilityLabel={item.title || item.content || '提醒'}
+               accessibilityState={{ checked: Boolean(item.is_enabled) }}
                testID={`action.reminder.toggle.${item.id}`}
              >
                <Icon
@@ -1002,6 +1016,8 @@ const ReminderListView = ({ navigation, route }) => {
              <TouchableOpacity
                onPress={() => handleDeleteReminder(item)}
                style={styles.iconButton}
+               accessibilityRole="button"
+               accessibilityLabel={`删除提醒 ${item.title || item.content || ''}`.trim()}
                testID={`action.reminder.delete.${item.id}`}
              >
                <Icon name="delete-outline" size={20} color={getThemeColor('error', '#F44336')} />
@@ -1169,39 +1185,61 @@ const ReminderListView = ({ navigation, route }) => {
     </View>
   );
 
-    // 渲染加载中状态
+  // 渲染加载中状态
   if (loading) {
     return (
-      <SafeAreaView
+      <View
         style={[styles.container, { backgroundColor: getThemeColor('background', '#FFFFFF') }]}
         testID="state.reminder.loading"
       >
-        <ActivityIndicator size="large" color={getThemeColor('primary', '#2196F3')} />
-      </SafeAreaView>
+        <ListSkeleton
+          rows={6}
+          colors={{
+            card: getThemeColor('card', '#F5F5F5'),
+            border: getThemeColor('border', '#E0E0E0'),
+          }}
+          testID="skeleton.reminder"
+          accessibilityLabel="正在加载提醒"
+        />
+      </View>
     );
   }
 
   // 渲染空状态
-  const renderEmptyList = () => (
-    <View style={styles.emptyContainer} testID="state.reminder.empty">
-      <Icon name="event-note" size={64} color={getThemeColor('primary', '#2196F3')} />
-      <Text style={[styles.emptyText, { color: getThemeColor('textSecondary', '#666666') }]}>
-        {listState === 'offline-empty' ? '离线模式下暂无本地提醒' : '暂无提醒'}
-      </Text>
-      <Text style={[styles.emptySubText, { color: getThemeColor('textSecondary', '#666666') }]}>
-        {listState === 'offline' || listState === 'offline-empty'
-          ? '网络恢复后会自动刷新，你也可以先在本地继续添加和管理提醒'
-          : '点击右下角的加号按钮添加新提醒'}
-      </Text>
-    </View>
-  );
+  const renderEmptyList = () => {
+    if (listState === 'error') {
+      return (
+        <ScreenState
+          status="error"
+          scope="reminder.list"
+          title="提醒加载失败"
+          message={loadError || '请检查网络后重试'}
+          onRetry={loadRemindersData}
+        />
+      );
+    }
+
+    return (
+      <View style={styles.emptyContainer} testID="state.reminder.empty">
+        <Icon name="event-note" size={64} color={getThemeColor('primary', '#2196F3')} />
+        <Text style={[styles.emptyText, { color: getThemeColor('textSecondary', '#666666') }]}>
+          {listState === 'offline-empty' ? '离线模式下暂无本地提醒' : '暂无提醒'}
+        </Text>
+        <Text style={[styles.emptySubText, { color: getThemeColor('textSecondary', '#666666') }]}>
+          {listState === 'offline' || listState === 'offline-empty'
+            ? '网络恢复后会自动刷新，你也可以先在本地继续添加和管理提醒'
+            : '点击右下角的加号按钮添加新提醒'}
+        </Text>
+      </View>
+    );
+  };
 
   // 渲染高级筛选模态框
   const renderFilterModal = () => (
     <Modal
       visible={showFilterModal}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={() => {
         closeFilterModal();
       }}
@@ -1210,7 +1248,13 @@ const ReminderListView = ({ navigation, route }) => {
         <View style={[styles.modalContent, { backgroundColor: getThemeColor('cardBackground', '#FFFFFF') }]}>
           <View style={styles.modalHeader}>
             <Text style={[styles.modalTitle, { color: getThemeColor('text', '#000000') }]}>高级筛选</Text>
-            <TouchableOpacity onPress={closeFilterModal} disabled={isApplyingFilters}>
+            <TouchableOpacity
+              onPress={closeFilterModal}
+              disabled={isApplyingFilters}
+              accessibilityRole="button"
+              accessibilityLabel="关闭高级筛选"
+              accessibilityState={{ disabled: isApplyingFilters }}
+            >
               <Icon name="close" size={24} color={getThemeColor('text', '#000000')} />
             </TouchableOpacity>
           </View>
@@ -1495,15 +1539,15 @@ const ReminderListView = ({ navigation, route }) => {
   if (!hasNavigation) {
     logDegradedReminderAction('ReminderListView: navigation对象未定义');
     return (
-      <SafeAreaView style={styles.navigationErrorContainer}>
+      <View style={styles.navigationErrorContainer}>
         <Text style={styles.navigationErrorText}>导航错误，请重新进入页面</Text>
-      </SafeAreaView>
+      </View>
     );
   }
 
   // 主渲染
   return (
-    <SafeAreaView
+    <View
       style={[styles.container, { backgroundColor: getThemeColor('background', '#FFFFFF') }]}
       testID="screen.reminderList"
     >
@@ -1542,12 +1586,14 @@ const ReminderListView = ({ navigation, route }) => {
             },
           ]}
           onPress={() => navigation?.navigate('ReminderAdd')}
+          accessibilityRole="button"
+          accessibilityLabel="新建提醒"
           testID="action.reminder.add"
         >
           <Icon name="add" size={24} color="#ffffff" />
         </TouchableOpacity>
       )}
-    </SafeAreaView>
+    </View>
   );
 };
 

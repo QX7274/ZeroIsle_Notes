@@ -158,19 +158,20 @@ const KnowledgeBaseDetailScreen = () => {
     settings: () => <SettingsTab kbId={id} />,
   });
 
+  // 失败态必须先判：旧顺序先判 !kbDetail 返回骨架，failed 分支永远不可达（AUD-C-007）。
+  if (status === 'failed') {
+    return (
+      <View style={styles.loader}>
+        <Text style={styles.errorText}>加载失败: {error?.message || '未知错误'}</Text>
+      </View>
+    );
+  }
+
   if (status === 'loading' || !kbDetail) {
     return (
       <View style={styles.loader}>
         <SkeletonBlock height={56} borderRadius={12} style={{ marginBottom: SPACING.medium }} />
         <SkeletonListCards count={4} cardHeight={88} />
-      </View>
-    );
-  }
-
-  if (status === 'failed') {
-    return (
-      <View style={styles.loader}>
-        <Text style={styles.errorText}>加载失败: {error?.message || '未知错误'}</Text>
       </View>
     );
   }

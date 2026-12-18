@@ -1,3 +1,4 @@
+import { modalAnimationType } from '../../utils/motion';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   View,
@@ -23,11 +24,22 @@ import Svg, { Path, Defs, LinearGradient, Stop } from 'react-native-svg';
 import Slider from '@react-native-community/slider';
 import { Text } from './Typography';
 import { useTheme } from '../../context/ThemeContext';
+import { describeError } from '../../utils/errorMessage';
 import { noteAIService } from '../../services/notes/noteAIService';
 import { chatHistoryService as aiHistoryService } from '../../services/ai/chatHistoryService';
 import { bookmarkService } from '../../services/notes/bookmarkService';
 import { launchImageLibrary } from 'react-native-image-picker';
 import Clipboard from '@react-native-clipboard/clipboard';
+
+// 按需加载 ToastHelper，避免工具栏单测在模块加载阶段拉起 Redux store。
+const notifySuccess = message => {
+  try {
+    const { showToast } = require('./ToastHelper');
+    showToast.success(message);
+  } catch (e) {
+    console.warn('显示成功提示失败:', e);
+  }
+};
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 // 集成增强组件
@@ -653,11 +665,13 @@ const TOOL_CONFIG = {
   },
   markdown: {
     drawing: false, // No drawing on markdown editor
-    editing: true, // Undo/redo for text
+    // AUD-A-008：MarkdownViewer 只接了图片与书签；未接线的 AI/文本/撤销重做先隐藏，
+    // 避免出现点了没反应的假工具。接线后再逐项打开。
+    editing: false,
     styling: false,
-    ai: true, // AI can process text
+    ai: false,
     shapes: false,
-    text: true, // Text formatting tools could be here
+    text: false,
     image: true,
     bookmarks: true,
   },
@@ -1329,6 +1343,9 @@ const AllInOneToolbar = ({
   const [textStyle, setTextStyle] = useState({ bold: false, italic: false, underline: false });
   const [textAlignment, setTextAlignment] = useState('left');
   const [isTextSubmitting, setIsTextSubmitting] = useState(false);
+  // 从「添加文本」弹窗点选文本颜色时，颜色选择器关闭后自动回到文本弹窗，
+  // 避免用户以为选完颜色就丢失了正在输入的内容/样式。
+  const reopenTextInputAfterColorRef = useRef(false);
 
   // 书签相关状态
   const [showBookmarkModal, setShowBookmarkModal] = useState(false);
@@ -1758,7 +1775,10 @@ const AllInOneToolbar = ({
       }
     } catch (error) {
       console.error('加载书签失败:', error);
-      Alert.alert('加载失败', error?.message || '无法加载书签，请稍后重试。');
+      Alert.alert(
+        '加载失败',
+        describeError(error, { action: '加载书签' }).message,
+      );
     } finally {
       setIsBookmarksLoading(false);
     }
@@ -1828,7 +1848,7 @@ const AllInOneToolbar = ({
       setBookmarkTitle('');
       setShowAddBookmarkDialog(false);
 
-      Alert.alert('成功', '书签添加成功');
+      notifySuccess('书签添加成功');
       triggerHapticFeedback('success');
     } catch (error) {
       console.error('添加书签失败:', error);
@@ -1910,6 +1930,7 @@ const AllInOneToolbar = ({
     if (isTextSubmitting) {
       return;
     }
+    reopenTextInputAfterColorRef.current = true;
     setShowTextInputModal(false);
     setShowColorPicker(true);
     triggerHapticFeedback('light');
@@ -2232,7 +2253,13 @@ const AllInOneToolbar = ({
   const renderColorPicker = () => (
     <ColorPicker
       visible={showColorPicker}
-      onClose={() => setShowColorPicker(false)}
+      onClose={() => {
+        setShowColorPicker(false);
+        if (reopenTextInputAfterColorRef.current) {
+          reopenTextInputAfterColorRef.current = false;
+          setShowTextInputModal(true);
+        }
+      }}
       onColorChange={(color) => {
         setActiveColor(color);
         addRecentColor(color);
@@ -2252,7 +2279,7 @@ const AllInOneToolbar = ({
     // 由布局纯函数做左右/上下夹取，保证任何屏幕宽度下都完整可见。
     const strokeWidthPopoverPosition = resolvePopoverPosition(
       { x: screenWidth / 2, y: toolbarConfig.height, width: 0, height: 0 },
-      { width: 280, height: 190 },
+      { width: 280, height: 238 },
       { width: screenWidth, height: screenHeight },
       { margin: 8 },
     );
@@ -2261,7 +2288,7 @@ const AllInOneToolbar = ({
       <Modal
         visible={showStrokeWidthPopover}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => {
           if (isDrawingToolsLocked) {
             return;
@@ -2379,6 +2406,60 @@ const AllInOneToolbar = ({
                 }}
               />
             </View>
+
+            {/* 粗细快捷预设：拖动滑块之外给手写常用档位一键选择 */}
+            <View style={styles.strokeWidthPresetsRow}>
+              {STROKE_WIDTH_PRESETS.map(preset => {
+                const selected = Math.round(activeStrokeWidth) === preset.value;
+                return (
+                  <TouchableOpacity
+                    key={preset.value}
+                    style={[
+                      styles.strokeWidthPresetChip,
+                      {
+                        borderColor: selected ? colors.primary : colors.border,
+                        backgroundColor: selected
+                          ? colors.primary + '18'
+                          : colors.card,
+                      },
+                    ]}
+                    onPress={() => {
+                      setActiveStrokeWidth(preset.value);
+                      if (onStrokeWidthChange) {
+                        onStrokeWidthChange(preset.value);
+                      }
+                      triggerHapticFeedback('light');
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`笔刷粗细 ${preset.label}`}
+                    accessibilityState={{ selected }}
+                    testID={`action.toolbar.strokeWidthPreset.${preset.value}`}
+                  >
+                    <Text
+                      style={[
+                        styles.strokeWidthPresetText,
+                        { color: selected ? colors.primary : colors.text },
+                      ]}
+                    >
+                      {preset.label}
+                    </Text>
+                    <View
+                      style={[
+                        styles.strokeWidthPresetDot,
+                        {
+                          backgroundColor: selected
+                            ? colors.primary
+                            : colors.textSecondary,
+                          height: Math.min(12, 2 + preset.value / 2),
+                          width: Math.min(12, 2 + preset.value / 2),
+                          borderRadius: 6,
+                        },
+                      ]}
+                    />
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
           </Pressable>
         </Pressable>
       </Modal>
@@ -2393,7 +2474,7 @@ const AllInOneToolbar = ({
       <Modal
         visible={showPresetSelector}
         transparent={true}
-        animationType="fade"
+        animationType={modalAnimationType('fade')}
         onRequestClose={() => {
           if (isPageDocActionLocked) {
             return;
@@ -2811,7 +2892,7 @@ const AllInOneToolbar = ({
     <Modal
       visible={showAIToolModal}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={() => {
         if (isAIProcessing) {
           return;
@@ -2898,7 +2979,7 @@ const AllInOneToolbar = ({
     <Modal
       visible={showAIHistoryModal}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={handleCloseAIHistory}
     >
       <TouchableOpacity
@@ -3013,7 +3094,7 @@ const AllInOneToolbar = ({
     <Modal
       visible={showBookmarkModal}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={handleCloseBookmarkModal}
     >
       <TouchableOpacity
@@ -3116,7 +3197,7 @@ const AllInOneToolbar = ({
     <Modal
       visible={showAddBookmarkDialog}
       transparent={true}
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       onRequestClose={handleCloseAddBookmarkDialog}
     >
       <Pressable
@@ -3178,7 +3259,7 @@ const AllInOneToolbar = ({
     <Modal
       visible={isStreamingModalVisible}
       transparent={true}
-      animationType="fade"
+      animationType={modalAnimationType('fade')}
       onRequestClose={handleCloseStreamingAIResultModal}
     >
       <View style={styles.modalContainer}>
@@ -3205,7 +3286,7 @@ const AllInOneToolbar = ({
               style={[styles.modalButton, isAIProcessing && styles.disabledToolButton]}
               onPress={() => {
                 Clipboard.setString(streamingText);
-                Alert.alert('已复制', '结果已复制到剪贴板');
+                notifySuccess('结果已复制到剪贴板');
               }}
               disabled={isAIProcessing}
               accessibilityRole="button"
@@ -3238,7 +3319,7 @@ const AllInOneToolbar = ({
     <Modal
       visible={showTextInputModal}
       transparent={true}
-      animationType="slide"
+      animationType={modalAnimationType('slide')}
       onRequestClose={handleCloseTextInputModal}
     >
       <KeyboardAvoidingView
@@ -3860,6 +3941,7 @@ const AllInOneToolbar = ({
                   accessibilityLabel="笔触粗细"
                   accessibilityHint="调整画笔粗细"
                   accessibilityRole="button"
+                  testID="action.toolbar.strokeWidth"
                   accessibilityState={{ disabled: isDrawingToolsLocked, busy: isDrawingToolsLocked }}
                 >
                   <StrokeWidthIcon
@@ -4726,7 +4808,31 @@ const createStyles = (config, wrapped = false) => {
   strokeWidthSliderSection: {
     flexDirection: 'column',
     alignItems: 'center',
-    marginBottom: 16,
+    marginBottom: 12,
+  },
+  strokeWidthPresetsRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 6,
+  },
+  strokeWidthPresetChip: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  strokeWidthPresetText: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginRight: 4,
+  },
+  strokeWidthPresetDot: {
+    // 尺寸由内联样式按档位计算
   },
   // 渐变厚度轨道 - 真正从细到粗的渐变
   strokeWidthGradientTrack: {

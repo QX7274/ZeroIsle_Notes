@@ -8,11 +8,21 @@ import {
   ActivityIndicator,
   Platform,
   ScrollView,
-  SafeAreaView,
+  RefreshControl,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import useOrientation from '../../utils/hooks/useOrientation';
+import { resolveGridColumns, resolveGridItemWidth } from '../../utils/homeGrid';
+import { MAX_FONT_SIZE_MULTIPLIER } from '../../utils/responsiveLayout';
+import { describeError } from '../../utils/errorMessage';
+import {
+  startMeasurement,
+  finishMeasurement,
+} from '../../utils/performanceMonitor';
+import { lightFeedback, warningFeedback } from '../../utils/haptics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import RenameDialog from '../../components/common/RenameDialog';
+import { showToast } from '../../components/common/ToastHelper';
 import DocumentPicker, { types } from 'react-native-document-picker';
 import RNFS from 'react-native-fs';
 import { useTheme } from '../../context/ThemeContext';
@@ -26,6 +36,12 @@ import { Text } from 'react-native'; // 直接从react-native导入Text组件
 import UnifiedSearchBar from '../../components/search/UnifiedSearchBar';
 import { shouldNavigateHomeSearch } from '../../components/search/searchNavigation';
 import SortControl from '../../components/home/SortControl';
+import HomeStatsBar from '../../components/home/HomeStatsBar';
+import TagFilterModal from '../../components/home/TagFilterModal';
+import SmartViewModal from '../../components/home/SmartViewModal';
+import BatchTagModal from '../../components/home/BatchTagModal';
+import BatchCategoryModal from '../../components/home/BatchCategoryModal';
+import SyncIndicator from '../../components/SyncIndicator';
 import ProcessingProgressModal from '../../components/common/ProcessingProgressModal';
 // OfflineIndicator 已移除
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
@@ -33,9 +49,72 @@ import CreateContentModal from '../../components/common/CreateContentModal';
 import CardTypeModal from '../../components/common/CardTypeModal';
 import CanvasStyleModal from '../../components/canvas/CanvasStyleModal';
 import NoteStyleModal from '../../components/note/NoteStyleModal';
+import NoteOrganizationModal from '../../components/note/NoteOrganizationModal';
+import OfflineBanner from '../../components/common/OfflineBanner';
+import ListSkeleton from '../../components/common/ListSkeleton';
 import TemplatePickerModal from '../../components/common/TemplatePickerModal';
+import { createNoteFromTemplate } from '../../services/notes/noteTemplateService';
+import { duplicateTextNote } from '../../services/notes/noteDuplicate';
+import {
+  NOTE_LIST_FILTERS,
+  NOTE_SMART_VIEWS,
+  applyNoteFlagToList,
+  applyPinnedFirst,
+  areAllBatchFlagsSet,
+  batchFlagLabel,
+  filterNotesForView,
+  filterNotesByCategory,
+  filterNotesBySmartView,
+  filterNotesByTag,
+  noteListFilterToQueryOptions as listFilterToQueryOptions,
+  resolveBatchFlagTarget,
+  splitBatchFlagResults,
+} from '../../services/notes/noteListFilter';
+import { createBlankTextNote } from '../../services/notes/textNoteService';
+import {
+  getNoteKey,
+  loadManualOrder,
+  mergeManualOrder,
+  moveManualOrderItem,
+  saveManualOrder,
+  sortNotesByManualOrder,
+} from '../../services/notes/manualOrderService';
+import {
+  isPrintableTextNote,
+  printNote,
+} from '../../services/print/notePrintService';
+import {
+  resolveHomeListState,
+  shouldShowHomeListSkeleton,
+} from './homeListState';
+import {
+  collectSelectableIds,
+  getNoteIdentity,
+  listSelectedIds,
+  pruneSelectedIds,
+  selectAllIds,
+  selectRangeIds,
+  toggleSelectedId,
+} from '../../services/notes/noteSelection';
+import {
+  importTextFiles,
+  isTextImportFile,
+} from '../../services/notes/textImportService';
+import {
+  pickTextFolder,
+} from '../../services/notes/folderImportService';
+// NA-EXT-08：卡片评论数徽标（批量计数端点；失败时静默不显示）。
+import noteCommentApi, {
+  resolveNoteId as resolveCommentNoteId,
+} from '../../services/api/noteCommentApi';
+import NoteActionsSheet from '../../components/note/NoteActionsSheet';
+import {
+  buildExportFileName,
+  formatNoteContent,
+} from '../../services/export/noteExportService';
+import { exportNotesAsZip } from '../../services/export/noteBatchExportService';
 import fileHistoryService from '../../services/fileHistoryService';
-import Realm from 'realm';
+import { toRealmDate } from '../../utils/dateUtils';
 // 列表投影兼容层（里程碑 5.1）：让卡片同时支持「完整笔记对象」与「轻量 summary」两种数据源
 import {
   getItemPreviewText,
@@ -92,6 +171,13 @@ const MAX_LIST_SUMMARIES = 100000;
 const LIST_PAGE_SIZE = 50;
 
 /** 触底判定的容差（px）：滚动到距底部该距离内即触发「加载更多」 */
+/**
+ * NA-HOME-04：返回首页时自动刷新的最小间隔。
+ * 首次 focus 往往紧跟初始化加载完成，节流避免刚加载完又重复加载一次；
+ * 从编辑页返回（通常远超该间隔）仍会刷新列表，修复「其他页面改完回到首页列表陈旧」。
+ */
+const FOCUS_REFRESH_MIN_INTERVAL_MS = 1500;
+
 const LIST_END_THRESHOLD = 240;
 
 /**
@@ -186,15 +272,36 @@ const previewSelfHealController = createPreviewSelfHealController({
  *   按 skip 追加 —— 首页首屏不再 O(n) 物化。可下推集合 = updated_desc/recent_desc/asc
  *   （last_opened_at 主键 + updated_at 兜底，WS-T 落库后「最近访问」也能分页）、
  *   updated_asc、created_desc/asc；
- * - 排序无法下推 Realm（title/type/size）时，保持既有「一次性取全量 summary + JS 侧 sortNotes」，
+ * - 排序无法下推 Realm（title/type/size/manual）时，保持既有「一次性取全量 summary + JS 侧 sortNotes」，
  *   避免跨页顺序不一致（详见 resolveListSortPolicy）。
  * - 任何异常 / 空结果依然回退 getAllNotes()，保证最坏情况与今天一致。
  *
  * @param {string} [sortOption] 当前 UI 排序 id
  * @returns {Promise<Object>} { success, data, isOffline, paginated?, hasMore? }
  */
-const loadNotesListPayload = async (sortOption) => {
+const loadNotesListPayload = async (sortOption, filter = 'all', categoryId = null, tag = null) => {
   const policy = resolveListSortPolicy(sortOption);
+  const filterOptions = {
+    ...listFilterToQueryOptions(filter),
+    ...(categoryId ? { category_id: categoryId } : {}),
+    ...(tag ? { tags: [tag] } : {}),
+  };
+  const loadFallbackNotes = async () => {
+    const response = await notesApi.getAllNotes();
+    if (!response || !Array.isArray(response.data)) {
+      return response;
+    }
+    // getAllNotes 只按 is_deleted 过滤，会把归档笔记一并带回；
+    // 所有视图（含「全部」）都必须再按当前视图裁剪，否则归档会漏进首页。
+    // NA-ORG-06：分类筛选同样要在回退路径上生效；NA-HOME-11：标签筛选同理。
+    return {
+      ...response,
+      data: filterNotesByTag(
+        filterNotesByCategory(filterNotesForView(response.data, filter), categoryId),
+        tag,
+      ),
+    };
+  };
 
   // —— 可下推排序：Realm 侧排序 + 只取第一页 ——
   if (policy.paginated) {
@@ -203,6 +310,7 @@ const loadNotesListPayload = async (sortOption) => {
         skip: 0,
         limit: LIST_PAGE_SIZE,
         sort: policy.sort,
+        ...filterOptions,
       });
       const data = Array.isArray(page) ? page : [];
       const untaggedCount = data.filter(isUntaggedSummary).length;
@@ -213,7 +321,7 @@ const loadNotesListPayload = async (sortOption) => {
           `HomeScreen: 首页 ${untaggedCount}/${data.length} 条缺少预览元数据（未打标），` +
           '回退到 getAllNotes() 并触发后台自愈回填',
         );
-        return withPreviewSelfHealFlag(notesApi.getAllNotes(), untaggedCount);
+        return withPreviewSelfHealFlag(loadFallbackNotes(), untaggedCount);
       }
 
       console.log(`HomeScreen: 使用轻量 summary 首页（${policy.reason}），条数:`, data.length);
@@ -227,7 +335,7 @@ const loadNotesListPayload = async (sortOption) => {
       };
     } catch (pageError) {
       console.warn('HomeScreen: 加载 summary 首页失败，回退到 getAllNotes():', pageError);
-      return notesApi.getAllNotes();
+      return loadFallbackNotes();
     }
   }
 
@@ -238,7 +346,7 @@ const loadNotesListPayload = async (sortOption) => {
     let skip = 0;
 
     for (;;) {
-      const page = await notesApi.getAllNotesSummaries({ skip, limit: LIST_SUMMARY_LIMIT });
+      const page = await notesApi.getAllNotesSummaries({ skip, limit: LIST_SUMMARY_LIMIT, ...filterOptions });
       if (!page || page.success !== true || !Array.isArray(page.data)) {
         throw new Error('summary 列表返回结构非法');
       }
@@ -260,7 +368,7 @@ const loadNotesListPayload = async (sortOption) => {
 
     if (collected.length === 0) {
       console.log('HomeScreen: 轻量 summary 列表为空，回退到 getAllNotes()');
-      return notesApi.getAllNotes();
+      return loadFallbackNotes();
     }
 
     // 未打标保护（重要）：存量笔记（写入侧打标上线前创建）以及 notesApi.importNote
@@ -278,7 +386,7 @@ const loadNotesListPayload = async (sortOption) => {
       );
       // 本次仍回退全量渲染（不回归），同时给结果打上自愈标记，
       // 由 loadNotes 触发一次后台幂等回填；成功（updated > 0）后自动重载切回轻量路径。
-      return withPreviewSelfHealFlag(notesApi.getAllNotes(), untaggedCount);
+      return withPreviewSelfHealFlag(loadFallbackNotes(), untaggedCount);
     }
 
     console.log('HomeScreen: 使用轻量 summary 列表，条数:', collected.length);
@@ -287,10 +395,10 @@ const loadNotesListPayload = async (sortOption) => {
     console.warn('HomeScreen: 加载轻量 summary 失败，回退到 getAllNotes():', summaryError);
   }
 
-  return notesApi.getAllNotes();
+  return loadFallbackNotes();
 };
 
-const HomeScreen = ({ navigation }) => {
+const HomeScreen = ({ navigation, route }) => {
   const themeContext = useTheme();
   const colors = themeContext?.colors || FALLBACK_COLORS;
   // Create styles after we have a safe colors object
@@ -304,10 +412,20 @@ const HomeScreen = ({ navigation }) => {
   const notesState = useSelector(state => state.notes);
   const [notes, setNotes] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
+  // 首屏/刷新加载失败态（NA-HOME-03）：失败不再与「空列表」合并。
+  // 已有数据时保留列表并显示可重试横幅；首次加载失败时显示整页错误态。
+  const [loadError, setLoadError] = useState(null);
   // 列表分页状态（仅 Realm 可下推排序生效；不可下推排序一次性全量，hasMore 恒为 false）
   const [hasMore, setHasMore] = useState(false);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState(null);
+  // NA-HOME-04：下拉刷新状态（焦点刷新不显示下拉指示器，避免切换 Tab 时闪一下）
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const refreshInFlightRef = useRef(false);
+  // NA-DATA-12：批量导入期间不允许再次拉起选择器，避免重复创建。
+  const importMarkdownBusyRef = useRef(false);
+  // 最近一次 loadNotes 完成时间：抑制「初始化加载刚结束，首个 focus 事件又触发一次」的重复加载
+  const lastLoadFinishedAtRef = useRef(0);
   // 自愈控制器需要重载列表时，通过 ref 复用最新的 loadNotes（避免闭包/依赖漂移）
   const loadNotesRef = useRef(null);
   // 分页游标：当前排序下已从 Realm 取回的条数（= 下一页的 skip）。
@@ -323,20 +441,22 @@ const HomeScreen = ({ navigation }) => {
 
   // 获取屏幕方向信息
   const { orientation, isLandscape, screenWidth, screenHeight } = useOrientation();
-  const columnCount = isLandscape ? 4 : 3;
-  const gridGap = 10;
-  const gridItemWidth = useMemo(() => {
-    const totalPadding = 32; // 左右两侧各16
-    const totalGap = (columnCount - 1) * gridGap;
-    return (screenWidth - totalPadding - totalGap) / columnCount;
-  }, [screenWidth, columnCount]);
+  // NA-HOME-21：列数随窗口宽度变化（2–6 列），不再固定竖 3/横 4。
+  const columnCount = useMemo(
+    () => resolveGridColumns(screenWidth),
+    [screenWidth],
+  );
+  const gridItemWidth = useMemo(
+    () => resolveGridItemWidth(screenWidth, columnCount),
+    [screenWidth, columnCount],
+  );
 
   const validNotes = useMemo(
     () => (notes || []).filter(note => note && (note._id || note.id)),
     [notes]
   );
 
-  // 横屏固定4列、竖屏固定3列：不足用占位项补齐，保持一行列数视觉稳定
+  // 列数由窗口宽度决定：不足用占位项补齐，保持一行列数视觉稳定
   const gridNotes = useMemo(() => {
     const remainder = validNotes.length % columnCount;
     if (remainder === 0) {
@@ -348,18 +468,101 @@ const HomeScreen = ({ navigation }) => {
     }));
     return [...validNotes, ...placeholders];
   }, [validNotes, columnCount]);
+
+  // NA-EXT-08：笔记卡片评论数。列表变化后批量拉取一次；计数为非关键信息，
+  // 离线或接口失败时保持不显示，不打断列表。
+  const [commentCounts, setCommentCounts] = useState({});
+  useEffect(() => {
+    if (
+      !networkService ||
+      typeof networkService.isOnline !== 'function' ||
+      !networkService.isOnline()
+    ) {
+      return undefined;
+    }
+    const ids = validNotes
+      .filter(note => note.is_synced !== false)
+      .map(note => note._id || note.id)
+      .filter(Boolean)
+      .map(id => String(id));
+    if (ids.length === 0) {
+      setCommentCounts({});
+      return undefined;
+    }
+    let cancelled = false;
+    noteCommentApi
+      .getCommentCounts(ids)
+      .then(countsByServerId => {
+        if (cancelled) {
+          return;
+        }
+        const next = {};
+        ids.forEach(id => {
+          const value = countsByServerId[resolveCommentNoteId(id)];
+          if (Number.isFinite(value) && value > 0) {
+            next[id] = value;
+          }
+        });
+        setCommentCounts(next);
+      })
+      .catch(() => {
+        // 评论数非关键信息：接口失败时不展示，也不弹错误。
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [validNotes]);
   const [showCreateOptions, setShowCreateOptions] = useState(false);
   const [showCardTypeModal, setShowCardTypeModal] = useState(false);
   const [showCanvasStyleModal, setShowCanvasStyleModal] = useState(false);
   const [showNoteStyleModal, setShowNoteStyleModal] = useState(false);
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
   const [sortOption, setSortOption] = useState('updated_desc');
+  // 首页视图：全部 / 收藏 / 归档。归档为本地状态，后端未提供 is_archived 字段。
+  const [listFilter, setListFilter] = useState('all');
+  // 分类筛选（NA-ORG-06）：由分类页通过 navigate('HomeStack', {screen:'Home', params}) 传入。
+  // 只存 id + 展示名；数据过滤走 Realm summary 查询与本地列表双重裁剪。
+  const [categoryFilter, setCategoryFilter] = useState(() => (
+    route?.params?.categoryId ? String(route.params.categoryId) : null
+  ));
+  const [categoryFilterName, setCategoryFilterName] = useState(
+    () => route?.params?.categoryName || '',
+  );
+  // 标签筛选（NA-HOME-11）：与视图、分类组合生效；null 表示不按标签过滤。
+  const [tagFilter, setTagFilter] = useState(null);
+  const [tagFilterModalVisible, setTagFilterModalVisible] = useState(false);
+  // 智能视图（NA-ORG-12）：本周新建/未分类/待整理，与视图、分类、标签组合生效。
+  const [smartView, setSmartView] = useState(null);
+  const [smartViewModalVisible, setSmartViewModalVisible] = useState(false);
   // 与 sortOption 同步的 ref：避免把 sortOption 加进 loadNotes 依赖而让初始化 effect 反复重跑。
   // 注意：这两个 ref 必须声明在 sortOption 之后（WS-R 修正了原先「先用后声明」的 TDZ 顺序，
   // 原顺序会让组件首次渲染直接抛 ReferenceError）。
   const sortOptionRef = useRef(sortOption);
+  const listFilterRef = useRef(listFilter);
+  const categoryFilterRef = useRef(categoryFilter);
+  const tagFilterRef = useRef(tagFilter);
   // 当前列表数据对应的排序 key（避免「仅 ref 同步」触发重复加载）
   const loadedSortKeyRef = useRef(sortOption);
+  const loadedFilterRef = useRef(listFilter);
+  const loadedCategoryRef = useRef(categoryFilter);
+  const loadedTagRef = useRef(tagFilter);
+  // 长按卡片的操作面板目标；null 表示关闭
+  const [actionNote, setActionNote] = useState(null);
+  // NA-ORG-12：手动排序顺序（本机 StorageItem，数组元素为笔记 id）。
+  const [manualOrder, setManualOrder] = useState([]);
+  const [organizeNote, setOrganizeNote] = useState(null);
+  // 多选批量操作：管理模式下点击卡片只切换选择，不打开笔记。
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  // 跨页全选（NA-HOME-13）：true 时选择集合来自整个当前视图，不能被当前已加载页裁剪。
+  const [fullViewSelection, setFullViewSelection] = useState(false);
+  const [selectAllBusy, setSelectAllBusy] = useState(false);
+  const selectionAnchorRef = useRef(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  // NA-DATA-08：批量导出独立忙碌态，避免与收藏/归档/删除互相阻塞。
+  const [batchExporting, setBatchExporting] = useState(false);
+  const [batchTagModalVisible, setBatchTagModalVisible] = useState(false);
+  const [batchCategoryModalVisible, setBatchCategoryModalVisible] = useState(false);
   const [renameDialogVisible, setRenameDialogVisible] = useState(false);
   const [noteToRename, setNoteToRename] = useState(null);
   const [fileHistoryCache, setFileHistoryCache] = useState([]);
@@ -371,7 +574,34 @@ const HomeScreen = ({ navigation }) => {
   const [processingMessage, setProcessingMessage] = useState('');
   const [processingStage, setProcessingStage] = useState('preparing');
   const [isNavigatingQuickEntry, setIsNavigatingQuickEntry] = useState(false);
-  const homeState = isLoading ? 'loading' : validNotes.length === 0 ? 'empty' : 'ready';
+  const homeState = resolveHomeListState({
+    isLoading,
+    loadError,
+    noteCount: validNotes.length,
+  });
+  // NA-UX-11：首屏无数据加载用列表骨架；有数据时的刷新/导入不遮挡列表。
+  const showListSkeleton = shouldShowHomeListSkeleton({
+    isLoading,
+    loadError,
+    noteCount: validNotes.length,
+  });
+  // NA-ORG-12：手动排序面板的边界状态。actionNote 必须在当前已排序列表中，
+  // 上移/下移只对可见相邻项生效（置顶区由 applyPinnedFirst 保持最前）。
+  const manualSortActive = sortOption === 'manual';
+  const actionNoteKey = getNoteKey(actionNote);
+  const actionNoteIndex =
+    manualSortActive && actionNoteKey
+      ? notes.findIndex(item => getNoteKey(item) === actionNoteKey)
+      : -1;
+  const canMoveActionNoteUp =
+    actionNoteIndex > 0 &&
+    (notes[actionNoteIndex - 1].is_pinned === true) ===
+      (actionNote?.is_pinned === true);
+  const canMoveActionNoteDown =
+    actionNoteIndex >= 0 &&
+    actionNoteIndex < notes.length - 1 &&
+    (notes[actionNoteIndex + 1].is_pinned === true) ===
+      (actionNote?.is_pinned === true);
   const guardQuickNavigate = useCallback((target, params) => {
     if (isNavigatingQuickEntry) {
       return;
@@ -627,6 +857,14 @@ const HomeScreen = ({ navigation }) => {
           return sizeA - sizeB;
         });
 
+      case 'manual':
+        // 未进入手动顺序的新笔记跟随默认「最近更新」顺序，避免切到手动排序时
+        // 列表从当前视觉顺序跳到 Realm 原始顺序。
+        return sortNotesByManualOrder(
+          sortNotes(sorted, 'updated_desc'),
+          manualOrder,
+        );
+
       default:
         // 默认按最近更新和访问时间排序
         return sorted.sort((a, b) => {
@@ -645,7 +883,37 @@ const HomeScreen = ({ navigation }) => {
           return latestTimeB - latestTimeA; // 降序排列，最新的在前面
         });
     }
-  }, []);
+  }, [manualOrder]);
+
+  // NA-ORG-12：手动排序下上移/下移。只在当前可见子集内交换，跨过被筛掉的笔记；
+  // 顺序写入本机 StorageItem，保存失败只提示不回滚（下次移动会覆盖重试）。
+  const handleMoveNote = useCallback(
+    async (note, direction) => {
+      const sourceId = getNoteKey(note);
+      const visibleIds = (notes || []).map(getNoteKey).filter(Boolean);
+      if (!sourceId || visibleIds.length === 0) {
+        return;
+      }
+      const baseOrder = mergeManualOrder(manualOrder, visibleIds);
+      const nextOrder = moveManualOrderItem(
+        baseOrder,
+        sourceId,
+        direction,
+        visibleIds,
+      );
+      if (nextOrder === baseOrder) {
+        return;
+      }
+      setManualOrder(nextOrder);
+      try {
+        await saveManualOrder(nextOrder);
+      } catch (error) {
+        console.warn('保存手动排序失败:', error?.message || error);
+        showToast.error('手动顺序未保存，请重试');
+      }
+    },
+    [manualOrder, notes],
+  );
 
   // 处理排序变化
   const handleSortChange = useCallback(async (newSortOption) => {
@@ -682,6 +950,31 @@ const HomeScreen = ({ navigation }) => {
       createNew: true, // 明确标记为新建
     });
   };
+
+  // 新建空白文本笔记（NA-HOME-02）：走 notesApi 统一写路径，打开 NoteEditor。
+  // 旧「新建笔记」只打开分页手写纸张样式，文本/Markdown 笔记没有创建入口。
+  const createTextNote = useCallback(async () => {
+    if (isNavigatingQuickEntry) {
+      return;
+    }
+    setShowCreateOptions(false);
+    setIsNavigatingQuickEntry(true);
+    try {
+      const created = await createBlankTextNote();
+      if (created.note) {
+        dispatch(addNote(created.note));
+      }
+      navigation.navigate('NoteEditor', {
+        noteId: created.id,
+        title: created.title,
+      });
+    } catch (error) {
+      console.error('创建文本笔记失败:', error);
+      showToast.error(error.message || '创建文本笔记失败，请重试');
+    } finally {
+      setIsNavigatingQuickEntry(false);
+    }
+  }, [dispatch, isNavigatingQuickEntry, navigation]);
 
   // 创建新建笔记
   const createNote = () => {
@@ -735,36 +1028,25 @@ const HomeScreen = ({ navigation }) => {
     setShowNoteStyleModal(false);
   };
 
-  // 处理模板选择
+  // 处理模板选择：统一走 notesApi.createNote，模板笔记也有 owner、离线队列和上行；
+  // 模板内容是 Markdown，因此打开支持标题/自动保存的 NoteEditor，而不是 CardNote。
   const handleSelectTemplate = async (template) => {
-    if (isNavigatingQuickEntry) {return;}
+    if (isNavigatingQuickEntry || !template) {return;}
     setShowTemplatePicker(false);
-    if (!template) {return;}
 
-    // 处理模板内容中的占位符
-    let content = template.content.replace(/\{\{date\}\}/g, new Date().toLocaleDateString());
-
-    const realm = await realmService.getRealm();
-    let newNote;
-    // 写入侧打标（里程碑 5.1）：模板笔记同样产出列表预览元数据，
-    // 否则首页轻量 summary 无法渲染这条笔记的摘要（会触发未打标保护整体回退）
-    const templateNote = withLocalPreviewMetadata({
-      _id: new Realm.BSON.UUID().toHexString(),
-      title: template.title,
-      content: content,
-      created_at: new Date(),
-      updated_at: new Date(),
-      type: 'markdown', // 确保新笔记是Markdown类型
-    });
-    realm.write(() => {
-      newNote = realm.create('Note', templateNote);
-    });
-
-    if (newNote) {
-      navigation.navigate('CardNote', {
-        noteId: newNote._id,
-        title: newNote.title || '新建笔记',
+    try {
+      const created = await createNoteFromTemplate(template);
+      // notesApi 不经过 Redux，创建后先加入列表，返回首页时立刻可见。
+      if (created.note) {
+        dispatch(addNote(created.note));
+      }
+      navigation.navigate('NoteEditor', {
+        noteId: created.id,
+        title: created.title,
       });
+    } catch (error) {
+      console.error('创建模板笔记失败:', error);
+      showToast.error(error.message || '模板笔记创建失败，请重试');
     }
   };
 
@@ -1246,13 +1528,16 @@ Week 4: □□□□□□□
   }, []);
 
   const loadNotes = useCallback(async () => {
+    const loadMeasurement = startMeasurement('home.list.load');
     try {
       // 注意：setIsLoading(true) 已经在调用此方法的地方设置
       console.log('开始加载笔记...');
+      setLoadError(null);
 
       // 设置超时，确保不会一直等待API响应
+      let loadTimeoutId = null;
       const timeoutPromise = new Promise((resolve) => {
-        setTimeout(() => {
+        loadTimeoutId = setTimeout(() => {
           console.log('加载笔记超时，尝试从备份恢复');
           resolve({ success: false, timeout: true });
         }, 10000); // 10秒超时，增加超时时间
@@ -1261,10 +1546,25 @@ Week 4: □□□□□□□
       // 首先尝试从本地存储获取「轻量 summary」列表（里程碑 5.1：列表字段裁剪 + 正文延迟加载）。
       // summary 不含 content/pages/strokeData；任何异常或空结果都会自动回退到全量 getAllNotes()，
       // 因此最坏情况与改动前完全一致。
-      const offlineResponse = await Promise.race([
-        loadNotesListPayload(sortOptionRef.current),
-        timeoutPromise,
-      ]);
+      let offlineResponse;
+      try {
+        offlineResponse = await Promise.race([
+          loadNotesListPayload(
+            sortOptionRef.current,
+            listFilterRef.current,
+            categoryFilterRef.current,
+            tagFilterRef.current,
+          ),
+          timeoutPromise,
+        ]);
+      } finally {
+        // 数据先到时取消超时定时器：否则每次加载都会留下一个 10s 计时器（测试中会
+        // 在套件结束后继续打印，真机上也是无意义的常驻 timer）。
+        if (loadTimeoutId) {
+          clearTimeout(loadTimeoutId);
+          loadTimeoutId = null;
+        }
+      }
 
       // 记录本次数据的排序 / 分页状态：timeout 与各类回退分支一律视为「已取全量、无更多」
       const paginatedPayload = Boolean(offlineResponse && offlineResponse.paginated === true);
@@ -1274,6 +1574,9 @@ Week 4: □□□□□□□
       setHasMore(Boolean(offlineResponse && offlineResponse.hasMore));
       setLoadMoreError(null);
       loadedSortKeyRef.current = sortOptionRef.current;
+      loadedFilterRef.current = listFilterRef.current;
+      loadedCategoryRef.current = categoryFilterRef.current;
+      loadedTagRef.current = tagFilterRef.current;
 
       // 未打标自愈（里程碑 5.1 收尾）：检测到未打标 summary 时，本次保持全量渲染（不回归），
       // 同时触发一次后台幂等回填；updated > 0 时控制器会重载一次列表切回轻量路径。
@@ -1306,11 +1609,13 @@ Week 4: □□□□□□□
             } else {
               console.log('MongoDB中没有备份笔记，返回空数组');
               dispatch(setNotesAction([]));
+              setLoadError('加载超时，未能读取本地笔记，请重试');
             }
           } catch (mongoError) {
             console.log('从MongoDB获取备份笔记失败，但这是正常的，因为可能是新用户:', mongoError);
-            // 对于新用户，返回空数组而不是错误
+            // 超时且备份读取失败：这是失败态，不能当作「新用户空列表」静默处理。
             dispatch(setNotesAction([]));
+            setLoadError('加载超时，未能读取本地笔记，请重试');
           }
 
           setIsLoading(false);
@@ -1318,6 +1623,9 @@ Week 4: □□□□□□□
         } catch (backupError) {
           console.error('从AsyncStorage恢复备份失败:', backupError);
           dispatch(setNotesAction([]));
+          setLoadError(
+            describeError(backupError, { action: '加载笔记' }).message,
+          );
           setIsLoading(false);
           return; // 提前返回，避免重复设置 isLoading
         }
@@ -1372,13 +1680,17 @@ Week 4: □□□□□□□
       // 注意：setIsLoading(false) 会在调用此方法的 finally 块中设置
     } catch (error) {
       console.error('加载笔记失败:', error);
-      // 不显示弹窗，避免影响用户体验
       console.error('错误详情:', error);
 
-      // 加载失败时，返回空数组
-      console.log('加载失败，返回空数组');
-      dispatch(setNotesAction([]));
+      // 失败不丢已有数据：列表保持原样，由错误态/横幅提供重试入口。
+      // 旧实现在这里 setNotes([])，把加载失败伪装成空列表。
+      setLoadError(describeError(error, { action: '加载笔记' }).message);
       setIsLoading(false);
+    } finally {
+      // NA-HOME-04：记录完成时间（含提前 return 的各分支），供焦点刷新节流判断。
+      lastLoadFinishedAtRef.current = Date.now();
+      // NA-UX-17：首屏/刷新列表加载耗时；超预算只在开发环境告警，不阻断业务。
+      finishMeasurement(loadMeasurement);
     }
     // 不在这里设置 setIsLoading(false)，因为调用方会在 finally 块中设置
   }, [dispatch, startIntelligentPreload]);
@@ -1387,6 +1699,54 @@ Week 4: □□□□□□□
   useEffect(() => {
     loadNotesRef.current = loadNotes;
   }, [loadNotes]);
+
+  // NA-HOME-04：下拉刷新。复用 loadNotes 同一条路径；失败由既有错误横幅呈现。
+  const handleRefresh = useCallback(async () => {
+    if (refreshInFlightRef.current) {
+      return;
+    }
+    refreshInFlightRef.current = true;
+    setIsRefreshing(true);
+    nearBottomRef.current = false;
+    try {
+      await loadNotesRef.current?.();
+    } finally {
+      refreshInFlightRef.current = false;
+      setIsRefreshing(false);
+    }
+  }, []);
+
+  // NA-HOME-04：从其他页面/标签返回首页时刷新列表，避免在其他页面修改笔记后首页陈旧。
+  // 用 navigation.addListener('focus') 而不是 useFocusEffect：本屏是平铺 screen（非嵌套导航消费方），
+  // 且现有测试以 navigation prop 注入，addListener 已是既有的可替换契约。
+  useEffect(() => {
+    if (!navigation || typeof navigation.addListener !== 'function') {
+      return undefined;
+    }
+    const unsubscribe = navigation.addListener('focus', () => {
+      if (refreshInFlightRef.current) {
+        return;
+      }
+      if (Date.now() - lastLoadFinishedAtRef.current < FOCUS_REFRESH_MIN_INTERVAL_MS) {
+        return;
+      }
+      const reload = loadNotesRef.current;
+      if (reload) {
+        reload();
+      }
+    });
+    return typeof unsubscribe === 'function' ? unsubscribe : undefined;
+  }, [navigation]);
+
+  // 加载失败后的重试入口（NA-HOME-03）：复用同一条 loadNotes 路径。
+  const handleRetryLoad = useCallback(async () => {
+    setIsLoading(true);
+    try {
+      await loadNotesRef.current?.();
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
 
   // 首屏就绪埋点（WS-R）：数据就绪的 state 提交后（= 完成一次渲染调度）再打印一次。
   // requestAnimationFrame 保证日志落在本次渲染提交之后（真机上即首帧之后）；
@@ -1446,6 +1806,16 @@ Week 4: □□□□□□□
         } catch (sortError) {
           console.warn('加载排序偏好失败:', sortError);
           // 使用默认排序选项
+        }
+
+        // NA-ORG-12：加载本机手动排序顺序（StorageItem，不上行）
+        try {
+          const savedManualOrder = await loadManualOrder();
+          if (savedManualOrder.length > 0) {
+            setManualOrder(savedManualOrder);
+          }
+        } catch (manualOrderError) {
+          console.warn('加载手动排序失败:', manualOrderError);
         }
 
         // 初始化文件历史记录缓存
@@ -1528,17 +1898,34 @@ Week 4: □□□□□□□
     };
   }, []);
 
+  // 当前视图（全部/收藏/归档/未同步）下的 Redux 可见笔记；归档默认不出现在「全部」。
+  // 分类、标签与智能视图是叠加条件（NA-ORG-06 / NA-HOME-11 / NA-ORG-12）。
+  const visibleAllNotes = useMemo(
+    () => filterNotesBySmartView(
+      filterNotesByTag(
+        filterNotesByCategory(
+          filterNotesForView(allNotes, listFilter),
+          categoryFilter,
+        ),
+        tagFilter,
+      ),
+      smartView,
+    ),
+    [allNotes, listFilter, categoryFilter, tagFilter, smartView],
+  );
+
   // 当笔记或排序选项变化时，重新排序
   useEffect(() => {
     console.log('HomeScreen: 重新排序触发，原因:', {
-      allNotesLength: allNotes ? allNotes.length : 0,
+      allNotesLength: visibleAllNotes ? visibleAllNotes.length : 0,
       sortOption,
+      listFilter,
       isLoading,
       notesStateLoading: notesState.isLoading,
       fileHistoryCacheLength: fileHistoryCache.length,
     });
 
-    if (!allNotes || allNotes.length === 0) {
+    if (!visibleAllNotes || visibleAllNotes.length === 0) {
       console.log('HomeScreen: 没有笔记可显示，设置空数组');
       setNotes([]);
       return;
@@ -1550,17 +1937,17 @@ Week 4: □□□□□□□
       // 已加载的 summary：既能反映 Redux 的新建/删除，又不会像 sortNotes 的复合比较器
       // （含 fileHistory 的最近访问权重）那样把分页顺序打乱。
       const comparator = resolveSortComparator(policy.sort);
-      const ordered = [...allNotes].sort(comparator);
+      const ordered = [...visibleAllNotes].sort(comparator);
       console.log('HomeScreen: 按 Realm 等价排序排列已加载 summary:', ordered.length, '条');
-      setNotes(ordered);
+      setNotes(applyPinnedFirst(ordered));
       return;
     }
 
-    const sortedNotes = sortNotes(allNotes, sortOption);
+    const sortedNotes = sortNotes(visibleAllNotes, sortOption);
     console.log('HomeScreen: 排序完成，结果:', sortedNotes.length, '条笔记');
     console.log('HomeScreen: 排序后前3条:', sortedNotes.slice(0, 3).map(n => n.title || n.name));
-    setNotes(sortedNotes);
-  }, [allNotes, sortOption, isLoading, notesState.isLoading, fileHistoryCache, forceUpdate, sortNotes]);
+    setNotes(applyPinnedFirst(sortedNotes));
+  }, [visibleAllNotes, sortOption, listFilter, isLoading, notesState.isLoading, fileHistoryCache, forceUpdate, sortNotes]);
 
   // 排序偏好变化：重新加载数据源
   // - 可下推排序：重新取第一页（Realm 侧排序），并重置分页游标
@@ -1588,6 +1975,105 @@ Week 4: □□□□□□□
     }
   }, [sortOption]);
 
+  // 视图切换（全部/收藏/归档）：重置分页并重新取对应数据源
+  const isInitialFilterEffectRef = useRef(true);
+  useEffect(() => {
+    listFilterRef.current = listFilter;
+    // 切换视图时退出多选，避免把另一视图的隐藏选中项带入批量操作。
+    setSelectionMode(false);
+    setSelectedIds(prev => (prev.size > 0 ? new Set() : prev));
+
+    if (isInitialFilterEffectRef.current) {
+      isInitialFilterEffectRef.current = false;
+      return;
+    }
+    if (loadedFilterRef.current === listFilter) {
+      return;
+    }
+
+    console.log('HomeScreen: 列表视图变化，重新加载列表:', listFilter);
+    listCursorRef.current = 0;
+    nearBottomRef.current = false;
+    setHasMore(false);
+    setLoadMoreError(null);
+    const reload = loadNotesRef.current;
+    if (reload) {
+      reload();
+    }
+  }, [listFilter]);
+
+  // 标签筛选（NA-HOME-11）：与视图、分类组合；切换时同样退出多选并重新取第一页。
+  const isInitialTagEffectRef = useRef(true);
+  useEffect(() => {
+    tagFilterRef.current = tagFilter;
+    setSelectionMode(false);
+    setSelectedIds(prev => (prev.size > 0 ? new Set() : prev));
+
+    if (isInitialTagEffectRef.current) {
+      isInitialTagEffectRef.current = false;
+      loadedTagRef.current = tagFilter;
+      return;
+    }
+    if (loadedTagRef.current === tagFilter) {
+      return;
+    }
+
+    console.log('HomeScreen: 标签筛选变化，重新加载列表:', tagFilter);
+    listCursorRef.current = 0;
+    nearBottomRef.current = false;
+    setHasMore(false);
+    setLoadMoreError(null);
+    const reload = loadNotesRef.current;
+    if (reload) {
+      reload();
+    }
+  }, [tagFilter]);
+
+  // 分类页 → 首页：路由参数变化时同步筛选条件（NA-ORG-06）。
+  useEffect(() => {
+    const nextId = route?.params?.categoryId ? String(route.params.categoryId) : null;
+    if (!nextId) {
+      return;
+    }
+    setCategoryFilterName(route?.params?.categoryName || '');
+    setCategoryFilter(nextId);
+  }, [route?.params?.categoryId, route?.params?.categoryName]);
+
+  // 分类筛选变化：与视图切换一样重置分页并重新取对应数据源。
+  const isInitialCategoryEffectRef = useRef(true);
+  useEffect(() => {
+    categoryFilterRef.current = categoryFilter;
+    setSelectionMode(false);
+    setSelectedIds(prev => (prev.size > 0 ? new Set() : prev));
+
+    if (isInitialCategoryEffectRef.current) {
+      isInitialCategoryEffectRef.current = false;
+      return;
+    }
+    if (loadedCategoryRef.current === categoryFilter) {
+      return;
+    }
+
+    console.log('HomeScreen: 分类筛选变化，重新加载列表:', categoryFilter);
+    listCursorRef.current = 0;
+    nearBottomRef.current = false;
+    setHasMore(false);
+    setLoadMoreError(null);
+    const reload = loadNotesRef.current;
+    if (reload) {
+      reload();
+    }
+  }, [categoryFilter]);
+
+  const clearCategoryFilter = useCallback(() => {
+    setCategoryFilter(null);
+    setCategoryFilterName('');
+    // 清掉路由参数，避免再次从分类页进入同一分类时参数未变化、effect 不触发。
+    if (navigation && typeof navigation.setParams === 'function') {
+      navigation.setParams({ categoryId: undefined, categoryName: undefined });
+    }
+  }, [navigation]);
+
   // 列表触底 / 点击「加载更多」：仅在可下推排序且 hasMore 时追加下一页
   const handleLoadMore = useCallback(async () => {
     const policy = resolveListSortPolicy(sortOptionRef.current);
@@ -1599,12 +2085,18 @@ Week 4: □□□□□□□
     setLoadMoreError(null);
     nearBottomRef.current = false; // 加载完成后必须重新滚动到触底才会再触发，避免连续自动翻页
     const skip = listCursorRef.current;
+    const filterOptions = {
+      ...listFilterToQueryOptions(listFilterRef.current),
+      ...(categoryFilterRef.current ? { category_id: categoryFilterRef.current } : {}),
+      ...(tagFilterRef.current ? { tags: [tagFilterRef.current] } : {}),
+    };
 
     try {
       const page = await getNoteSummariesFromOfflineStorage({
         skip,
         limit: LIST_PAGE_SIZE,
         sort: policy.sort,
+        ...filterOptions,
       });
       const data = Array.isArray(page) ? page : [];
       listCursorRef.current = skip + data.length;
@@ -1635,7 +2127,7 @@ Week 4: □□□□□□□
     } catch (moreError) {
       // 失败不丢已有数据、不静默截断：保留 hasMore 并给出可重试入口
       console.warn('HomeScreen: 加载更多失败，可点击重试:', moreError);
-      setLoadMoreError((moreError && moreError.message) || '加载失败，请重试');
+      setLoadMoreError(describeError(moreError, { action: '加载更多笔记' }).message);
     } finally {
       setIsLoadingMore(false);
     }
@@ -1817,7 +2309,7 @@ Week 4: □□□□□□□
               }
 
               setIsLoading(false);
-              Alert.alert('成功', '导入PDF成功');
+              showToast.success('导入PDF成功');
               return;
             }
 
@@ -1880,8 +2372,8 @@ Week 4: □□□□□□□
             url: persistedFile.localUri,
             pdfPath: persistedFile.localUri, // 添加pdfPath字段，用于查找PDF笔记
 
-            created_at: new Date().toISOString(),
-            updated_at: new Date().toISOString(),
+            created_at: toRealmDate(),
+            updated_at: toRealmDate(),
             is_synced: false,
             is_deleted: false, // 确保笔记未被删除
             is_offline: true,
@@ -1999,7 +2491,7 @@ Week 4: □□□□□□□
             console.warn('后台刷新笔记列表失败:', err);
           });
 
-          Alert.alert('导入成功', 'Word文档已成功转换为PDF并导入，您可以在主页中查看');
+          showToast.success('Word文档已成功转换为PDF并导入，您可以在主页中查看');
           setShowProcessingProgress(false);
 
         } catch (saveError) {
@@ -2072,7 +2564,7 @@ Week 4: □□□□□□□
           setShowProcessingProgress(false);
 
           // 显示成功提示
-          Alert.alert('导入成功', 'PPT演示文稿已成功导入，您可以在主页中查看');
+          showToast.success('PPT演示文稿已成功导入，您可以在主页中查看');
         };
 
         // 错误回调
@@ -2126,72 +2618,149 @@ Week 4: □□□□□□□
     }
   };
 
-  // 导入Markdown/TXT 文件
+  // 导入一批 Markdown/TXT：逐条建笔记，读取失败回退为文件笔记并汇总提示。
+  // 多选导入与文件夹递归导入共用，避免回退/提示逻辑分叉。
+  const handleTextFilesImport = useCallback(async textFiles => {
+    const persistFileBackedNote = async file => {
+      const noteId = realmService.createObjectId();
+      const localNote = {
+        id: noteId,
+        _id: noteId,
+        title: file.name ? file.name.replace(/\.(md|markdown|txt)$/i, '') : 'Markdown/TXT',
+        content: '',
+        type: 'markdown',
+        file_type: 'markdown',
+        file_name: file.name || `document_${Date.now()}.md`,
+        file_uri: file.uri || file.fileCopyUri,
+        uri: file.uri || file.fileCopyUri,
+        path: file.uri || file.fileCopyUri,
+        file_path: file.uri || file.fileCopyUri,
+        url: file.uri || file.fileCopyUri,
+        created_at: toRealmDate(),
+        updated_at: toRealmDate(),
+        is_synced: false,
+        is_deleted: false,
+        is_offline: true,
+        imported: true,
+        preview_image: null,
+        metadata: JSON.stringify({ filePath: file.uri || file.fileCopyUri, fileSize: file.size || null, lastOpenedTime: new Date().toISOString() }),
+        tags: [],
+      };
+      const taggedLocalNote = withLocalPreviewMetadata(localNote);
+      const realm = await realmService.getRealm();
+      realm.write(() => {
+        realm.create('Note', taggedLocalNote, 'modified');
+      });
+      return taggedLocalNote;
+    };
+
+    const { created, failed, total } = await importTextFiles(textFiles);
+    created.forEach(item => {
+      if (item.note) {
+        dispatch(addNote(item.note));
+      }
+    });
+
+    let fallbackCount = 0;
+    for (const failure of failed) {
+      try {
+        const note = await persistFileBackedNote(failure.file);
+        dispatch(addNote(note));
+        fallbackCount += 1;
+      } catch (fallbackError) {
+        console.warn('Markdown/TXT 文件笔记回退失败:', failure.name, fallbackError);
+      }
+    }
+
+    if (total === 1 && created.length === 1) {
+      showToast.success(`已导入「${created[0].title}」`);
+    } else if (created.length > 0) {
+      showToast.success(`已导入 ${created.length + fallbackCount} 个文件`);
+    }
+    if (fallbackCount > 0) {
+      showToast.info(`${fallbackCount} 个文件未能读取正文，已按原文件导入`);
+    }
+    const unimported = total - created.length - fallbackCount;
+    if (unimported > 0) {
+      Alert.alert('部分文件导入失败', `${unimported} 个文件无法导入，请检查文件权限或格式后重试。`);
+    }
+  }, [dispatch]);
+
+  // 导入Markdown/TXT 文件（NA-DATA-12：多选后逐条导入、逐条汇总）
   const importMarkdown = useCallback(async () => {
+    if (importMarkdownBusyRef.current) {
+      return;
+    }
+    importMarkdownBusyRef.current = true;
     try {
       const mdTypes = Platform.select({ ios: ['net.daringfireball.markdown', types.plainText], android: ['text/markdown', 'text/plain'] });
-      let results = await DocumentPicker.pick({ type: mdTypes, allowMultiSelection: false, mode: 'import', copyTo: 'documentDirectory' });
-      const okExt = (name = '') => /\.(md|markdown|txt)$/i.test(name);
-      if (!results || results.length === 0 || !okExt(results[0]?.name || results[0]?.fileCopyUri || '')) {
-        try { results = await DocumentPicker.pick({ type: [types.allFiles], allowMultiSelection: false, mode: 'import', copyTo: 'documentDirectory' }); } catch (err) {
+      const pickOptions = { type: mdTypes, allowMultiSelection: true, mode: 'import', copyTo: 'documentDirectory' };
+      let results = await DocumentPicker.pick(pickOptions);
+      let textFiles = (results || []).filter(file => isTextImportFile(file?.name || file?.fileCopyUri || ''));
+      if (textFiles.length === 0 && (results || []).length > 0) {
+        try {
+          results = await DocumentPicker.pick({ type: [types.allFiles], allowMultiSelection: true, mode: 'import', copyTo: 'documentDirectory' });
+          textFiles = (results || []).filter(file => isTextImportFile(file?.name || file?.fileCopyUri || ''));
+        } catch (err) {
           console.error('导入Markdown文件失败:', err);
           Alert.alert('导入失败', '无法选择文件，请检查权限或重试。');
           return;
         }
       }
-      if (results && results.length > 0) {
-        const file = results[0];
-        const noteId = realmService.createObjectId();
-        const localNote = {
-          id: noteId,
-          _id: noteId,
-          title: file.name ? file.name.replace(/\.(md|markdown|txt)$/i, '') : 'Markdown/TXT',
-          content: '',
-          type: 'markdown',
-          file_type: 'markdown',
-          file_name: file.name || `document_${Date.now()}.md`,
-          file_uri: file.uri || file.fileCopyUri,
-          uri: file.uri || file.fileCopyUri,
-          path: file.uri || file.fileCopyUri,
-          file_path: file.uri || file.fileCopyUri,
-          url: file.uri || file.fileCopyUri,
-          created_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-          is_synced: false,
-          is_deleted: false, // 确保笔记未被删除
-          is_offline: true,
-          imported: true,
-          preview_image: null,
-          metadata: JSON.stringify({ filePath: file.uri || file.fileCopyUri, fileSize: file.size || null, lastOpenedTime: new Date().toISOString() }),
-          tags: [],
-        };
-        // 写入侧打标：Markdown/TXT 导入同样补列表预览元数据
-        const taggedLocalNote = withLocalPreviewMetadata(localNote);
-        try {
-          const realm = await realmService.getRealm();
-          realm.write(() => {
-            // 使用'modified'模式：如果Note已存在则更新，不存在则创建
-            realm.create('Note', taggedLocalNote, 'modified');
-          });
-          console.log('HomeScreen: Markdown文件保存成功:', { action: 'saveNote', id: localNote._id || localNote.id, type: localNote.file_type || localNote.type });
-        } catch (e) {
-          console.warn('HomeScreen: Markdown文件保存失败:', e);
+      if (textFiles.length === 0) {
+        if (!results || results.length === 0) {
+          return;
         }
-
-        // 使用addNote添加单个笔记，避免覆盖现有数据（用打标后的对象，保证 Redux 与本地库一致）
-        dispatch(addNote(taggedLocalNote));
-        console.log('HomeScreen: Markdown文件导入完成，笔记ID:', localNote._id);
-
-        // 日志已在上面的try-catch块中输出
-        Alert.alert('成功', '已添加到列表，点击即可打开预览');
+        Alert.alert('导入失败', '请选择 Markdown 或 TXT 文件。');
+        return;
       }
+
+      await handleTextFilesImport(textFiles);
     } catch (error) {
       if (error.code !== 'DOCUMENT_PICKER_CANCELED') {
         console.error('导入Markdown/TXT失败:', error);
         Alert.alert('错误', error.message || '导入失败，请稍后重试');
       }
+    } finally {
+      importMarkdownBusyRef.current = false;
     }
-  }, [dispatch]);
+  }, [handleTextFilesImport]);
+
+  // 导入文件夹（NA-DATA-12）：原生递归复制 Markdown/TXT 后走同一批处理。
+  const importMarkdownFolder = useCallback(async () => {
+    if (importMarkdownBusyRef.current) {
+      return;
+    }
+    importMarkdownBusyRef.current = true;
+    try {
+      const { folderName, files, skipped } = await pickTextFolder();
+      if (files.length === 0) {
+        Alert.alert(
+          '未找到可导入文件',
+          `文件夹「${folderName}」中没有 Markdown 或 TXT 文件。`,
+        );
+        return;
+      }
+      await handleTextFilesImport(files);
+      if (skipped > 0) {
+        showToast.info(`已跳过 ${skipped} 个非文本、过大或无法读取的文件`);
+      }
+    } catch (error) {
+      if (
+        error.code !== 'CANCELED' &&
+        error.code !== 'E_DOCUMENT_PICKER_CANCELED'
+      ) {
+        console.error('导入文件夹失败:', error);
+        Alert.alert(
+          '导入文件夹失败',
+          error.message || '无法读取文件夹，请稍后重试',
+        );
+      }
+    } finally {
+      importMarkdownBusyRef.current = false;
+    }
+  }, [handleTextFilesImport]);
+
 
 
   // 本地导入处理函数
@@ -2261,8 +2830,8 @@ Week 4: □□□□□□□
         file_path: fileUri, // 添加file_path字段作为备用
         url: fileUri, // 添加url字段作为备用
 
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: toRealmDate(),
+        updated_at: toRealmDate(),
         is_synced: false,
         is_offline: true,
         imported: true,
@@ -2323,7 +2892,7 @@ Week 4: □□□□□□□
       }
 
       setIsLoading(false);
-      Alert.alert('成功', '导入Word文档成功（本地模式）');
+      showToast.success('导入Word文档成功（本地模式）');
     } catch (error) {
       console.error('本地导入失败:', error);
       setIsLoading(false);
@@ -2332,14 +2901,19 @@ Week 4: □□□□□□□
   };
 
   // 优化的笔记项组件，使用memo避免不必要的重新渲染
-  const NoteItem = memo(({ item, index, onPress, onLongPress }) => {
+  const NoteItem = memo(({ item, index, onPress, onLongPress, selectionMode: isSelectionMode = false, selected = false, commentCount = 0 }) => {
     const renderContentPreview = () => {
       // summary 形态直接用写入侧生成的 previewText，避免为渲染预览而读取正文；
       // 老形态回退到实时剥离 markdown（行为与改动前一致）
       const previewText = getItemPreviewText(item);
       if (!previewText) {return null;}
       return (
-        <Text style={styles.noteSnippet} numberOfLines={3}>
+        <Text
+          style={styles.noteSnippet}
+          numberOfLines={3}
+          maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+          testID={`noteItem.snippet.${item._id || item.id}`}
+        >
           {previewText}
         </Text>
       );
@@ -2541,145 +3115,24 @@ Week 4: □□□□□□□
           return dateString; // 返回原始字符串
         }
 
-        // 格式化为 "YYYY/M/D HH:MM AM/PM"
+        // 格式化为 "YYYY/M/D HH:MM"（24 小时制，避免中文界面出现 AM/PM）
         const year = date.getFullYear();
         const month = date.getMonth() + 1;
         const day = date.getDate();
         const hours = date.getHours();
         const minutes = date.getMinutes();
-        const ampm = hours >= 12 ? 'PM' : 'AM';
-        const formattedHours = hours % 12 || 12;
+        const formattedHours = hours.toString().padStart(2, '0');
 
-        return `${year}/${month}/${day} ${formattedHours}:${minutes.toString().padStart(2, '0')} ${ampm}`;
+        return `${year}/${month}/${day} ${formattedHours}:${minutes.toString().padStart(2, '0')}`;
       } catch (error) {
         console.error('日期格式化错误:', error);
         return dateString; // 出错时返回原始字符串
       }
     };
 
-    // 处理文件点击（异步：轻量 summary 的正文需要按 id 延迟加载）
-    const handleFilePress = async (item) => {
-      // 记录「最近访问」（WS-T）：单字段写入 Note.last_opened_at，不 await、不阻塞导航
-      markNoteOpenedAt(item && (item._id || item.id));
-
-      // 统一提取可能的文件 uri
-      const possibleUris = [item.file_uri, item.uri, item.path, item.file_path, item.url].filter(Boolean);
-
-      // 文件类型判定（统一小写）
-      const name = (item.file_name || item.title || '').toLowerCase();
-      const uri = (possibleUris[0] || '').toLowerCase();
-      const type = (item.file_type || item.type || '').toLowerCase().trim();
-
-      const isPdf = type === 'pdf' || name.endsWith('.pdf') || uri.endsWith('.pdf');
-      const isDoc = ['doc', 'docx', 'word'].some(t => type === t) || name.endsWith('.doc') || name.endsWith('.docx') || uri.endsWith('.doc') || uri.endsWith('.docx');
-      const isPpt = ['ppt', 'pptx'].some(t => type === t) || name.endsWith('.ppt') || name.endsWith('.pptx') || uri.endsWith('.ppt') || uri.endsWith('.pptx');
-      const isMd  = ['markdown', 'txt', 'text'].some(t => type === t) || name.endsWith('.md') || name.endsWith('.markdown') || name.endsWith('.txt') || uri.endsWith('.md') || uri.endsWith('.markdown') || uri.endsWith('.txt');
-
-      const detection = {
-        fileName: item.file_name || item.title || '',
-        fileType: item.file_type || item.type || '',
-        fileUri: possibleUris[0] || null,
-        detectedType: { isPdf, isDoc, isPpt, isMd },
-      };
-      console.log('File type detection:', detection);
-
-      if (!possibleUris.length && (isPdf || isDoc || isPpt || isMd)) {
-        console.log('Routing decision:', { decision: 'invalid-file-uri', ...detection });
-        Alert.alert('文件错误', '无法打开文件，路径不存在或导入失败。请删除后重新导入。');
-        return;
-      }
-
-      if (isPdf) {
-        const params = {
-          uri: possibleUris[0],
-          title: item.title || (item.file_name ? item.file_name.split('.')[0] : '未命名PDF'),
-          noteId: item._id || item.id || `temp_${Date.now()}`,
-        };
-        console.log('Navigation params:', { screen: 'PDFViewer', params });
-        navigation.navigate('PDFViewer', params);
-        return;
-      }
-      if (isDoc) {
-        const params = {
-          uri: possibleUris[0],
-          title: item.title || (item.file_name ? item.file_name.split('.')[0] : '未命名文档'),
-          noteId: item._id || item.id || `temp_${Date.now()}`,
-          type: name.endsWith('.docx') || uri.endsWith('.docx') ? 'docx' : 'doc',
-        };
-        console.log('Navigation params:', { screen: 'DocViewer', params });
-        navigation.navigate('DocViewer', params);
-        return;
-      }
-      if (isPpt) {
-        const params = {
-          uri: possibleUris[0],
-          title: item.title || (item.file_name ? item.file_name.split('.')[0] : '演示文稿'),
-          noteId: item._id || item.id || `temp_${Date.now()}`,
-          type: 'pptx',
-        };
-        console.log('Navigation params:', { screen: 'PPTViewer', params });
-        navigation.navigate('PPTViewer', params);
-        return;
-      }
-      if (isMd) {
-        const params = {
-          uri: possibleUris[0],
-          title: item.title || (item.file_name ? item.file_name.split('.')[0] : 'Markdown'),
-          noteId: item._id || item.id || `temp_${Date.now()}`,
-        };
-        console.log('Navigation params:', { screen: 'MarkdownViewer', params });
-        navigation.navigate('MarkdownViewer', params);
-        return;
-      }
-
-      if (item.type === 'canvas') {
-        const noteId = item._id || item.id || `temp_${Date.now()}`;
-        navigation.navigate('InfiniteCanvas', { noteId, title: item.title || '无限草稿' });
-        return;
-      }
-
-      if (item.type === 'paged_note' || item.noteType === 'paged_note') {
-        const noteId = item._id || item.id || `temp_${Date.now()}`;
-        navigation.navigate('FluidPagedNote', {
-          noteId,
-          title: item.title || '新建笔记',
-          noteStyle: item.noteStyle || 'blank',
-        });
-        return;
-      }
-
-      if (item.type === 'card' || item.noteType === 'card') {
-        const noteId = item._id || item.id || `temp_${Date.now()}`;
-        // summary 形态没有 content：按 id 延迟加载正文，失败回退空串（不阻断导航）
-        const content = await resolveItemContent(item, notesApi.getById);
-        navigation.navigate('CardNote', {
-          noteId,
-          title: item.title || '新建卡片笔记',
-          content,
-        });
-        return;
-      }
-
-      // 默认情况：如果没有明确的类型，尝试根据内容判断或创建为卡片笔记
-      console.warn('未识别的笔记类型，使用默认处理:', {
-        type: item.type,
-        noteType: item.noteType,
-        file_type: item.file_type,
-      });
-
-      // 如果有内容但没有明确类型，当作卡片笔记处理
-      const noteId = item._id || item.id || `temp_${Date.now()}`;
-      // summary 形态没有 content：按 id 延迟加载正文，失败回退空串（不阻断导航）
-      const content = await resolveItemContent(item, notesApi.getById);
-      navigation.navigate('CardNote', {
-        noteId,
-        title: item.title || '笔记',
-        content,
-      });
-    };
 
 
-    // 统一使用外层计算宽度，确保横4竖3的列宽稳定
+    // 统一使用外层计算的响应式列宽，2–6 列随屏幕宽度变化
     if (item?.__placeholder) {
       return (
         <View
@@ -2702,24 +3155,155 @@ Week 4: □□□□□□□
             width: gridItemWidth,
             backgroundColor: colors.card,
           },
+          selected && {
+            borderColor: colors.primary,
+            borderWidth: 2,
+          },
         ]}
       >
         <TouchableOpacity
           style={styles.coverTouchable}
-          onPress={() => handleFilePress(item)}
+          onPress={onPress}
           onLongPress={onLongPress}
           activeOpacity={0.7}
+          testID={`noteItem.touchable.${item._id || item.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={`笔记：${item.title || item.name || '未命名笔记'}`}
+          accessibilityHint="长按打开笔记操作面板"
+          accessibilityState={isSelectionMode ? { selected } : undefined}
         >
           {renderCover()}
 
-          <Text style={[styles.noteTitle, { color: colors.text }]} numberOfLines={1}>
-            {item.title || item.name || (item.file_name ? item.file_name.split('.')[0] : '未命名笔记')}
-          </Text>
+          {isSelectionMode ? (
+            <View
+              style={[
+                styles.selectionBadge,
+                {
+                  backgroundColor: selected
+                    ? colors.primary
+                    : 'rgba(255,255,255,0.92)',
+                  borderColor: selected ? colors.primary : colors.border,
+                },
+              ]}
+              testID={`state.noteItem.selected.${selected ? 'true' : 'false'}.${item._id || item.id}`}
+            >
+              {selected ? (
+                <Icon name="checkmark" size={16} color="#FFFFFF" />
+              ) : null}
+            </View>
+          ) : null}
+
+          <View style={styles.noteTitleRow}>
+            <Text
+              style={[styles.noteTitle, { color: colors.text }]}
+              numberOfLines={1}
+              maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+            >
+              {item.title || item.name || (item.file_name ? item.file_name.split('.')[0] : '未命名笔记')}
+            </Text>
+            {item.is_favorite ? (
+              <Icon
+                name="star"
+                size={14}
+                color="#F59E0B"
+                testID={`state.noteItem.favorite.${item._id || item.id}`}
+              />
+            ) : null}
+          </View>
+
+          {renderContentPreview()}
 
           <View style={styles.noteFooter}>
-            <Text style={[styles.noteDate, { color: colors.textSecondary }]}>
-              {formatDate(item.updatedAt || item.updated_at)}
-            </Text>
+            <View style={styles.noteMetaRow}>
+              {item.is_encrypted === true ? (
+                <View
+                  style={[
+                    styles.syncBadge,
+                    {
+                      backgroundColor: item.isEncryptionLocked
+                        ? 'rgba(180,83,9,0.16)'
+                        : 'rgba(37,99,235,0.12)',
+                    },
+                  ]}
+                  testID={`state.noteItem.encrypted.${item._id || item.id}`}
+                >
+                  <Icon
+                    name={
+                      item.isEncryptionLocked
+                        ? 'lock-closed-outline'
+                        : 'lock-closed'
+                    }
+                    size={11}
+                    color={
+                      item.isEncryptionLocked
+                        ? colors.warning || '#B45309'
+                        : colors.primary
+                    }
+                  />
+                  <Text
+                    style={[
+                      styles.syncBadgeText,
+                      {
+                        color: item.isEncryptionLocked
+                          ? colors.warning || '#B45309'
+                          : colors.primary,
+                      },
+                    ]}
+                    maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+                  >
+                    {item.isEncryptionLocked ? '待解锁' : '加密'}
+                  </Text>
+                </View>
+              ) : null}
+              {item.is_synced === false ? (
+                <View
+                  style={styles.syncBadge}
+                  testID={`state.noteItem.sync.pending.${item._id || item.id}`}
+                >
+                  <Icon
+                    name="cloud-offline-outline"
+                    size={11}
+                    color={colors.warning || '#B45309'}
+                  />
+                  <Text
+                    style={[
+                      styles.syncBadgeText,
+                      { color: colors.warning || '#B45309' },
+                    ]}
+                    maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+                  >
+                    未同步
+                  </Text>
+                </View>
+              ) : null}
+              <Text
+                style={[styles.noteDate, { color: colors.textSecondary }]}
+                maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+              >
+                {formatDate(item.updatedAt || item.updated_at)}
+              </Text>
+              {commentCount > 0 ? (
+                <View
+                  style={styles.commentBadge}
+                  testID={`state.noteItem.comments.${item._id || item.id}`}
+                >
+                  <Icon
+                    name="comment"
+                    size={10}
+                    color={colors.textSecondary}
+                  />
+                  <Text
+                    style={[
+                      styles.commentBadgeText,
+                      { color: colors.textSecondary },
+                    ]}
+                    maxFontSizeMultiplier={MAX_FONT_SIZE_MULTIPLIER}
+                  >
+                    {commentCount > 99 ? '99+' : String(commentCount)}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
 
             <View style={styles.actionButtons}>
               <TouchableOpacity
@@ -2729,6 +3313,9 @@ Week 4: □□□□□□□
                 }}
                 style={[styles.actionButton, { backgroundColor: 'rgba(33, 150, 243, 0.1)' }]}
                 hitSlop={{ top: 10, right: 5, bottom: 10, left: 5 }}
+                testID={`noteItem.action.rename.${item._id || item.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`重命名笔记：${item.title || item.name || '未命名笔记'}`}
               >
                 <Icon name="create-outline" size={16} color={colors.primary} />
               </TouchableOpacity>
@@ -2740,6 +3327,9 @@ Week 4: □□□□□□□
                 }}
                 style={[styles.actionButton, { backgroundColor: 'rgba(76, 175, 80, 0.1)' }]}
                 hitSlop={{ top: 10, right: 5, bottom: 10, left: 5 }}
+                testID={`noteItem.action.export.${item._id || item.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`导出或分享笔记：${item.title || item.name || '未命名笔记'}`}
               >
                 <Icon name="share-outline" size={16} color="#4CAF50" />
               </TouchableOpacity>
@@ -2751,6 +3341,9 @@ Week 4: □□□□□□□
                 }}
                 style={[styles.actionButton, { backgroundColor: 'rgba(229, 57, 53, 0.1)' }]}
                 hitSlop={{ top: 10, right: 5, bottom: 10, left: 5 }}
+                testID={`noteItem.action.delete.${item._id || item.id}`}
+                accessibilityRole="button"
+                accessibilityLabel={`删除笔记：${item.title || item.name || '未命名笔记'}`}
               >
                 <Icon name="trash-outline" size={16} color="#E53935" />
               </TouchableOpacity>
@@ -2765,7 +3358,11 @@ Week 4: □□□□□□□
       prevProps.item?._id === nextProps.item?._id &&
       prevProps.item?.id === nextProps.item?.id &&
       prevProps.item?.title === nextProps.item?.title &&
-      prevProps.item?.updated_at === nextProps.item?.updated_at
+      prevProps.item?.updated_at === nextProps.item?.updated_at &&
+      prevProps.item?.is_favorite === nextProps.item?.is_favorite &&
+      prevProps.item?.is_archived === nextProps.item?.is_archived &&
+      prevProps.selectionMode === nextProps.selectionMode &&
+      prevProps.selected === nextProps.selected
     );
   });
 
@@ -2849,7 +3446,7 @@ Week 4: □□□□□□□
       const updatedNote = {
         ...baseNote,
         title: newTitle,
-        updated_at: new Date().toISOString(),
+        updated_at: new Date(),
       };
 
       // 确保笔记同时有id和_id字段
@@ -2891,8 +3488,18 @@ Week 4: □□□□□□□
               // 静默处理，不打扰用户
             })
             .catch(error => {
-              console.error('后台更新数据库失败，但UI已更新:', error);
-              // 静默处理，不打扰用户
+              console.error('后台更新数据库失败，回滚标题:', error);
+              // AUD-A-013：重命名不能只改 UI。落库失败时回滚列表并明确提示，
+              // 否则重启后标题会神秘恢复旧值。
+              dispatch(updateNote({
+                id: noteId,
+                noteData: baseNote,
+              }));
+              setNotes(prevNotes => prevNotes.map(item => {
+                const itemId = item._id || item.id;
+                return itemId === noteId ? baseNote : item;
+              }));
+              Alert.alert('重命名失败', '标题未能保存，请检查存储空间后重试');
             });
         }, 100); // 稍微延迟以确保UI更新优先
       });
@@ -2906,6 +3513,21 @@ Week 4: □□□□□□□
     }
   };
 
+  // 处理文本笔记打印（NA-DATA-11）：按 id 延迟加载正文，再交系统打印面板；
+  // Android 可在面板内「另存为 PDF」，iOS 走 AirPrint/系统分享。
+  const handlePrintNote = async note => {
+    if (!note) {
+      return;
+    }
+    try {
+      const content = await resolveItemContent(note, notesApi.getById);
+      await printNote(note, content);
+    } catch (error) {
+      console.error('打印笔记失败:', error);
+      Alert.alert('打印失败', error?.message || '请稍后重试');
+    }
+  };
+
   // 处理笔记导出/分享
   const handleExportNote = (note) => {
     Alert.alert(
@@ -2916,27 +3538,53 @@ Week 4: □□□□□□□
           text: '导出到设备',
           onPress: async () => {
             try {
-              // 根据笔记类型执行不同的导出操作
+              // 文件类型笔记直接复制原文件
               if (note.file_uri) {
-                // 如果是文件类型的笔记，直接导出文件
                 const RNFS = require('react-native-fs');
                 const fileName = note.title || '导出文件';
                 const destPath = `${RNFS.DownloadDirectoryPath}/${fileName}${getFileExtension(note.file_uri)}`;
 
                 await RNFS.copyFile(note.file_uri, destPath);
-                Alert.alert('成功', `文件已导出到: ${destPath}`);
-              } else {
-                // 如果是文本笔记，导出为TXT文件
-                const RNFS = require('react-native-fs');
-                const fileName = `${note.title || '笔记'}.txt`;
-                const destPath = `${RNFS.DownloadDirectoryPath}/${fileName}`;
-
-                // 导出前按 id 延迟加载正文：summary 形态没有 content，
-                // 失败回退空串，绝不阻断导出流程（里程碑 5.1）
-                const content = await resolveItemContent(note, notesApi.getById);
-                await RNFS.writeFile(destPath, content, 'utf8');
-                Alert.alert('成功', `笔记已导出到: ${destPath}`);
+                showToast.success(`文件已导出到: ${destPath}`);
+                return;
               }
+
+              const exportTextNote = async (format) => {
+                try {
+                  const RNFS = require('react-native-fs');
+                  const fileName = buildExportFileName(note, format);
+                  const destPath = `${RNFS.DownloadDirectoryPath}/${fileName}`;
+                  // 导出前按 id 延迟加载正文：summary 形态没有 content，
+                  // 失败回退空串，绝不阻断导出流程（里程碑 5.1）
+                  const rawContent = await resolveItemContent(note, notesApi.getById);
+                  const content = formatNoteContent(note, rawContent, format);
+                  await RNFS.writeFile(destPath, content, 'utf8');
+                  showToast.success(`笔记已导出到: ${destPath}`);
+                } catch (error) {
+                  console.error('导出笔记失败:', error);
+                  Alert.alert('错误', '导出失败，请稍后重试');
+                }
+              };
+
+              Alert.alert('导出格式', '选择文件格式', [
+                {
+                  text: 'Markdown (.md)',
+                  onPress: () => exportTextNote('md'),
+                },
+                {
+                  text: '纯文本 (.txt)',
+                  onPress: () => exportTextNote('txt'),
+                },
+                {
+                  // NA-DATA-07：导出服务早已支持 HTML，这里补上入口。
+                  text: '网页 (.html)',
+                  onPress: () => exportTextNote('html'),
+                },
+                {
+                  text: '取消',
+                  style: 'cancel',
+                },
+              ]);
             } catch (error) {
               console.error('导出笔记失败:', error);
               Alert.alert('错误', '导出失败，请稍后重试');
@@ -2945,9 +3593,28 @@ Week 4: □□□□□□□
         },
         {
           text: '分享',
-          onPress: () => {
-            // 分享功能可以在这里实现
-            Alert.alert('提示', '分享功能即将推出');
+          onPress: async () => {
+            // AUD-A-013：不再提示「即将推出」，文本/文件笔记都走系统分享面板。
+            try {
+              const RNShare = require('react-native-share').default;
+              if (note.file_uri) {
+                await RNShare.open({
+                  title: note.title || '分享文件',
+                  url: note.file_uri,
+                  failOnCancel: false,
+                });
+                return;
+              }
+              const content = await resolveItemContent(note, notesApi.getById);
+              await RNShare.open({
+                title: note.title || '分享笔记',
+                message: `${note.title || '笔记'}\n\n${content || ''}`,
+                failOnCancel: false,
+              });
+            } catch (error) {
+              console.error('分享笔记失败:', error);
+              Alert.alert('分享失败', error.message || '请稍后重试');
+            }
           },
         },
         {
@@ -2992,7 +3659,7 @@ Week 4: □□□□□□□
 
       Alert.alert(
         '确认删除',
-        '确定要删除这个笔记吗？此操作无法撤销。',
+        '笔记将移到「最近删除」，可在那里恢复或彻底删除。',
         [
           {
             text: '取消',
@@ -3003,29 +3670,19 @@ Week 4: □□□□□□□
             style: 'destructive',
             onPress: async () => {
               try {
-                // 1. 立即更新UI，提供快速响应
-                dispatch(deleteNote(id));
-                const updatedNotes = notes.filter(note => {
-                  const noteId = note._id || note.id;
-                  return noteId !== id;
-                });
-                setNotes(updatedNotes);
-
-                // 2. 在后台执行API删除
-                setTimeout(async () => {
-                  try {
-                    await notesApi.deleteNote(id);
-                    console.log('笔记已从后台删除:', id);
-                  } catch (deleteError) {
-                    console.warn('后台删除失败，但UI已更新:', deleteError);
-                    // 如果后台删除失败，可以考虑回滚UI状态
-                    // 但为了用户体验，这里选择静默处理
-                  }
-                }, 0);
-
-              } catch (error) {
-                console.error('删除笔记失败:', error);
-                Alert.alert('错误', '删除失败: ' + (error.message || '未知错误'));
+                // NA-UX-14：破坏性操作确认后给一次警告触觉。
+                warningFeedback();
+                // 只走 Redux thunk：它内部已经调用 notesApi.deleteNote（本地软删 +
+                // 入离线队列 + 服务端删除）。以前这里再调用一次 API，失败还被静默吞掉。
+                await dispatch(deleteNote(id)).unwrap();
+                setNotes(previous =>
+                  previous.filter(note => String(note._id || note.id) !== id),
+                );
+                showToast.success('笔记已移到最近删除');
+              } catch (deleteError) {
+                showToast.error(
+                  (deleteError && deleteError.message) || '删除笔记失败，请重试',
+                );
               }
             },
           },
@@ -3037,8 +3694,671 @@ Week 4: □□□□□□□
     }
   };
 
+  // 收藏 / 归档 / 置顶：统一走 notesApi.updateNote（经 updateNote thunk 同步 Redux 实体），
+  // 再即时更新首页本地列表；若更新后不再属于当前视图（如取消收藏）则移除。
+  const handleToggleNoteFlag = async (note, field) => {
+    const noteId = note && (note._id || note.id);
+    if (!noteId) {
+      showToast.error('操作失败：笔记 ID 无效');
+      return;
+    }
+
+    setActionNote(null);
+    const nextValue = note[field] !== true;
+
+    try {
+      const action = await dispatch(
+        updateNote({ id: noteId, noteData: { [field]: nextValue } }),
+      );
+      if (!action || action.meta?.requestStatus === 'rejected') {
+        throw new Error(
+          (action && action.payload) || '笔记状态更新失败，请重试',
+        );
+      }
+
+      setNotes(prev =>
+        applyNoteFlagToList(prev, noteId, field, nextValue, listFilterRef.current),
+      );
+
+      showToast.success(
+        nextValue
+          ? `已${batchFlagLabel(field, true)}笔记`
+          : `已${batchFlagLabel(field, false)}`,
+      );
+    } catch (error) {
+      console.error('更新笔记状态失败:', error);
+      showToast.error(error.message || '操作失败，请重试');
+    }
+  };
+
+  const handleToggleFavorite = note =>
+    handleToggleNoteFlag(note, 'is_favorite');
+  const handleToggleArchive = note => handleToggleNoteFlag(note, 'is_archived');
+  const handleTogglePin = note => handleToggleNoteFlag(note, 'is_pinned');
+
+  // 长按「标签与分类」：摘要里没有 is_public / 完整标签列表，先按 id 读取 Realm 原文，
+  // 避免保存时把公开状态或标签覆盖成默认值。
+  const handleOrganizeNote = async note => {
+    const noteId = note && (note._id || note.id);
+    if (!noteId) {
+      showToast.error('操作失败：笔记 ID 无效');
+      return;
+    }
+    setActionNote(null);
+    try {
+      const realm = await realmService.getRealm();
+      const fresh = realm.objectForPrimaryKey('Note', String(noteId));
+      if (!fresh) {
+        showToast.error('笔记不存在或已被删除');
+        return;
+      }
+      setOrganizeNote({
+        _id: fresh._id || noteId,
+        title: fresh.title || note.title || '',
+        tags: Array.from(fresh.tags || []),
+        category_id: fresh.category_id || null,
+        is_public: fresh.is_public === true,
+        is_encrypted: fresh.is_encrypted === true,
+      });
+    } catch (error) {
+      console.error('读取笔记组织信息失败:', error);
+      showToast.error('读取笔记信息失败，请重试');
+    }
+  };
+
+  // 长按「创建副本」：摘要不含正文，必须按 id 读取完整笔记；只复制正文型笔记。
+  const handleDuplicateNote = async note => {
+    const noteId = note && (note._id || note.id);
+    if (!noteId) {
+      showToast.error('复制失败：笔记 ID 无效');
+      return;
+    }
+    setActionNote(null);
+    try {
+      const realm = await realmService.getRealm();
+      const source = realm.objectForPrimaryKey('Note', String(noteId));
+      if (!source) {
+        showToast.error('笔记不存在或已被删除');
+        return;
+      }
+      const created = await duplicateTextNote(source);
+      if (created.note) {
+        dispatch(addNote(created.note));
+      }
+      showToast.success(`已创建「${created.title}」`);
+      if (loadNotesRef.current) {
+        await loadNotesRef.current();
+      }
+    } catch (error) {
+      console.error('复制笔记失败:', error);
+      showToast.error(error.message || '复制笔记失败，请重试');
+    }
+  };
+
+  // 长按「查看信息」：只读展示，不触发任何写入。
+  const handleShowNoteInfo = note => {
+    setActionNote(null);
+    const noteId = note && (note._id || note.id);
+    const formatTime = value => {
+      if (!value) {
+        return '未知';
+      }
+      const date = value instanceof Date ? value : new Date(value);
+      return Number.isNaN(date.getTime()) ? '未知' : date.toLocaleString('zh-CN');
+    };
+    const noteType = note?.type || note?.noteType || note?.note_type || 'text';
+    const syncText =
+      note?.is_synced === false
+        ? `仅本地${note?.syncStatus === 'pending' ? '（待同步）' : ''}`
+        : '已同步';
+    Alert.alert(
+      '笔记信息',
+      [
+        `标题：${note?.title || '未命名笔记'}`,
+        `类型：${noteType}`,
+        `创建：${formatTime(note?.created_at || note?.createdAt)}`,
+        `更新：${formatTime(note?.updated_at || note?.updatedAt)}`,
+        `状态：${syncText}`,
+        `ID：${noteId || '未知'}`,
+      ].join('\n'),
+    );
+  };
+
+  const exitSelectionMode = useCallback(() => {
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setFullViewSelection(false);
+    selectionAnchorRef.current = null;
+  }, []);
+
+  const enterSelectionMode = useCallback(() => {
+    setActionNote(null);
+    setSelectionMode(true);
+    setSelectedIds(new Set());
+    setFullViewSelection(false);
+    selectionAnchorRef.current = null;
+  }, []);
+
+  const handleToggleSelect = useCallback(noteId => {
+    const id = String(noteId);
+    // 点击即更新连选锚点；长按另一张卡片时从锚点到目标整段选中。
+    selectionAnchorRef.current = id;
+    setSelectedIds(prev => toggleSelectedId(prev, noteId));
+  }, []);
+
+  // 首尾连选（NA-HOME-13）：长按卡片时把锚点到目标之间整段并入选择。
+  const handleRangeSelect = useCallback(
+    noteId => {
+      const id = String(noteId);
+      const anchor = selectionAnchorRef.current;
+      if (!anchor) {
+        selectionAnchorRef.current = id;
+        setSelectedIds(prev => new Set(prev).add(id));
+        return;
+      }
+      const range = selectRangeIds(notes, anchor, id);
+      if (range.size === 0) {
+        // 目标或锚点已不在当前已加载页时退化为「只选中目标」，不做出错误区间。
+        selectionAnchorRef.current = id;
+        setSelectedIds(prev => new Set(prev).add(id));
+        return;
+      }
+      setSelectedIds(prev => {
+        const next = new Set(prev);
+        range.forEach(rangeId => next.add(rangeId));
+        return next;
+      });
+      selectionAnchorRef.current = id;
+    },
+    [notes],
+  );
+
+  const handleSelectAll = useCallback(() => {
+    setFullViewSelection(false);
+    setSelectedIds(selectAllIds(notes));
+  }, [notes]);
+
+  // 全选整个当前视图（跨页，NA-HOME-13）：按当前视图/分类/标签重新查询全部 id。
+  const handleSelectAllInView = useCallback(async () => {
+    if (selectAllBusy || batchBusy) {
+      return;
+    }
+    setSelectAllBusy(true);
+    try {
+      const all = await getNoteSummariesFromOfflineStorage({
+        ...listFilterToQueryOptions(listFilterRef.current),
+        ...(categoryFilterRef.current
+          ? { category_id: categoryFilterRef.current }
+          : {}),
+        ...(tagFilterRef.current ? { tags: [tagFilterRef.current] } : {}),
+      });
+      const ids = collectSelectableIds(all);
+      if (ids.size === 0) {
+        showToast.info('当前视图没有可选择的笔记');
+        return;
+      }
+      setFullViewSelection(true);
+      setSelectedIds(ids);
+      showToast.success(`已选择当前视图 ${ids.size} 条笔记`);
+    } catch (error) {
+      console.error('全选当前视图失败:', error);
+      showToast.error(error.message || '全选失败，请重试');
+    } finally {
+      setSelectAllBusy(false);
+    }
+  }, [batchBusy, selectAllBusy]);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setFullViewSelection(false);
+    selectionAnchorRef.current = null;
+  }, []);
+
+  // 列表数据变化后只保留仍在当前列表中的选择，避免批量操作命中已删除/已移出视图的笔记。
+  // 跨页全选时不能按已加载页裁剪，否则未加载页的选择会被清掉。
+  useEffect(() => {
+    if (!selectionMode || fullViewSelection) {
+      return;
+    }
+    setSelectedIds(prev => {
+      const next = pruneSelectedIds(prev, notes);
+      const prevList = listSelectedIds(prev);
+      const nextList = listSelectedIds(next);
+      if (
+        prevList.length === nextList.length &&
+        nextList.every(id => prev.has(id))
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, [notes, selectionMode, fullViewSelection]);
+
+  const handleBatchFlag = useCallback(
+    async field => {
+      const ids = listSelectedIds(selectedIds);
+      if (ids.length === 0 || batchBusy) {
+        return;
+      }
+
+      // NA-HOME-12：双向语义——选中项全部已置位时批量取消，否则统一置位。
+      // 跨页全选只能确认「已加载页」的置位状态，为安全起见一律置位，不做批量取消。
+      const targetValue = fullViewSelection
+        ? true
+        : resolveBatchFlagTarget(notes, ids, field);
+      const label = batchFlagLabel(field, targetValue);
+
+      setBatchBusy(true);
+      try {
+        const results = await Promise.all(
+          ids.map(id =>
+            dispatch(
+              updateNote({ id, noteData: { [field]: targetValue } }),
+            ),
+          ),
+        );
+        // 只把成功的 id 应用到本地列表；失败项保持原值，不再「先改后报错」。
+        const { succeeded, failed } = splitBatchFlagResults(ids, results);
+
+        if (succeeded.length > 0) {
+          setNotes(prev =>
+            succeeded.reduce(
+              (list, id) =>
+                applyNoteFlagToList(
+                  list,
+                  id,
+                  field,
+                  targetValue,
+                  listFilterRef.current,
+                ),
+              prev,
+            ),
+          );
+        }
+
+        if (failed.length > 0) {
+          showToast.error(`${label}完成，${failed.length} 条失败，请重试`);
+        } else {
+          showToast.success(`已${label} ${ids.length} 条笔记`);
+        }
+        // NA-UX-14：有成功项就给一次轻触反馈；全部失败只提示，不振动。
+        if (succeeded.length > 0) {
+          lightFeedback();
+        }
+        // 全部失败时保留选择，方便用户直接重试；有成功项时退出批量模式。
+        if (succeeded.length > 0) {
+          exitSelectionMode();
+        }
+      } catch (error) {
+        console.error('批量更新笔记状态失败:', error);
+        showToast.error(error.message || '批量操作失败，请重试');
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, dispatch, exitSelectionMode, fullViewSelection, notes, selectedIds],
+  );
+
+  // 批量标签（NA-HOME-19）：追加保留每条笔记原有标签，移除只删所选标签；
+  // 与批量收藏一样逐条走 updateNote，失败项不回写本地列表。
+  const handleBatchTags = useCallback(
+    async ({ tagNames, mode }) => {
+      const ids = listSelectedIds(selectedIds);
+      const tagsToApply = Array.from(
+        new Set(
+          (Array.isArray(tagNames) ? tagNames : [])
+            .map(name => String(name == null ? '' : name).trim())
+            .filter(Boolean),
+        ),
+      );
+      if (ids.length === 0 || tagsToApply.length === 0 || batchBusy) {
+        return;
+      }
+
+      const targets = new Map(
+        notes.map(note => [String(note._id || note.id), note]),
+      );
+      // 跨页选择时摘要可能不在当前页；按 id 读取 Realm 原文，避免把未加载笔记的原有标签清空。
+      try {
+        const realm = await realmService.getRealm();
+        ids.forEach(id => {
+          const fresh = realm.objectForPrimaryKey('Note', String(id));
+          if (fresh) {
+            targets.set(String(id), {
+              tags: Array.from(fresh.tags || []),
+            });
+          }
+        });
+      } catch (realmError) {
+        console.warn('批量标签读取笔记失败，回退已加载摘要:', realmError);
+      }
+      const applyTags = currentTags => {
+        const existing = Array.from(currentTags || [])
+          .map(name => String(name == null ? '' : name).trim())
+          .filter(Boolean);
+        if (mode === 'remove') {
+          return existing.filter(name => !tagsToApply.includes(name));
+        }
+        return Array.from(new Set([...existing, ...tagsToApply]));
+      };
+
+      setBatchTagModalVisible(false);
+      setBatchBusy(true);
+      try {
+        const results = await Promise.all(
+          ids.map(id => {
+            const target = targets.get(String(id));
+            return dispatch(
+              updateNote({
+                id,
+                noteData: { tags: applyTags(target && target.tags) },
+              }),
+            );
+          }),
+        );
+        const succeededIds = new Set(
+          ids.filter(
+            (id, index) =>
+              results[index] && results[index].meta?.requestStatus !== 'rejected',
+          ),
+        );
+        setNotes(prev =>
+          prev.map(note => {
+            const noteId = String(note._id || note.id);
+            return succeededIds.has(noteId)
+              ? { ...note, tags: applyTags(note.tags) }
+              : note;
+          }),
+        );
+
+        const failed = ids.length - succeededIds.size;
+        const verb = mode === 'remove' ? '移除' : '添加';
+        if (failed > 0) {
+          showToast.error(
+            `${verb}标签完成，${failed} 条失败，请重试`,
+          );
+        } else {
+          showToast.success(
+            `已为 ${ids.length} 条笔记${verb}标签「${tagsToApply.join('、')}」`,
+          );
+        }
+        if (succeededIds.size > 0) {
+          exitSelectionMode();
+        }
+      } catch (error) {
+        console.error('批量更新标签失败:', error);
+        showToast.error(error.message || '批量标签操作失败，请重试');
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, dispatch, exitSelectionMode, notes, selectedIds],
+  );
+
+  // 批量移动分类（NA-ORG-13）：统一写 category_id；选「无分类」时显式写 null，
+  // noteUplink 会把 null 上行，避免下次同步把旧分类写回来。
+  const handleBatchCategories = useCallback(
+    async ({ categoryId, categoryName }) => {
+      const ids = listSelectedIds(selectedIds);
+      const nextCategoryId =
+        categoryId == null || String(categoryId) === '' ? null : String(categoryId);
+      if (ids.length === 0 || batchBusy) {
+        return;
+      }
+
+      setBatchCategoryModalVisible(false);
+      setBatchBusy(true);
+      try {
+        const results = await Promise.all(
+          ids.map(id =>
+            dispatch(
+              updateNote({
+                id,
+                noteData: { category_id: nextCategoryId },
+              }),
+            ),
+          ),
+        );
+        const succeededIds = new Set(
+          ids.filter(
+            (id, index) =>
+              results[index] && results[index].meta?.requestStatus !== 'rejected',
+          ),
+        );
+        setNotes(prev =>
+          prev.map(note => {
+            const noteId = String(note._id || note.id);
+            return succeededIds.has(noteId)
+              ? { ...note, category_id: nextCategoryId }
+              : note;
+          }),
+        );
+
+        const failed = ids.length - succeededIds.size;
+        if (failed > 0) {
+          showToast.error(`移动分类完成，${failed} 条失败，请重试`);
+        } else if (nextCategoryId) {
+          showToast.success(
+            `已将 ${ids.length} 条笔记移动到「${categoryName || '分类'}」`,
+          );
+        } else {
+          showToast.success(`已将 ${ids.length} 条笔记移出分类`);
+        }
+        if (succeededIds.size > 0) {
+          lightFeedback();
+          exitSelectionMode();
+        }
+      } catch (error) {
+        console.error('批量移动分类失败:', error);
+        showToast.error(error.message || '批量移动分类失败，请重试');
+      } finally {
+        setBatchBusy(false);
+      }
+    },
+    [batchBusy, dispatch, exitSelectionMode, selectedIds],
+  );
+
+  const handleBatchDelete = useCallback(() => {
+    const ids = listSelectedIds(selectedIds);
+    if (ids.length === 0 || batchBusy) {
+      return;
+    }
+
+    Alert.alert(
+      '删除笔记',
+      `确定删除选中的 ${ids.length} 条笔记吗？可在「最近删除」中恢复。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '删除',
+          style: 'destructive',
+          onPress: async () => {
+            setBatchBusy(true);
+            try {
+              const results = await Promise.all(
+                ids.map(id => dispatch(deleteNote(id))),
+              );
+              const failed = results.filter(
+                action =>
+                  !action || action.meta?.requestStatus === 'rejected',
+              ).length;
+              if (failed > 0) {
+                showToast.error(`删除完成，${failed} 条失败，请重试`);
+              } else {
+                showToast.success(`已将 ${ids.length} 条笔记移到最近删除`);
+              }
+            } catch (error) {
+              console.error('批量删除笔记失败:', error);
+              showToast.error(error.message || '批量删除失败，请重试');
+            } finally {
+              setBatchBusy(false);
+              exitSelectionMode();
+            }
+          },
+        },
+      ],
+    );
+  }, [batchBusy, dispatch, exitSelectionMode, selectedIds]);
+
+  // NA-DATA-08：批量导出为 ZIP。正文按 id 从本地延迟读取，离线也能导出；
+  // 单条失败不阻断其余笔记，汇总后提示失败数量。
+  const handleBatchExport = useCallback(() => {
+    const ids = listSelectedIds(selectedIds);
+    if (ids.length === 0 || batchBusy || batchExporting) {
+      return;
+    }
+    const noteById = new Map(
+      (notes || []).map(note => [getNoteIdentity(note), note]),
+    );
+    const selectedNotes = ids
+      .map(id => noteById.get(id))
+      .filter(Boolean);
+    if (selectedNotes.length === 0) {
+      Alert.alert('无法导出', '未找到选中的笔记，请刷新列表后重试');
+      return;
+    }
+
+    const runExport = async format => {
+      setBatchExporting(true);
+      try {
+        const result = await exportNotesAsZip(selectedNotes, {
+          format,
+          resolveContent: note => resolveItemContent(note, notesApi.getById),
+        });
+        try {
+          const RNShare = require('react-native-share').default;
+          await RNShare.open({
+            title: '导出笔记',
+            url: `file://${result.path}`,
+            type: 'application/zip',
+            failOnCancel: false,
+          });
+          showToast.success(`已导出 ${result.count} 条笔记`);
+        } catch (shareError) {
+          // 系统分享不可用时仍告知落盘路径，避免用户以为导出失败。
+          showToast.info(`已导出 ${result.count} 条笔记到 ${result.path}`);
+        }
+        if (result.failed.length > 0) {
+          Alert.alert(
+            '部分导出失败',
+            `${result.failed.length} 条笔记读取正文失败，未打包进 ZIP。`,
+          );
+        }
+      } catch (error) {
+        console.error('批量导出失败:', error);
+        Alert.alert('导出失败', error?.message || '请稍后重试');
+      } finally {
+        setBatchExporting(false);
+      }
+    };
+
+    Alert.alert('批量导出', `已选 ${selectedNotes.length} 条笔记`, [
+      {text: 'Markdown (.md)', onPress: () => runExport('md')},
+      {text: '纯文本 (.txt)', onPress: () => runExport('txt')},
+      {text: '网页 (.html)', onPress: () => runExport('html')},
+      {text: '取消', style: 'cancel'},
+    ]);
+  }, [batchBusy, batchExporting, notes, selectedIds]);
+
   // 渲染空状态的欢迎界面
-  const renderEmptyState = () => (
+  const renderEmptyState = () => {
+    if (smartView || tagFilter || categoryFilter) {
+      const smartViewLabel = smartView
+        ? (NOTE_SMART_VIEWS.find(view => view.id === smartView) || {}).label
+        : '';
+      const conditions = [];
+      if (smartViewLabel) {
+        conditions.push(`智能视图「${smartViewLabel}」`);
+      }
+      if (tagFilter) {
+        conditions.push(`标签「${tagFilter}」`);
+      }
+      if (categoryFilter) {
+        conditions.push('当前分类');
+      }
+      return (
+        <View
+          style={[styles.emptyContainer, { backgroundColor: colors.background }]}
+          testID="state.home.emptyFilter.combined"
+        >
+          <Icon name="filter-list" size={72} color={colors.primary} />
+          <Text style={[styles.emptyTitle, { color: colors.text }]}>
+            没有符合条件的笔记
+          </Text>
+          <Text style={[styles.emptySubtitle, { color: colors.textSecondary }]}>
+            {`${conditions.join(' 与 ')}下没有笔记。`}
+          </Text>
+          <TouchableOpacity
+            style={[styles.loadErrorRetryButton, { backgroundColor: colors.primary }]}
+            onPress={() => {
+              setSmartView(null);
+              setTagFilter(null);
+              clearCategoryFilter();
+            }}
+            accessibilityRole="button"
+            accessibilityLabel="清除筛选条件"
+            testID="action.home.clearFilters"
+          >
+            <Text style={[styles.loadErrorRetryText, { color: colors.onPrimary || '#FFFFFF' }]}>
+              清除筛选
+            </Text>
+          </TouchableOpacity>
+        </View>
+      );
+    }
+
+    if (listFilter === 'favorite') {
+      return (
+        <View
+          style={[styles.emptyContainer, { backgroundColor: colors.background }]}
+          testID="state.home.emptyFilter.favorite"
+        >
+          <Icon name="star-outline" size={72} color="#F59E0B" />
+          <Text style={[styles.emptyTitle, { color: colors.text }]}>
+            还没有收藏的笔记
+          </Text>
+          <Text style={[styles.emptySubtitle, { color: colors.textSecondary }]}>
+            长按任意笔记卡片，选择「收藏」即可在这里找到它。
+          </Text>
+        </View>
+      );
+    }
+
+    if (listFilter === 'archived') {
+      return (
+        <View
+          style={[styles.emptyContainer, { backgroundColor: colors.background }]}
+          testID="state.home.emptyFilter.archived"
+        >
+          <Icon name="archive-outline" size={72} color={colors.primary} />
+          <Text style={[styles.emptyTitle, { color: colors.text }]}>
+            还没有归档的笔记
+          </Text>
+          <Text style={[styles.emptySubtitle, { color: colors.textSecondary }]}>
+            长按任意笔记卡片，选择「归档」即可把它收进这里。
+          </Text>
+        </View>
+      );
+    }
+
+    if (listFilter === 'unsynced') {
+      return (
+        <View
+          style={[styles.emptyContainer, { backgroundColor: colors.background }]}
+          testID="state.home.emptyFilter.unsynced"
+        >
+          <Icon name="cloud-done-outline" size={72} color={colors.primary} />
+          <Text style={[styles.emptyTitle, { color: colors.text }]}>
+            没有待同步的笔记
+          </Text>
+          <Text style={[styles.emptySubtitle, { color: colors.textSecondary }]}>
+            当前未归档的笔记都已同步。离线新建或修改的笔记会出现在这里。
+          </Text>
+        </View>
+      );
+    }
+
+    return (
     <View style={[styles.emptyContainer, { backgroundColor: colors.background }]}>
       <Icon name="document-text-outline" size={80} color={colors.primary} />
       <Text style={[styles.emptyTitle, { color: colors.text }]}>欢迎使用零屿笔记</Text>
@@ -3058,6 +4378,9 @@ Week 4: □□□□□□□
           style={[styles.aiAssistantButton, { backgroundColor: colors.secondary || '#388E3C' }]}
           onPress={() => guardQuickNavigate('AIAssistant')}
           disabled={isNavigatingQuickEntry}
+          accessibilityRole="button"
+          accessibilityLabel="体验 AI 助手"
+          accessibilityState={{ disabled: isNavigatingQuickEntry }}
           testID="entry.ai"
         >
           <Text style={[styles.aiAssistantButtonText, { color: colors.onSecondary || '#FFFFFF' }]}>立即体验</Text>
@@ -3077,6 +4400,9 @@ Week 4: □□□□□□□
           style={[styles.aiAssistantButton, { backgroundColor: colors.secondary || '#388E3C' }]}
           onPress={() => guardQuickNavigate('KnowledgeGraph')}
           disabled={isNavigatingQuickEntry}
+          accessibilityRole="button"
+          accessibilityLabel="查看知识图谱"
+          accessibilityState={{ disabled: isNavigatingQuickEntry }}
           testID="entry.knowledgeGraph.home"
         >
           <Text style={[styles.aiAssistantButtonText, { color: colors.onSecondary || '#FFFFFF' }]}>查看图谱</Text>
@@ -3084,11 +4410,44 @@ Week 4: □□□□□□□
         </TouchableOpacity>
       </View>
     </View>
+    );
+  };
+
+  // 加载失败整页错误态（NA-HOME-03）：与「还没有笔记」空态明确区分。
+  const renderLoadErrorState = () => (
+    <View
+      style={[styles.emptyContainer, { backgroundColor: colors.background }]}
+      testID="state.home.loadError"
+    >
+      <Icon name="cloud-offline-outline" size={72} color={colors.error || '#DC2626'} />
+      <Text style={[styles.emptyTitle, { color: colors.text }]}>笔记加载失败</Text>
+      <Text
+        style={[styles.emptySubtitle, { color: colors.textSecondary }]}
+        testID="state.home.loadError.message"
+      >
+        {loadError}
+      </Text>
+      <TouchableOpacity
+        style={[styles.loadErrorRetryButton, { backgroundColor: colors.primary }]}
+        onPress={handleRetryLoad}
+        accessibilityRole="button"
+        accessibilityLabel="重试加载笔记"
+        testID="action.home.retryLoad"
+      >
+        <Icon name="refresh" size={18} color={colors.onPrimary || '#FFFFFF'} />
+        <Text style={[styles.loadErrorRetryText, { color: colors.onPrimary || '#FFFFFF' }]}>
+          重试
+        </Text>
+      </TouchableOpacity>
+    </View>
   );
 
   // 渲染加载指示器
   const renderLoader = () => {
-    if (isLoading) {
+    // NA-UX-11：首屏无数据加载由列表骨架承担（见下方 skeleton 分支），
+    // 不再叠加全屏遮罩转圈；仅「已有列表数据时的刷新/导入」保留遮罩，
+    // 避免导入等长任务期间用户重复操作。
+    if (isLoading && !showListSkeleton) {
       return (
         <View style={styles.loaderContainer}>
           <ActivityIndicator size="large" color={colors.primary} />
@@ -3117,12 +4476,21 @@ Week 4: □□□□□□□
 
   // 渲染笔记项的包装函数
   const renderNoteItem = ({ item, index }) => {
+    const identity = getNoteIdentity(item);
+    const selected = identity ? selectedIds.has(identity) : false;
 
     return (
       <NoteItem
         item={item}
         index={index}
+        selectionMode={selectionMode}
+        selected={selected}
+        commentCount={identity ? commentCounts[identity] || 0 : 0}
         onPress={() => {
+          if (selectionMode) {
+            handleToggleSelect(identity);
+            return;
+          }
           const handleFilePress = async (item) => {
             // 处理文件点击的逻辑（异步：轻量 summary 的正文需要按 id 延迟加载）
             // 记录「最近访问」（WS-T）：单字段写入 Note.last_opened_at，不 await、不阻塞导航
@@ -3165,11 +4533,28 @@ Week 4: □□□□□□□
             } else {
               // 处理其他类型的笔记
               const noteId = item._id || item.id;
-              const noteType = item.noteType || item.note_type || 'card';
+              const itemType = String(item.type || '').toLowerCase();
+              // 部分旧数据只有 type、没有 noteType；用 type 兜底，避免分页/画布落到卡片编辑器。
+              const noteType = String(
+                item.noteType || item.note_type || itemType || 'card',
+              ).toLowerCase();
+              const isTextNote =
+                itemType === 'text' ||
+                itemType === 'markdown' ||
+                noteType === 'text' ||
+                noteType === 'markdown';
               // summary 形态没有 content：先按 id 延迟加载正文，失败回退空串（不阻断导航）
               const content = await resolveItemContent(item, notesApi.getById);
 
-              if (noteType === 'paged_note') {
+              if (isTextNote) {
+                // 文本/Markdown 笔记统一进支持标题、自动保存与撤销的 NoteEditor，
+                // 不再落到卡片编辑器（会被改写成 card 类型）。
+                navigation.navigate('NoteEditor', {
+                  noteId,
+                  title: item.title || '笔记',
+                  content,
+                });
+              } else if (noteType === 'paged_note') {
                 navigation.navigate('FluidPagedNote', {
                   noteId,
                   title: item.title || '分页笔记',
@@ -3193,31 +4578,48 @@ Week 4: □□□□□□□
           handleFilePress(item);
         }}
         onLongPress={() => {
-          Alert.alert(
-            '笔记操作',
-            `选择对"${item.title || '未命名笔记'}"的操作`,
-            [
-              { text: '重命名', onPress: () => handleRenameNote(item) },
-              { text: '导出/分享', onPress: () => handleExportNote(item) },
-              { text: '删除', onPress: () => handleDeleteNote(item._id || item.id), style: 'destructive' },
-              { text: '取消', style: 'cancel' },
-            ]
-          );
+          if (selectionMode) {
+            handleRangeSelect(identity);
+            return;
+          }
+          setActionNote(item);
         }}
       />
     );
   };
 
+  // 批量按钮的双向语义展示（NA-HOME-12）：全部已置位时显示「取消」图标与文案。
+  const selectedIdList = listSelectedIds(selectedIds);
+  const batchFavoriteActive =
+    selectedIdList.length > 0 &&
+    !fullViewSelection &&
+    areAllBatchFlagsSet(notes, selectedIdList, 'is_favorite');
+  const batchArchiveActive =
+    selectedIdList.length > 0 &&
+    !fullViewSelection &&
+    areAllBatchFlagsSet(notes, selectedIdList, 'is_archived');
+  const batchPinActive =
+    selectedIdList.length > 0 &&
+    !fullViewSelection &&
+    areAllBatchFlagsSet(notes, selectedIdList, 'is_pinned');
+  // NA-ORG-12：智能视图当前选项（null 表示未启用）。
+  const activeSmartView = smartView
+    ? NOTE_SMART_VIEWS.find(view => view.id === smartView) || null
+    : null;
+
   return (
     <SafeAreaView
       style={[styles.container, { backgroundColor: colors.background }]}
+      edges={['top', 'left', 'right']}
       testID="screen.home"
-    >
-      <View testID={`state.home.state.${homeState}`} />
+    >      <View testID={`state.home.state.${homeState}`} />
+      <View testID={`state.home.selectionMode.${selectionMode ? 'true' : 'false'}`} />
       <View testID={`state.home.loading.visibility.${isLoading ? 'visible' : 'hidden'}`} />
+      <View testID={`state.home.listSkeleton.visibility.${showListSkeleton ? 'visible' : 'hidden'}`} />
       <View testID={`state.home.createOptions.visibility.${showCreateOptions ? 'visible' : 'hidden'}`} />
       <View testID={`state.home.processingProgress.visibility.${showProcessingProgress ? 'visible' : 'hidden'}`} />
       <View testID={`state.home.quickNavigation.visibility.${isNavigatingQuickEntry ? 'visible' : 'hidden'}`} />
+      <OfflineBanner />
       {renderLoader()}
 
      {/* 头部区域 - 固定在顶部 */}
@@ -3242,16 +4644,49 @@ Week 4: □□□□□□□
             零屿笔记
           </Text>
         </View>
+        {/* NA-SEARCH-07：搜索首页（历史 + 高级语法帮助）此前不可达 */}
+        {!selectionMode ? (
+        <TouchableOpacity
+          style={styles.voiceEntryButton}
+          onPress={() => guardQuickNavigate('Search')}
+          disabled={isNavigatingQuickEntry}
+          accessibilityRole="button"
+          accessibilityLabel="搜索"
+          testID="entry.home.search"
+        >
+          <Icon name="search" size={22} color={colors.primary} />
+        </TouchableOpacity>
+        ) : null}
+        {/* 回收站入口（NA-HOME-07）：软删除笔记的恢复/彻底删除 */}
+        {!selectionMode ? (
+        <TouchableOpacity
+          style={styles.voiceEntryButton}
+          onPress={() => guardQuickNavigate('Trash')}
+          disabled={isNavigatingQuickEntry}
+          accessibilityRole="button"
+          accessibilityLabel="最近删除"
+          testID="entry.home.trash"
+        >
+          <Icon name="delete-sweep" size={22} color={colors.primary} />
+        </TouchableOpacity>
+        ) : null}
         {/* RISK-VOICE-001：语音搜索入口（此前 VoiceSearchScreen 无任何可达入口） */}
+        {!selectionMode ? (
         <TouchableOpacity
           style={styles.voiceEntryButton}
           onPress={() => guardQuickNavigate('VoiceSearch')}
           disabled={isNavigatingQuickEntry}
+          accessibilityRole="button"
           accessibilityLabel="语音搜索"
           testID="action.home.voiceSearch"
         >
           <Icon name="mic-none" size={22} color={colors.primary} />
         </TouchableOpacity>
+        ) : null}
+        {/* NA-SYNC-19：全局同步状态与待同步数量；有待同步项时点击立即同步 */}
+        {!selectionMode ? (
+          <SyncIndicator size={22} style={styles.syncIndicator} />
+        ) : null}
       </View>
 
       {/* 搜索栏、分类按钮和排序控件放在同一行 */}
@@ -3287,6 +4722,9 @@ Week 4: □□□□□□□
           ]}
           onPress={() => guardQuickNavigate('Category')}
           disabled={isNavigatingQuickEntry}
+          accessibilityRole="button"
+          accessibilityLabel="分类管理"
+          testID="entry.home.category"
         >
           <View style={{
             width: 30,
@@ -3300,6 +4738,21 @@ Week 4: □□□□□□□
             <Icon name="folder-outline" size={18} color={colors.primary} />
           </View>
           <Text style={[styles.categoryButtonText, { color: colors.primary }]}>分类</Text>
+        </TouchableOpacity>
+
+        {/* 标签管理入口（NA-ORG-01）：与分类按钮同排，图标按钮节省横向空间 */}
+        <TouchableOpacity
+          style={[
+            styles.categoryButton,
+            { backgroundColor: colors.card, borderColor: `${colors.border}80` },
+          ]}
+          onPress={() => guardQuickNavigate('Tags')}
+          disabled={isNavigatingQuickEntry}
+          accessibilityRole="button"
+          accessibilityLabel="标签管理"
+          testID="entry.home.tags"
+        >
+          <Icon name="pricetags-outline" size={18} color={colors.primary} />
         </TouchableOpacity>
 
         {/* 排序控件 - 占据15%空间 */}
@@ -3318,93 +4771,608 @@ Week 4: □□□□□□□
         </View>
       </View>
 
-      {/* 可滚动内容区域 */}
-      <ScrollView
-        style={styles.scrollContainer}
-        contentContainerStyle={styles.scrollContentContainer}
-        showsVerticalScrollIndicator={true}
-        bounces={true}
-        onScroll={handleListScroll}
-        scrollEventThrottle={16}
-      >
-        {validNotes.length > 0 ? (
-          <FlatList
-            key={`flatlist-${isLandscape ? 'landscape' : 'portrait'}-${columnCount}`}
-            data={gridNotes}
-            renderItem={renderNoteItem}
-            keyExtractor={(item, idx) => {
-              if (!item) {
-                return `invalid_${idx}`;
-              }
-              if (item.__placeholder) {
-                return item.id || `placeholder_${idx}`;
-              }
-              if (item._id !== undefined) {
-                return typeof item._id === 'object' ? item._id.toString() : String(item._id);
-              }
-              if (item.id !== undefined) {
-                return typeof item.id === 'object' ? item.id.toString() : String(item.id);
-              }
-              return `temp_${idx}`;
-            }}
-            contentContainerStyle={styles.listContainer}
-            numColumns={columnCount}
-            columnWrapperStyle={[
-              styles.columnWrapper,
-              { justifyContent: 'flex-start' },
+      {/* NA-HOME-16：AI 助手/知识图谱不再只出现在空态，有笔记时也常驻可达 */}
+      {!selectionMode ? (
+        <View style={styles.homeToolRow} testID="entry.home.tools">
+          <TouchableOpacity
+            style={[
+              styles.homeToolButton,
+              { backgroundColor: colors.card, borderColor: `${colors.border}80` },
             ]}
-            getItemLayout={(_, index) => ({
-              length: gridItemWidth,
-              offset: gridItemWidth * Math.floor(index / columnCount),
-              index,
-            })}
-            scrollEnabled={false} // 禁用FlatList的滚动，由外层ScrollView处理
-            // 分页（WS-P）：触底加载下一页；非滚动列表里 onEndReached 可能提前触发，
-            // 因此 handleEndReached 里用「刚滚动到触底」兜底，真正可靠的触发点是外层 ScrollView 的 onScroll
-            onEndReached={handleEndReached}
-            onEndReachedThreshold={0.5}
-            // 性能优化配置
-            removeClippedSubviews={true}
-            maxToRenderPerBatch={6}
-            updateCellsBatchingPeriod={100}
-            initialNumToRender={12}
-            windowSize={10}
-          />
-        ) : (
-          renderEmptyState()
-        )}
+            onPress={() => guardQuickNavigate('AIAssistant')}
+            disabled={isNavigatingQuickEntry}
+            accessibilityRole="button"
+            accessibilityLabel="AI 助手"
+            testID="entry.home.ai"
+          >
+            <Icon name="bulb-outline" size={16} color={colors.primary} />
+            <Text style={[styles.homeToolText, { color: colors.text }]}>
+              AI 助手
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.homeToolButton,
+              { backgroundColor: colors.card, borderColor: `${colors.border}80` },
+            ]}
+            onPress={() => guardQuickNavigate('KnowledgeGraph')}
+            disabled={isNavigatingQuickEntry}
+            accessibilityRole="button"
+            accessibilityLabel="知识图谱"
+            testID="entry.home.knowledgeGraph"
+          >
+            <Icon name="git-network-outline" size={16} color={colors.secondary || colors.primary} />
+            <Text style={[styles.homeToolText, { color: colors.text }]}>
+              知识图谱
+            </Text>
+          </TouchableOpacity>
+          {/* NA-CANVAS-09：画布库入口，独立列出/新建/复制/删除无限画布 */}
+          <TouchableOpacity
+            style={[
+              styles.homeToolButton,
+              { backgroundColor: colors.card, borderColor: `${colors.border}80` },
+            ]}
+            onPress={() => guardQuickNavigate('CanvasLibrary')}
+            disabled={isNavigatingQuickEntry}
+            accessibilityRole="button"
+            accessibilityLabel="画布库"
+            testID="entry.home.canvasLibrary"
+          >
+            <Icon name="brush" size={16} color={colors.primary} />
+            <Text style={[styles.homeToolText, { color: colors.text }]}>
+              画布库
+            </Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
-        {/* 分页（WS-P）：hasMore 为真时必须有可见的「加载更多」，绝不静默截断 */}
-        {hasMore || isLoadingMore || loadMoreError ? (
-          <View style={styles.loadMoreContainer} testID="state.home.loadMore.container">
-            {loadMoreError ? (
-              <TouchableOpacity
-                style={styles.loadMoreButton}
-                onPress={handleLoadMore}
-                disabled={isLoadingMore}
-                testID="action.home.loadMoreRetry"
+      {/* NA-HOME-23：笔记总数 / 本地正文占用 / 待同步数量，选择模式下让位给批量栏 */}
+      {!selectionMode ? <HomeStatsBar refreshToken={notes.length} /> : null}
+
+      {/* 笔记视图：全部 / 收藏 / 归档 */}
+      <View style={styles.listFilterBar} testID={`state.home.listFilter.${listFilter}`}>
+        {NOTE_LIST_FILTERS.map(filter => {
+          const selected = listFilter === filter.id;
+          return (
+            <TouchableOpacity
+              key={filter.id}
+              style={[
+                styles.listFilterChip,
+                {
+                  backgroundColor: selected
+                    ? `${colors.primary}18`
+                    : colors.card,
+                  borderColor: selected ? colors.primary : colors.border,
+                },
+              ]}
+              onPress={() => setListFilter(filter.id)}
+              accessibilityRole="button"
+              accessibilityState={{ selected }}
+              accessibilityLabel={`查看${filter.label}笔记`}
+              testID={`filter.home.${filter.id}`}
+            >
+              <Icon
+                name={
+                  filter.id === 'favorite'
+                    ? selected
+                      ? 'star'
+                      : 'star-outline'
+                    : filter.id === 'archived'
+                      ? 'archive-outline'
+                      : filter.id === 'unsynced'
+                        ? 'cloud-offline-outline'
+                        : 'documents-outline'
+                }
+                size={16}
+                color={selected ? colors.primary : colors.textSecondary}
+              />
+              <Text
+                style={[
+                  styles.listFilterText,
+                  { color: selected ? colors.primary : colors.textSecondary },
+                ]}
               >
-                <Icon name="refresh" size={16} color={colors.primary} />
-                <Text style={[styles.loadMoreText, { color: colors.primary }]}>加载失败，点击重试</Text>
-              </TouchableOpacity>
-            ) : isLoadingMore ? (
-              <View style={styles.loadMoreButton} testID="state.home.loadMore.loading">
-                <ActivityIndicator size="small" color={colors.primary} />
-                <Text style={[styles.loadMoreText, { color: colors.textSecondary }]}>正在加载更多...</Text>
-              </View>
-            ) : (
-              <TouchableOpacity
-                style={styles.loadMoreButton}
-                onPress={handleLoadMore}
-                testID="action.home.loadMore"
-              >
-                <Icon name="chevron-down" size={16} color={colors.primary} />
-                <Text style={[styles.loadMoreText, { color: colors.primary }]}>加载更多</Text>
-              </TouchableOpacity>
-            )}
-          </View>
+                {filter.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+        {categoryFilter ? (
+          <TouchableOpacity
+            style={[
+              styles.listFilterChip,
+              {
+                backgroundColor: `${colors.primary}18`,
+                borderColor: colors.primary,
+              },
+            ]}
+            onPress={clearCategoryFilter}
+            accessibilityRole="button"
+            accessibilityLabel={`清除分类筛选 ${categoryFilterName || ''}`}
+            testID="filter.home.category"
+          >
+            <Icon name="folder-outline" size={16} color={colors.primary} />
+            <Text
+              style={[styles.listFilterText, { color: colors.primary }]}
+              numberOfLines={1}
+            >
+              {categoryFilterName || '分类'}
+            </Text>
+            <Icon
+              name="close-circle"
+              size={16}
+              color={colors.primary}
+              style={styles.categoryChipClear}
+            />
+          </TouchableOpacity>
         ) : null}
-      </ScrollView>
+        {/* NA-HOME-11：标签筛选与视图、分类组合生效 */}
+        <TouchableOpacity
+          style={[
+            styles.listFilterChip,
+            {
+              backgroundColor: tagFilter ? `${colors.primary}18` : colors.card,
+              borderColor: tagFilter ? colors.primary : colors.border,
+            },
+          ]}
+          onPress={() => setTagFilterModalVisible(true)}
+          accessibilityRole="button"
+          accessibilityLabel={tagFilter ? `标签筛选 ${tagFilter}` : '按标签筛选'}
+          testID="filter.home.tag"
+        >
+          <Icon
+            name="label-outline"
+            size={16}
+            color={tagFilter ? colors.primary : colors.textSecondary}
+          />
+          <Text
+            style={[
+              styles.listFilterText,
+              { color: tagFilter ? colors.primary : colors.textSecondary },
+            ]}
+            numberOfLines={1}
+          >
+            {tagFilter || '标签'}
+          </Text>
+        </TouchableOpacity>
+        {tagFilter ? (
+          <TouchableOpacity
+            style={styles.batchManageButton}
+            onPress={() => setTagFilter(null)}
+            accessibilityRole="button"
+            accessibilityLabel={`清除标签筛选 ${tagFilter}`}
+            testID="filter.home.tag.clear"
+          >
+            <Icon name="close-circle" size={18} color={colors.primary} />
+            <Text style={[styles.batchManageText, { color: colors.primary }]}>
+              清除
+            </Text>
+          </TouchableOpacity>
+        ) : null}
+        {/* NA-ORG-12：智能视图（本周新建/未分类/待整理），与视图/分类/标签叠加 */}
+        <TouchableOpacity
+          style={[
+            styles.listFilterChip,
+            {
+              backgroundColor: activeSmartView
+                ? `${colors.primary}18`
+                : colors.card,
+              borderColor: activeSmartView ? colors.primary : colors.border,
+            },
+          ]}
+          onPress={() => setSmartViewModalVisible(true)}
+          accessibilityRole="button"
+          accessibilityLabel={
+            activeSmartView
+              ? `智能视图 ${activeSmartView.label}`
+              : '按智能视图筛选'
+          }
+          testID="filter.home.smartView"
+        >
+          <Icon
+            name={activeSmartView ? activeSmartView.icon : 'filter-list'}
+            size={16}
+            color={activeSmartView ? colors.primary : colors.textSecondary}
+          />
+          <Text
+            style={[
+              styles.listFilterText,
+              {
+                color: activeSmartView
+                  ? colors.primary
+                  : colors.textSecondary,
+              },
+            ]}
+            numberOfLines={1}
+          >
+            {activeSmartView ? activeSmartView.label : '智能视图'}
+          </Text>
+        </TouchableOpacity>
+        {activeSmartView ? (
+          <TouchableOpacity
+            style={styles.batchManageButton}
+            onPress={() => setSmartView(null)}
+            accessibilityRole="button"
+            accessibilityLabel={`清除智能视图 ${activeSmartView.label}`}
+            testID="filter.home.smartView.clear"
+          >
+            <Icon name="close-circle" size={18} color={colors.primary} />
+          </TouchableOpacity>
+        ) : null}
+        <TouchableOpacity
+          style={styles.batchManageButton}
+          onPress={selectionMode ? exitSelectionMode : enterSelectionMode}
+          disabled={!selectionMode && notes.length === 0}
+          accessibilityRole="button"
+          accessibilityLabel={selectionMode ? '退出批量管理' : '批量管理笔记'}
+          testID={
+            selectionMode ? 'action.home.exitSelection' : 'action.home.batchMode'
+          }
+        >
+          <Icon
+            name={
+              selectionMode
+                ? 'close-circle-outline'
+                : 'checkmark-circle-outline'
+            }
+            size={18}
+            color={
+              !selectionMode && notes.length === 0
+                ? colors.textSecondary
+                : colors.primary
+            }
+          />
+          <Text
+            style={[
+              styles.batchManageText,
+              {
+                color:
+                  !selectionMode && notes.length === 0
+                    ? colors.textSecondary
+                    : colors.primary,
+              },
+            ]}
+          >
+            {selectionMode ? '完成' : '管理'}
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {selectionMode ? (
+        <View
+          style={[
+            styles.selectionBar,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+          testID="state.home.selectionMode.true"
+        >
+          <Text
+            style={[styles.selectionCountText, { color: colors.text }]}
+            testID={`state.home.selectedCount.${selectedIds.size}`}
+          >
+            {`已选 ${selectedIds.size} 条`}
+          </Text>
+          <TouchableOpacity
+            style={styles.selectionTextButton}
+            onPress={handleSelectAll}
+            accessibilityRole="button"
+            accessibilityLabel="全选当前已加载的笔记"
+            testID="action.home.selectAll"
+          >
+            <Text style={[styles.selectionButtonText, { color: colors.primary }]}>
+              全选已加载
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.selectionTextButton}
+            onPress={handleSelectAllInView}
+            disabled={selectAllBusy || batchBusy}
+            accessibilityRole="button"
+            accessibilityLabel="全选当前视图的全部笔记"
+            accessibilityState={{ disabled: selectAllBusy || batchBusy }}
+            testID="action.home.selectAllView"
+          >
+            <Text
+              style={[
+                styles.selectionButtonText,
+                { color: selectAllBusy ? colors.textSecondary : colors.primary },
+              ]}
+            >
+              {selectAllBusy ? '选择中…' : '全选视图'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.selectionTextButton}
+            onPress={handleClearSelection}
+            accessibilityRole="button"
+            accessibilityLabel="清空选择"
+            testID="action.home.clearSelection"
+          >
+            <Text
+              style={[styles.selectionButtonText, { color: colors.textSecondary }]}
+            >
+              清空
+            </Text>
+          </TouchableOpacity>
+          <Text
+            style={[styles.selectionButtonText, { color: colors.textSecondary }]}
+            testID="state.home.selectionHint"
+          >
+            长按可连选
+          </Text>
+
+          <View style={styles.selectionSpacer} />
+
+          <TouchableOpacity
+            style={styles.selectionActionButton}
+            onPress={() => setBatchCategoryModalVisible(true)}
+            disabled={selectedIds.size === 0 || batchBusy}
+            accessibilityRole="button"
+            accessibilityLabel="批量移动分类"
+            accessibilityState={{ disabled: selectedIds.size === 0 || batchBusy }}
+            testID="action.home.batchCategory"
+          >
+            <Icon
+              name="folder-outline"
+              size={20}
+              color={selectedIds.size === 0 ? colors.textSecondary : colors.primary}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.selectionActionButton}
+            onPress={handleBatchExport}
+            disabled={selectedIds.size === 0 || batchBusy || batchExporting}
+            accessibilityRole="button"
+            accessibilityLabel="批量导出"
+            accessibilityState={{
+              disabled: selectedIds.size === 0 || batchBusy || batchExporting,
+              busy: batchExporting,
+            }}
+            testID="action.home.batchExport"
+          >
+            {batchExporting ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : (
+              <Icon
+                name="download"
+                size={20}
+                color={
+                  selectedIds.size === 0 ? colors.textSecondary : colors.primary
+                }
+              />
+            )}
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.selectionActionButton}
+            onPress={() => setBatchTagModalVisible(true)}
+            disabled={selectedIds.size === 0 || batchBusy}
+            accessibilityRole="button"
+            accessibilityLabel="批量标签"
+            accessibilityState={{ disabled: selectedIds.size === 0 || batchBusy }}
+            testID="action.home.batchTag"
+          >
+            <Icon
+              name="label-outline"
+              size={20}
+              color={selectedIds.size === 0 ? colors.textSecondary : colors.primary}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.selectionActionButton}
+            onPress={() => handleBatchFlag('is_favorite')}
+            disabled={selectedIds.size === 0 || batchBusy}
+            accessibilityRole="button"
+            accessibilityLabel={batchFavoriteActive ? '批量取消收藏' : '批量收藏'}
+            accessibilityState={{ disabled: selectedIds.size === 0 || batchBusy }}
+            testID="action.home.batchFavorite"
+          >
+            <Icon
+              name={batchFavoriteActive ? 'star' : 'star-outline'}
+              size={20}
+              color={selectedIds.size === 0 ? colors.textSecondary : '#F59E0B'}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.selectionActionButton}
+            onPress={() => handleBatchFlag('is_pinned')}
+            disabled={selectedIds.size === 0 || batchBusy}
+            accessibilityRole="button"
+            accessibilityLabel={batchPinActive ? '批量取消置顶' : '批量置顶'}
+            accessibilityState={{ disabled: selectedIds.size === 0 || batchBusy }}
+            testID="action.home.batchPin"
+          >
+            <Icon
+              name={batchPinActive ? 'pin' : 'pin-outline'}
+              size={20}
+              color={selectedIds.size === 0 ? colors.textSecondary : colors.primary}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.selectionActionButton}
+            onPress={() => handleBatchFlag('is_archived')}
+            disabled={selectedIds.size === 0 || batchBusy}
+            accessibilityRole="button"
+            accessibilityLabel={batchArchiveActive ? '批量取消归档' : '批量归档'}
+            accessibilityState={{ disabled: selectedIds.size === 0 || batchBusy }}
+            testID="action.home.batchArchive"
+          >
+            <Icon
+              name={batchArchiveActive ? 'archive' : 'archive-outline'}
+              size={20}
+              color={selectedIds.size === 0 ? colors.textSecondary : colors.primary}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.selectionActionButton}
+            onPress={handleBatchDelete}
+            disabled={selectedIds.size === 0 || batchBusy}
+            accessibilityRole="button"
+            accessibilityLabel="批量删除"
+            accessibilityState={{ disabled: selectedIds.size === 0 || batchBusy }}
+            testID="action.home.batchDelete"
+          >
+            <Icon
+              name="trash-outline"
+              size={20}
+              color={
+                selectedIds.size === 0
+                  ? colors.textSecondary
+                  : colors.error || '#DC2626'
+              }
+            />
+          </TouchableOpacity>
+          {batchBusy ? (
+            <ActivityIndicator size="small" color={colors.primary} style={styles.selectionBusy} />
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* 列表自身负责滚动：FlatList 不能再嵌进 ScrollView，否则虚拟化失效（NA-HOME-08）。
+          空态/错误态没有长列表，仍用 ScrollView 保证小屏可滚动。 */}
+      {showListSkeleton ? (
+        /* NA-UX-11：首屏无数据时先给列表结构骨架，不再同时显示「欢迎空态 + 全屏转圈」 */
+        <View style={styles.scrollContainer} testID="state.home.listSkeleton">
+          <ListSkeleton
+            rows={6}
+            colors={colors}
+            accessibilityLabel="正在加载笔记列表"
+            testID="skeleton.home"
+          />
+        </View>
+      ) : validNotes.length > 0 ? (
+        <FlatList
+          testID="notes.list"
+          key={`flatlist-${isLandscape ? 'landscape' : 'portrait'}-${columnCount}`}
+          data={gridNotes}
+          renderItem={renderNoteItem}
+          extraData={`${selectionMode ? 'select' : 'view'}:${listSelectedIds(selectedIds).sort().join('|')}:${JSON.stringify(commentCounts)}`}
+          keyExtractor={(item, idx) => {
+            if (!item) {
+              return `invalid_${idx}`;
+            }
+            if (item.__placeholder) {
+              return item.id || `placeholder_${idx}`;
+            }
+            if (item._id !== undefined) {
+              return typeof item._id === 'object' ? item._id.toString() : String(item._id);
+            }
+            if (item.id !== undefined) {
+              return typeof item.id === 'object' ? item.id.toString() : String(item.id);
+            }
+            return `temp_${idx}`;
+          }}
+          style={styles.scrollContainer}
+          contentContainerStyle={[styles.scrollContentContainer, styles.listContainer]}
+          numColumns={columnCount}
+          columnWrapperStyle={[
+            styles.columnWrapper,
+            { justifyContent: 'flex-start' },
+          ]}
+          onScroll={handleListScroll}
+          scrollEventThrottle={16}
+          showsVerticalScrollIndicator={true}
+          bounces={true}
+          // NA-HOME-04：下拉刷新列表
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+            />
+          }
+          // 触底加载下一页；onScroll 同时兜底，避免 onEndReached 在短列表上不触发
+          onEndReached={handleEndReached}
+          onEndReachedThreshold={0.5}
+          // 性能优化配置
+          removeClippedSubviews={true}
+          maxToRenderPerBatch={6}
+          updateCellsBatchingPeriod={100}
+          initialNumToRender={12}
+          windowSize={10}
+          ListHeaderComponent={
+            loadError ? (
+              <View
+                style={[styles.loadErrorBanner, { borderColor: colors.error || '#DC2626' }]}
+                testID="state.home.loadError.banner"
+              >
+                <Icon name="alert-circle" size={18} color={colors.error || '#DC2626'} />
+                <Text
+                  style={[styles.loadErrorBannerText, { color: colors.error || '#DC2626' }]}
+                  testID="state.home.loadError.bannerMessage"
+                  numberOfLines={2}
+                >
+                  {loadError}
+                </Text>
+                <TouchableOpacity
+                  onPress={handleRetryLoad}
+                  accessibilityRole="button"
+                  accessibilityLabel="重试加载笔记"
+                  testID="action.home.retryLoadBanner"
+                >
+                  <Text style={[styles.loadErrorBannerAction, { color: colors.primary }]}>
+                    重试
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ) : null
+          }
+          ListFooterComponent={
+            hasMore || isLoadingMore || loadMoreError ? (
+              <View style={styles.loadMoreContainer} testID="state.home.loadMore.container">
+                {loadMoreError ? (
+                  <TouchableOpacity
+                    style={styles.loadMoreButton}
+                    onPress={handleLoadMore}
+                    disabled={isLoadingMore}
+                    accessibilityRole="button"
+                    accessibilityLabel="重试加载更多笔记"
+                    accessibilityState={{ disabled: isLoadingMore }}
+                    testID="action.home.loadMoreRetry"
+                  >
+                    <Icon name="refresh" size={16} color={colors.primary} />
+                    <Text style={[styles.loadMoreText, { color: colors.primary }]}>加载失败，点击重试</Text>
+                  </TouchableOpacity>
+                ) : isLoadingMore ? (
+                  <View style={styles.loadMoreButton} testID="state.home.loadMore.loading">
+                    <ActivityIndicator size="small" color={colors.primary} />
+                    <Text style={[styles.loadMoreText, { color: colors.textSecondary }]}>正在加载更多...</Text>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    style={styles.loadMoreButton}
+                    onPress={handleLoadMore}
+                    accessibilityRole="button"
+                    accessibilityLabel="加载更多笔记"
+                    testID="action.home.loadMore"
+                  >
+                    <Icon name="chevron-down" size={16} color={colors.primary} />
+                    <Text style={[styles.loadMoreText, { color: colors.primary }]}>加载更多</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            ) : null
+          }
+        />
+      ) : (
+        <ScrollView
+          style={styles.scrollContainer}
+          contentContainerStyle={styles.scrollContentContainer}
+          showsVerticalScrollIndicator={true}
+          bounces={true}
+          alwaysBounceVertical={true}
+          refreshControl={
+            <RefreshControl
+              refreshing={isRefreshing}
+              onRefresh={handleRefresh}
+              tintColor={colors.primary}
+              colors={[colors.primary]}
+            />
+          }
+        >
+          {loadError ? renderLoadErrorState() : renderEmptyState()}
+        </ScrollView>
+      )}
 
       {/* 悬浮按钮 - 固定在右下角，横屏时调整位置 */}
       <View style={[
@@ -3428,6 +5396,10 @@ Week 4: □□□□□□□
           ]}
           onPress={openCreateOptions}
           disabled={isNavigatingQuickEntry}
+          accessibilityRole="button"
+          accessibilityLabel="新建笔记"
+          accessibilityHint="打开新建内容选项"
+          accessibilityState={{ disabled: isNavigatingQuickEntry }}
           testID="action.home.create"
         >
           <View style={styles.addButtonInner}>
@@ -3441,10 +5413,12 @@ Week 4: □□□□□□□
           visible={showCreateOptions}
           onClose={closeCreateOptions}
           onCreateNote={createNote}
+          onCreateTextNote={createTextNote}
           onCreateCardNote={createCardNote}
           onCreateFromTemplate={openTemplatePicker}
           onCreateLinedNote={() => Alert.alert('提示', '普通笔记功能已移除，请使用Markdown导入')}
           onImportMarkdown={importMarkdown}
+          onImportMarkdownFolder={importMarkdownFolder}
           onImportPDF={importPDF}
           onImportWord={importWord}
           onImportPPT={importPPT}
@@ -3511,6 +5485,80 @@ Week 4: □□□□□□□
         message="请输入新的名称"
         initialValue={noteToRename?.title || ''}
       />
+
+      <NoteActionsSheet
+        visible={Boolean(actionNote)}
+        note={actionNote}
+        colors={colors}
+        onClose={() => setActionNote(null)}
+        onTogglePin={handleTogglePin}
+        onToggleFavorite={handleToggleFavorite}
+        onToggleArchive={handleToggleArchive}
+        onOrganize={handleOrganizeNote}
+        onDuplicate={handleDuplicateNote}
+        onShowInfo={handleShowNoteInfo}
+        onRename={handleRenameNote}
+        onExport={handleExportNote}
+        onPrint={
+          isPrintableTextNote(actionNote) ? handlePrintNote : undefined
+        }
+        onDelete={note => handleDeleteNote(note._id || note.id)}
+        showManualOrder={manualSortActive}
+        canMoveUp={canMoveActionNoteUp}
+        canMoveDown={canMoveActionNoteDown}
+        onMoveUp={note => handleMoveNote(note, 'up')}
+        onMoveDown={note => handleMoveNote(note, 'down')}
+      />
+
+      {organizeNote ? (
+        <NoteOrganizationModal
+          visible
+          noteId={organizeNote._id}
+          initialTags={organizeNote.tags || []}
+          initialCategoryId={organizeNote.category_id || null}
+          initialIsPublic={organizeNote.is_public === true}
+          initialIsEncrypted={organizeNote.is_encrypted === true}
+          onClose={() => setOrganizeNote(null)}
+          onSaved={() => {
+            setOrganizeNote(null);
+            showToast.success('标签与分类已保存');
+            if (loadNotesRef.current) {
+              loadNotesRef.current();
+            }
+          }}
+        />
+      ) : null}
+
+      {/* NA-HOME-11：标签筛选面板 */}
+      <SmartViewModal
+        visible={smartViewModalVisible}
+        selected={smartView}
+        onSelect={setSmartView}
+        onClose={() => setSmartViewModalVisible(false)}
+      />
+
+      <TagFilterModal
+        visible={tagFilterModalVisible}
+        selectedTag={tagFilter}
+        onSelect={setTagFilter}
+        onClose={() => setTagFilterModalVisible(false)}
+      />
+
+      {/* NA-HOME-19：批量标签面板 */}
+      <BatchTagModal
+        visible={batchTagModalVisible}
+        selectedCount={selectedIds.size}
+        onCancel={() => setBatchTagModalVisible(false)}
+        onConfirm={handleBatchTags}
+      />
+
+      {/* NA-ORG-13：批量移动分类面板 */}
+      <BatchCategoryModal
+        visible={batchCategoryModalVisible}
+        selectedCount={selectedIds.size}
+        onCancel={() => setBatchCategoryModalVisible(false)}
+        onConfirm={handleBatchCategories}
+      />
     </SafeAreaView>
   );
 };
@@ -3574,6 +5622,98 @@ const getStyles = (colors) => StyleSheet.create({
   sortControlContainer: {
     alignItems: 'flex-end', // 右对齐
   },
+  // 常驻工具入口（AI 助手 / 知识图谱）
+  homeToolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    paddingHorizontal: 16,
+    paddingBottom: 6,
+    gap: 8,
+  },
+  homeToolButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  homeToolText: {
+    marginLeft: 5,
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  // 首页视图过滤（全部 / 收藏 / 归档）
+  listFilterBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+    gap: 8,
+  },
+  listFilterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  listFilterText: {
+    marginLeft: 5,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  categoryChipClear: {
+    marginLeft: 4,
+  },
+  batchManageButton: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  batchManageText: {
+    marginLeft: 4,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  selectionBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginBottom: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  selectionCountText: {
+    fontSize: 13,
+    fontWeight: '600',
+    marginRight: 4,
+  },
+  selectionTextButton: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+  },
+  selectionButtonText: {
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  selectionSpacer: {
+    flex: 1,
+  },
+  selectionActionButton: {
+    padding: 6,
+    marginLeft: 2,
+  },
+  selectionBusy: {
+    marginLeft: 4,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3606,6 +5746,14 @@ const getStyles = (colors) => StyleSheet.create({
     alignItems: 'center',
     marginLeft: 8,
   },
+  // NA-SYNC-19：头部同步状态入口，保持 44dp 触控目标
+  syncIndicator: {
+    marginLeft: 4,
+    minWidth: 44,
+    minHeight: 44,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   listContainer: {
     paddingVertical: 16,
     paddingHorizontal: 8,
@@ -3635,11 +5783,27 @@ const getStyles = (colors) => StyleSheet.create({
     minHeight: 180,
     borderRadius: 10,
   },
+  noteTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 4,
+    marginBottom: 2,
+  },
+  selectionBadge: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   noteTitle: {
     fontSize: 12,
     fontWeight: '600',
-    marginTop: 4,
-    marginBottom: 2,
+    flexShrink: 1,
     lineHeight: 16,
     color: colors.text,
   },
@@ -3662,6 +5826,35 @@ const getStyles = (colors) => StyleSheet.create({
     fontSize: 12,
     color: colors.textSecondary,
     lineHeight: 16,
+  },
+  noteMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+  },
+  syncBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 8,
+    backgroundColor: 'rgba(217,119,6,0.14)',
+    marginRight: 6,
+  },
+  syncBadgeText: {
+    fontSize: 10,
+    fontWeight: '500',
+    marginLeft: 2,
+  },
+  // NA-EXT-08：卡片评论数（无评论时不渲染，不占位）。
+  commentBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginLeft: 8,
+  },
+  commentBadgeText: {
+    fontSize: 10,
+    marginLeft: 2,
   },
   // 分页「加载更多」（里程碑 5.1 续 / WS-P）
   loadMoreContainer: {
@@ -3936,6 +6129,43 @@ const getStyles = (colors) => StyleSheet.create({
     paddingHorizontal: 30,
     paddingTop: 100, // 增加顶部内边距，避免被上方控件遮挡
     paddingBottom: 50,
+  },
+  // 加载失败态（NA-HOME-03）
+  loadErrorRetryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 20,
+    paddingVertical: 12,
+    paddingHorizontal: 24,
+    borderRadius: 12,
+  },
+  loadErrorRetryText: {
+    fontSize: 16,
+    fontWeight: '600',
+    marginLeft: 6,
+  },
+  loadErrorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginTop: 8,
+    marginBottom: 4,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderRadius: 10,
+  },
+  loadErrorBannerText: {
+    flex: 1,
+    fontSize: 13,
+    marginHorizontal: 8,
+  },
+  loadErrorBannerAction: {
+    fontSize: 14,
+    fontWeight: '600',
+    paddingVertical: 4,
+    paddingHorizontal: 4,
   },
   // 创建选项弹出菜单样式
   modalOverlay: {

@@ -5,6 +5,83 @@ import apiClient from './apiClient';
 import { unwrapResponse } from './unwrapResponse';
 import { API_ENDPOINTS } from '../../constants/api';
 import realmService from '../database/realmService';
+import { getCurrentSyncUserId, isOwnedByUser } from '../sync/syncOwner';
+
+/**
+ * Realm 结果按当前账号过滤。
+ * 无归属（null/空串）保留为旧数据；有明确归属的其他账号记录必须隔离（NA-SEARCH-10）。
+ */
+const filterByOwner = (results, currentUserId) => {
+  if (!currentUserId) {
+    return results;
+  }
+  try {
+    return results.filtered(
+      'user_id == nil OR user_id == "" OR user_id == $0',
+      String(currentUserId),
+    );
+  } catch (error) {
+    // 精简 Realm/mock 不支持该谓词时，调用方仍会做一次 JS 过滤。
+    return results;
+  }
+};
+
+const toPlainLocalNote = note => ({
+  _id: String(note._id),
+  id: note.id != null ? String(note.id) : String(note._id),
+  title: String(note.title || ''),
+  content: String(note.content || ''),
+  type: note.type ? String(note.type) : undefined,
+  noteType: note.noteType ? String(note.noteType) : undefined,
+  tags:
+    note.tags && typeof note.tags.length === 'number'
+      ? Array.from(note.tags).map(String)
+      : Array.isArray(note.tags)
+        ? note.tags.map(String)
+        : [],
+  category_id: note.category_id ? String(note.category_id) : null,
+  file_name: note.file_name ? String(note.file_name) : null,
+  file_uri: note.file_uri ? String(note.file_uri) : null,
+  uri: note.uri ? String(note.uri) : null,
+  path: note.path ? String(note.path) : null,
+  file_path: note.file_path ? String(note.file_path) : null,
+  url: note.url ? String(note.url) : null,
+  user_id: note.user_id ? String(note.user_id) : null,
+  // NA-SEARCH-05：结果页按创建时间筛选/排序，本地结果必须带时间字段。
+  created_at: note.created_at instanceof Date ? note.created_at : null,
+  createdAt: note.created_at instanceof Date ? note.created_at : null,
+  updated_at: note.updated_at instanceof Date ? note.updated_at : new Date(),
+  updatedAt: note.updated_at instanceof Date ? note.updated_at : new Date(),
+});
+
+/**
+ * 本地笔记搜索（直接查 Realm，不依赖首页已加载的前 50 条）。
+ * 标题/正文先在 Realm 侧做子串过滤，最多物化 `limit` 条，避免 10 万条全量扫描。
+ * @param {string} query
+ * @param {{limit?:number, currentUserId?:string|null}} options
+ * @returns {Promise<Array<Object>>}
+ */
+export const searchLocalNotes = async (query, { limit = 1000, currentUserId } = {}) => {
+  const realm = await realmService.getRealm();
+  const ownerId =
+    currentUserId === undefined ? await getCurrentSyncUserId() : currentUserId;
+
+  const trimmed = String(query || '').trim();
+  let results = realm.objects('Note').filtered('is_deleted == false');
+  if (trimmed) {
+    results = results.filtered(
+      'title CONTAINS[c] $0 OR content CONTAINS[c] $0',
+      trimmed,
+    );
+  }
+
+  results = filterByOwner(results, ownerId);
+
+  const page = results.sorted('updated_at', true).slice(0, limit);
+  return Array.from(page)
+    .filter(note => isOwnedByUser(note, ownerId))
+    .map(toPlainLocalNote);
+};
 
 /**
  * 基础搜索
@@ -121,13 +198,19 @@ export const getSearchSuggestions = async (query, limit = 5) => {
       const loweredQuery = (query || '').toLowerCase();
 
       // 仅使用 title 生成建议，避免 10 万条笔记场景下扫描 content
-      const notes = realm.objects('Note')
-        .filtered('is_deleted == false')
+      const currentUserId = await getCurrentSyncUserId();
+      const notes = filterByOwner(
+        realm.objects('Note').filtered('is_deleted == false'),
+        currentUserId,
+      )
         .sorted('updated_at', true)
         .slice(0, 500);
 
       const keywords = new Set();
       for (const note of notes) {
+        if (!isOwnedByUser(note, currentUserId)) {
+          continue;
+        }
         const title = String(note.title || '');
         const titleLower = title.toLowerCase();
         if (!loweredQuery || !titleLower.includes(loweredQuery)) {
@@ -193,8 +276,11 @@ export const textSearch = async (query, params = {}) => {
 
       // 使用 SearchIndex 模型执行过滤
       // SearchIndex 表不含 strokeData 等大字段，查询速度远快于 Note 表
-      let indexResults = realm.objects('SearchIndex')
-        .filtered('is_deleted == false');
+      const currentUserId = await getCurrentSyncUserId();
+      let indexResults = filterByOwner(
+        realm.objects('SearchIndex').filtered('is_deleted == false'),
+        currentUserId,
+      );
 
       if (searchQuery) {
         indexResults = indexResults.filtered(
@@ -210,7 +296,9 @@ export const textSearch = async (query, params = {}) => {
       const page = indexResults.sorted('updated_at', true).slice(skip, skip + limit);
 
       // 转换为输出格式
-      const results = Array.from(page).map(idx => ({
+      const results = Array.from(page)
+        .filter(idx => isOwnedByUser(idx, currentUserId))
+        .map(idx => ({
         _id: idx.entity_id,
         title: idx.title,
         type: idx.entity_type,
@@ -371,6 +459,7 @@ const searchApi = {
   semanticSearch,
   searchByTags,
   getSearchSuggestions,
+  searchLocalNotes,
   textSearch,
   voiceSearch,
   imageSearch,

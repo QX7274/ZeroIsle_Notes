@@ -38,6 +38,18 @@ RN.PermissionsAndroid = { request: jest.fn(async () => true) };
 RN.AppState = { currentState: 'active', addEventListener: jest.fn(() => ({ remove: jest.fn() })) };
 RN.UIManager = { dispatchViewManagerCommand: jest.fn() };
 RN.findNodeHandle = jest.fn(() => 1);
+// 默认 mock 把原生组件降级为字符串宿主组件，ref 永远是 null；
+// NA-PAGED-06 的页面管理依赖 noteViewRef 判断「原生就绪」，这里用类组件承载 ref。
+RN.requireNativeComponent = (name) => {
+  const ReactMock = require('react');
+  class NativeComponent extends ReactMock.Component {
+    render() {
+      return ReactMock.createElement(name, this.props);
+    }
+  }
+  NativeComponent.displayName = `Native(${name})`;
+  return NativeComponent;
+};
 
 const alertMock = RN.Alert.alert;
 
@@ -93,10 +105,14 @@ const createFakeRealm = () => ({
   write: jest.fn((fn) => fn()),
   addListener: jest.fn(),
   removeListener: jest.fn(),
+  // 分页导出保存会检查 schema 是否含 pages/pageStyle（真实 Realm 总有 schema）
+  schema: [],
 });
 
 const mockRealmService = {
   getRealm: jest.fn(async () => createFakeRealm()),
+  // 卡片保存已走 notesApi.updateNote；createNoteMutationMetadata 需要该 API。
+  createObjectId: jest.fn(() => 'abcdef0123456789abcdef01'),
 };
 
 jest.mock('../../../services/database/realmService', () => ({
@@ -166,15 +182,20 @@ jest.mock('../../../services/memory/MemoryMonitor', () => ({
 }));
 
 // 原生工具栏桥接：返回最小 toolbarProps（锚点不落在其中）
+// NA-PAGED-06 的页面管理需要 exportNote / importAnnotations / setPage 三个真实命令入口。
+const mockToolbarBridge = {
+  requestRecognition: jest.fn(async () => ''),
+  scheduleRecognition: jest.fn(),
+  exportNote: jest.fn(() => true),
+  importAnnotations: jest.fn(() => true),
+  setPage: jest.fn(() => true),
+  currentTool: 'pen',
+  currentColor: '#000000',
+  currentStrokeWidth: 2,
+};
 jest.mock('../../../hooks/useNativeToolbarBridge', () => ({
   __esModule: true,
-  useNativeToolbarBridge: () => ({
-    requestRecognition: jest.fn(async () => ''),
-    scheduleRecognition: jest.fn(),
-    currentTool: 'pen',
-    currentColor: '#000000',
-    currentStrokeWidth: 2,
-  }),
+  useNativeToolbarBridge: () => mockToolbarBridge,
 }));
 
 // ---------------------------------------------------------------------------
@@ -186,6 +207,16 @@ jest.mock('../../../components/common', () => {
   const Stub = (props) => ReactMock.createElement(View, props, props.children);
   return { Card: Stub, XiaohongshuCard: Stub, DouyinCard: Stub, ZhihuCard: Stub };
 });
+
+// 第八十四批后分页笔记会导入截图分享工具；view-shot 发布的是未转译 ESM，
+// 本套件只渲染锚点，不需要真实截图能力。
+jest.mock('react-native-view-shot', () => ({
+  captureRef: jest.fn(async () => 'file:///tmp/stub.png'),
+}));
+jest.mock('react-native-share', () => ({
+  __esModule: true,
+  default: {open: jest.fn(async () => ({success: true}))},
+}));
 
 jest.mock('../../../components/common/AllInOneToolbar', () => () => null);
 jest.mock('../../../components/viewer/FileHistoryNavigation', () => () => null);
@@ -388,8 +419,8 @@ describe('SkiaPagedCanvasScreenNative 锚点（可达链路）', () => {
     expect(getByTestId('state.pagedCanvas.dirty.visibility.hidden')).toBeTruthy();
     expect(getByTestId('state.pagedCanvas.regionSelect.visibility.hidden')).toBeTruthy();
     expect(getByTestId('state.pagedCanvas.zoomIndicator.visibility.hidden')).toBeTruthy();
-    // 原生 onReady 之前 currentPage 保持初始值 0（如实反映既有状态，不发明状态）
-    expect(getByTestId('state.pagedCanvas.page.current.0')).toBeTruthy();
+    // NA-PAGED-08：currentPage 统一为 1 基，原生 onReady 前初始值就是 1。
+    expect(getByTestId('state.pagedCanvas.page.current.1')).toBeTruthy();
     expect(getByTestId('state.pagedCanvas.page.total.1')).toBeTruthy();
 
     const backHost = getByTestId('action.pagedCanvas.back');
@@ -397,6 +428,108 @@ describe('SkiaPagedCanvasScreenNative 锚点（可达链路）', () => {
 
     expect(backHost.findAllByType(BackButton)).toHaveLength(1);
     expect(saveHost.findAllByType(SaveButton)).toHaveLength(1);
+  });
+
+  it('页面管理入口可达：打开面板并展示五个页面操作（NA-PAGED-06）', async () => {
+    const { getByTestId } = renderPagedCanvas();
+
+    fireEvent.press(getByTestId('action.pagedCanvas.pageManager'));
+
+    await waitFor(() => {
+      expect(getByTestId('modal.pagedCanvas.pageManager')).toBeTruthy();
+    });
+    // 本用例没有 noteId，无法导出真实页面：面板必须给出可读错误，而不是一直转圈或静默。
+    await waitFor(() => {
+      expect(getByTestId('state.pagedCanvas.pageManager.error')).toBeTruthy();
+    });
+    expect(getByTestId('action.pagedCanvas.pageManager.add')).toBeTruthy();
+    expect(getByTestId('action.pagedCanvas.pageManager.duplicate')).toBeTruthy();
+    expect(getByTestId('action.pagedCanvas.pageManager.moveUp')).toBeTruthy();
+    expect(getByTestId('action.pagedCanvas.pageManager.moveDown')).toBeTruthy();
+    expect(getByTestId('action.pagedCanvas.pageManager.delete')).toBeTruthy();
+  });
+
+  it('页面管理：导出快照 → 新增页 → 写回 Realm 并重新导入原生（NA-PAGED-06）', async () => {
+    const navigation = createNavigation();
+    const route = {
+      params: { title: '页面管理', noteStyle: 'lined', noteId: 'note-paged-manage' },
+    };
+    const realm = createFakeRealm();
+    const persistedNote = {
+      _id: 'note-paged-manage',
+      title: '页面管理',
+      content: '',
+      pages: null,
+      currentPage: 1,
+      totalPages: 1,
+      metadata: null,
+      is_synced: true,
+      syncStatus: 'synced',
+    };
+    realm.objectForPrimaryKey = jest.fn(() => persistedNote);
+    mockRealmService.getRealm.mockImplementation(async () => realm);
+
+    const utils = render(
+      React.createElement(SkiaPagedCanvasScreenNative, { route, navigation }),
+    );
+    const nativeView = utils.UNSAFE_getByType('NativePagedNoteView');
+
+    const snapshot = JSON.stringify({
+      noteId: 'note-paged-manage',
+      totalPages: 2,
+      currentPage: 1,
+      scale: 1,
+      pages: [
+        { pageNumber: 1, strokeCount: 0, strokes: [] },
+        { pageNumber: 2, strokeCount: 1, strokes: [{ type: 'stroke' }] },
+      ],
+    });
+
+    fireEvent.press(utils.getByTestId('action.pagedCanvas.pageManager'));
+    // openPageManager 先 persistNoteMeta（异步）再发导出命令
+    await waitFor(() => {
+      expect(mockToolbarBridge.exportNote).toHaveBeenCalledWith('note-paged-manage');
+    });
+
+    await act(async () => {
+      nativeView.props.onExportComplete({
+        nativeEvent: { noteId: 'note-paged-manage', success: true, data: snapshot },
+      });
+    });
+
+    await waitFor(() => {
+      expect(utils.getByTestId('action.pagedCanvas.pageManager.page.2')).toBeTruthy();
+    });
+    // 快照 currentPage=1 是原生 0 基 → 面板当前页应为第 2 页
+    expect(utils.getByTestId('state.pagedCanvas.page.current.2')).toBeTruthy();
+
+    const exportCallsBefore = mockToolbarBridge.exportNote.mock.calls.length;
+    fireEvent.press(utils.getByTestId('action.pagedCanvas.pageManager.add'));
+    await waitFor(() => {
+      expect(mockToolbarBridge.exportNote.mock.calls.length).toBeGreaterThan(exportCallsBefore);
+    });
+    await act(async () => {
+      nativeView.props.onExportComplete({
+        nativeEvent: { noteId: 'note-paged-manage', success: true, data: snapshot },
+      });
+    });
+
+    await waitFor(() => {
+      expect(utils.getByTestId('state.pagedCanvas.page.total.3')).toBeTruthy();
+    });
+    expect(utils.getByTestId('state.pagedCanvas.page.current.3')).toBeTruthy();
+
+    expect(mockToolbarBridge.importAnnotations).toHaveBeenCalled();
+    const imported = JSON.parse(
+      mockToolbarBridge.importAnnotations.mock.calls[mockToolbarBridge.importAnnotations.mock.calls.length - 1][0],
+    );
+    expect(imported.pages).toHaveLength(3);
+    // 原生载荷是 0 基；Realm 列是 1 基
+    expect(imported.currentPage).toBe(2);
+    expect(JSON.parse(persistedNote.pages).pages).toHaveLength(3);
+    expect(persistedNote.currentPage).toBe(3);
+    expect(persistedNote.totalPages).toBe(3);
+    expect(persistedNote.is_synced).toBe(false);
   });
 
   it('原生回调驱动状态锚点：加载完成 / 页码 / 未保存标记（handler 逻辑不变）', async () => {

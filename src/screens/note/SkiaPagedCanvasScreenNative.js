@@ -16,37 +16,89 @@ import {
   StyleSheet,
   Platform,
   Alert,
+  Modal,
   requireNativeComponent,
   AppState,
   findNodeHandle,
+  TouchableOpacity,
 } from 'react-native';
 
 const RNNativePagedNoteView = requireNativeComponent('NativePagedNoteView');
+
+/**
+ * NA-SEARCH-12：页面文本（含 OCR 插入文本）变化后刷新该笔记的搜索索引。
+ * 索引失败只告警，绝不阻断页面保存。
+ */
+const refreshNoteSearchIndex = (realm, targetNoteId) => {
+  try {
+    const indexedNote = realm.objectForPrimaryKey('Note', targetNoteId);
+    if (indexedNote) {
+      upsertNoteIndexSafe(realm, indexedNote);
+    }
+  } catch (indexError) {
+    console.warn('[PagedNote] 刷新搜索索引失败:', indexError?.message || indexError);
+  }
+};
+import Icon from 'react-native-vector-icons/MaterialIcons';
 import { useTheme } from '../../context/ThemeContext';
+import { useAutoSaveTimer } from '../../hooks/useAutoSaveTimer';
 import { useDispatch, useSelector } from 'react-redux';
 import { addNote } from '../../redux/slices/notesSlice';
 import { recognizeTextInRegion } from '../../native/recognitionBridge';
 // 已移除 offlineStorageService 导入，现在直接使用 realmService
 import realmService from '../../services/database/realmService';
 import permanentStorageBridge from '../../native/permanentStorageBridge';
+import { upsertNoteIndexSafe } from '../../services/search/noteIndexService';
 import ViewerLayout from '../../components/viewer/ViewerLayout';
+import {
+  startMeasurement,
+  finishMeasurement,
+} from '../../utils/performanceMonitor';
 import BackButton from '../../components/viewer/BackButton';
 import SaveButton from '../../components/common/SaveButton';
 import LoadingIndicator from '../../components/common/LoadingIndicator';
+import NoteTitleEditorModal from '../../components/note/NoteTitleEditorModal';
+import {
+  buildShareImageFileName,
+  shareViewAsImage,
+} from '../../utils/shareViewAsImage';
+import {
+  buildSharePdfFileName,
+  shareViewAsPdf,
+} from '../../utils/shareViewAsPdf';
 
 
 // 导入原生工具栏桥接Hook
 import { useNativeToolbarBridge, SELECTED_STROKE_MOVE_STEP } from '../../hooks/useNativeToolbarBridge';
 import PageControl from '../../components/viewer/PageControl';
+import PagedNotePageManager from '../../components/note/PagedNotePageManager';
 import ZoomIndicator from '../../components/common/ZoomIndicator';
 import { useAutoSaveOnExit } from '../../hooks/useAutoSaveOnExit';
+import notesApi from '../../services/api/notesApi';
 
 // 导入内存监控服务
 import MemoryMonitor from '../../services/memory/MemoryMonitor';
+
+// NA-PAGED-10：与原生 styleConfig.background 的取值保持一致。
+const PAGE_STYLE_OPTIONS = Object.freeze([
+  {key: 'blank', label: '空白'},
+  {key: 'lined', label: '横线'},
+  {key: 'grid', label: '网格'},
+  {key: 'dotted', label: '点阵'},
+]);
 import {
   buildPagedNoteRecord,
   buildPagedNoteStoragePayload,
+  MAX_PAGED_NOTE_PAGES,
+  resolvePagedNotePageState,
+  resolveExportedUiPage,
 } from './pagedNoteHelpers';
+import {
+  PAGE_MANAGER_OPERATIONS,
+  normalizePagedPages,
+  applyPagedPageOperation,
+  buildPagedPagesPayload,
+} from './pagedNotePageOps';
 import { generateNoteDataHash } from '../../services/data/noteDataHash';
 import { resolveLocalOwnerId, markNoteOpenedAt } from '../../services/offline/getNotes';
 import {
@@ -66,8 +118,11 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [currentPage, setCurrentPage] = useState(0);
+  // NA-PAGED-08：currentPage 统一为 1 基（原生 onPageChange/onReady 上报 0 基索引，进入 JS 时 +1）。
+  const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+  // NA-PAGED-04：纸张样式以落库的 pageStyle 为准；路由参数只在新建时提供初始值。
+  const [pageStyle, setPageStyle] = useState(noteStyle || 'blank');
   const [zoomLevel, setZoomLevel] = useState(1.0);
   const [showZoomIndicator, setShowZoomIndicator] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
@@ -76,6 +131,24 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
   const [toolbarHistoryState, setToolbarHistoryState] = useState({ canUndo: false, canRedo: false });
   const [selectedStrokeIds, setSelectedStrokeIds] = useState([]);
 
+  // NA-PAGED-06：页面管理面板（新增/删除/重排/复制页）
+  const [pageManagerVisible, setPageManagerVisible] = useState(false);
+  // NA-PAGED-10：创建后更换纸张背景（原生 styleConfig.background 支持 blank/lined/grid/dotted）。
+  const [pageStylePickerVisible, setPageStylePickerVisible] = useState(false);
+  // NA-PAGED-07：标题重命名与图片导出/分享。
+  // 路由 title 只用于初始值与加载副作用；displayTitle 是界面与保存使用的当前标题。
+  // 保存回调通过 ref 读取标题，避免把 displayTitle 放进初始化 effect 的依赖而触发重载。
+  const [displayTitle, setDisplayTitle] = useState(title || '分页笔记');
+  const displayTitleRef = useRef(title || '分页笔记');
+  const [titleEditorVisible, setTitleEditorVisible] = useState(false);
+  const [shareImageBusy, setShareImageBusy] = useState(false);
+  // NA-PAGED-07：PNG 与 PDF 都调用 captureRef，共用一个「导出中」闸门，
+  // 避免两次截图同时操作同一个原生视图。
+  const [exportPdfBusy, setExportPdfBusy] = useState(false);
+  const [pageManagerBusy, setPageManagerBusy] = useState(false);
+  const [pageManagerPages, setPageManagerPages] = useState([]);
+  const [pageManagerError, setPageManagerError] = useState(null);
+
   // 区域选择相关状态
   const [isSelectingRegion, setIsSelectingRegion] = useState(false);
   const [selectionRect, setSelectionRect] = useState(null);
@@ -83,11 +156,12 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
   const pendingOCRResolverRef = useRef(null);
 
   const noteViewRef = useRef(null);
-  const autoSaveTimerRef = useRef(null);
   const exportDebounceTimerRef = useRef(null);
   const exportInFlightRef = useRef(false);
   const lastExportAtRef = useRef(0);
   const pendingExportReasonRef = useRef(null);
+  // AUD-A-006：手动保存必须等到原生导出并落库后才算成功。
+  const exportWaitersRef = useRef([]);
 
 
   // ========== 使用原生工具栏桥接Hook ==========
@@ -208,11 +282,92 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
           currentPage,
           totalPages,
           scale: zoomLevel,
+          pageStyle: pageStyle || 'blank',
           updated_at: new Date(),
         });
       }
     });
-  }, [noteId, currentPage, totalPages, zoomLevel]);
+  }, [noteId, currentPage, totalPages, zoomLevel, pageStyle]);
+
+  // NA-PAGED-10：立即写入纸张样式，避免用户改完背景后杀进程丢失。
+  const handleSelectPageStyle = useCallback(async (nextStyle) => {
+    setPageStyle(nextStyle);
+    setPageStylePickerVisible(false);
+    if (!noteId) {return;}
+    try {
+      const realm = await realmService.getRealm();
+      realm.write(() => {
+        const note = realm.objectForPrimaryKey('Note', noteId);
+        if (note) {
+          note.pageStyle = nextStyle;
+          note.updated_at = new Date();
+        }
+      });
+    } catch (error) {
+      console.warn('[PagedNote] 保存纸张样式失败:', error);
+    }
+  }, [noteId]);
+
+  // NA-PAGED-07：重命名后走 notesApi.updateNote（本地写入 + 待同步队列 + 增量索引），
+  // 失败回滚界面标题并明确提示，避免「看着改了、库里没改」。
+  const handleRenameNote = useCallback(async nextTitle => {
+    const trimmed = String(nextTitle || '').trim();
+    if (!trimmed || trimmed === displayTitleRef.current) {
+      setTitleEditorVisible(false);
+      return;
+    }
+    const previous = displayTitleRef.current;
+    displayTitleRef.current = trimmed;
+    setDisplayTitle(trimmed);
+    setTitleEditorVisible(false);
+    if (!noteId) {
+      return;
+    }
+    try {
+      await notesApi.updateNote(noteId, { title: trimmed });
+    } catch (error) {
+      displayTitleRef.current = previous;
+      setDisplayTitle(previous);
+      Alert.alert('重命名失败', error?.message || '请稍后重试');
+    }
+  }, [noteId]);
+
+  const handleShareImage = useCallback(async () => {
+    if (shareImageBusy || exportPdfBusy) {
+      return;
+    }
+    setShareImageBusy(true);
+    try {
+      await shareViewAsImage(noteViewRef.current, {
+        fileName: buildShareImageFileName(displayTitleRef.current, '分页笔记'),
+        title: displayTitleRef.current || '分页笔记',
+      });
+    } catch (error) {
+      Alert.alert('分享失败', error?.message || '无法导出图片，请稍后重试');
+    } finally {
+      setShareImageBusy(false);
+    }
+  }, [shareImageBusy, exportPdfBusy]);
+
+  const handleExportPdf = useCallback(async () => {
+    if (shareImageBusy || exportPdfBusy) {
+      return;
+    }
+    setExportPdfBusy(true);
+    try {
+      await shareViewAsPdf(noteViewRef.current, {
+        fileName: buildSharePdfFileName(displayTitleRef.current, '分页笔记'),
+        title: displayTitleRef.current || '分页笔记',
+      });
+    } catch (pdfError) {
+      Alert.alert(
+        '导出 PDF 失败',
+        pdfError?.message || '无法生成 PDF，请稍后重试',
+      );
+    } finally {
+      setExportPdfBusy(false);
+    }
+  }, [shareImageBusy, exportPdfBusy]);
 
   const dispatchExportNote = useCallback(() => {
     if (!noteViewRef.current || !noteId) {return false;}
@@ -222,23 +377,35 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
   }, [noteId, toolbarPropsBase]);
 
   const scheduleExportNote = useCallback(async (reason, options = {}) => {
-    const { immediate = false, minIntervalMs = 1200 } = options;
-    if (!hasUnsavedChanges || !noteId || !noteViewRef.current) {return;}
+    const { immediate = false, minIntervalMs = 1200, timeoutMs = 15000 } = options;
+    if (!hasUnsavedChanges || !noteId || !noteViewRef.current) {return undefined;}
 
     pendingExportReasonRef.current = reason;
 
+    const waitForExportCompletion = () => new Promise(resolve => {
+      const timer = setTimeout(() => {
+        exportWaitersRef.current = exportWaitersRef.current.filter(waiter => waiter.timer !== timer);
+        resolve({ success: false, error: '导出超时，笔迹可能尚未落盘' });
+      }, timeoutMs);
+      exportWaitersRef.current.push({ resolve, timer });
+    });
+
     const runExport = async () => {
-      if (!hasUnsavedChanges || exportInFlightRef.current) {return;}
+      if (!hasUnsavedChanges || exportInFlightRef.current) {return false;}
       exportInFlightRef.current = true;
       try {
         await persistNoteMeta();
         const dispatched = dispatchExportNote();
-        if (dispatched) {
-          lastExportAtRef.current = Date.now();
-          console.log(`[SkiaPagedCanvasScreenNative] 导出触发(${pendingExportReasonRef.current || 'unknown'})`);
+        if (!dispatched) {
+          return false;
         }
+        lastExportAtRef.current = Date.now();
+        console.log(`[SkiaPagedCanvasScreenNative] 导出触发(${pendingExportReasonRef.current || 'unknown'})`);
+        // 等待原生 onExportComplete/onError，确保笔迹真的落盘后才返回成功。
+        return await waitForExportCompletion();
       } catch (err) {
         console.error('[SkiaPagedCanvasScreenNative] 导出调度失败:', err);
+        return { success: false, error: err?.message || '导出调度失败' };
       } finally {
         exportInFlightRef.current = false;
         pendingExportReasonRef.current = null;
@@ -250,8 +417,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         clearTimeout(exportDebounceTimerRef.current);
         exportDebounceTimerRef.current = null;
       }
-      await runExport();
-      return;
+      return runExport();
     }
 
     const elapsed = Date.now() - lastExportAtRef.current;
@@ -264,7 +430,53 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
       exportDebounceTimerRef.current = null;
       runExport();
     }, waitMs);
+    return undefined;
   }, [hasUnsavedChanges, noteId, persistNoteMeta, dispatchExportNote]);
+
+  const settleExportCompletion = useCallback((result) => {
+    const waiters = exportWaitersRef.current;
+    exportWaitersRef.current = [];
+    waiters.forEach(({ resolve, timer }) => {
+      clearTimeout(timer);
+      resolve(result);
+    });
+  }, []);
+
+  /**
+   * NA-PAGED-06：请求一份最新的页面快照。
+   *
+   * 页面结构只能以原生侧为准（用户可能刚画了新笔迹），因此先触发一次 exportNote，
+   * 等 onExportComplete 把完整页面 JSON 交回来。若有导出正在进行，直接复用那一次。
+   */
+  const requestPagesSnapshot = useCallback(async () => {
+    const waiter = new Promise(resolve => {
+      const timer = setTimeout(() => {
+        exportWaitersRef.current = exportWaitersRef.current.filter(entry => entry.timer !== timer);
+        resolve({ success: false, error: '导出超时' });
+      }, 15000);
+      exportWaitersRef.current.push({ resolve, timer });
+    });
+
+    if (!exportInFlightRef.current) {
+      exportInFlightRef.current = true;
+      try {
+        await persistNoteMeta();
+        if (!dispatchExportNote()) {
+          settleExportCompletion({ success: false, error: '原生组件未就绪' });
+        }
+      } catch (snapshotError) {
+        settleExportCompletion({
+          success: false,
+          error: snapshotError?.message || '导出页面失败',
+        });
+      } finally {
+        exportInFlightRef.current = false;
+      }
+    }
+
+    const result = await waiter;
+    return result && result.success && result.data ? result.data : null;
+  }, [dispatchExportNote, persistNoteMeta, settleExportCompletion]);
 
   const handleRegionTouchEnd = useCallback(() => {
     // Selection is complete, wait for user to confirm or cancel
@@ -342,7 +554,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
     try {
       const fileHistoryService = require('../../services/fileHistoryService').default;
-      const effectiveTitle = (title || '分页笔记').trim();
+      const effectiveTitle = (displayTitle || '分页笔记').trim();
       if (isMounted && noteId && effectiveTitle && fileHistoryService && fileHistoryService.addFile) {
         console.log('[SkiaPagedCanvasScreenNative] 添加到文件历史记录:', { noteId, effectiveTitle });
         fileHistoryService.addFile({
@@ -369,36 +581,21 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
     return () => {
       isMounted = false;
     };
-  }, [noteId, title]);
+  }, [noteId, displayTitle]);
 
-  // ✅ 自动保存机制：仅调度导出，不在笔迹路径重复写库
-  useEffect(() => {
-    if (!autoSaveEnabled) {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-      return undefined;
-    }
-
-    if (hasUnsavedChanges && noteId && noteViewRef.current) {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-      }
-
-      autoSaveTimerRef.current = setTimeout(() => {
-        console.log('[SkiaPagedCanvasScreenNative] 自动保存调度触发...');
-        scheduleExportNote('auto-save', { immediate: false, minIntervalMs: 1200 });
-      }, 3000);
-    }
-
-    return () => {
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
-      }
-    };
-  }, [autoSaveEnabled, hasUnsavedChanges, noteId, scheduleExportNote]);
+  // ✅ 自动保存机制：仅调度导出，不在笔迹路径重复写库。
+  // NA-STACK-08：定时器逻辑抽到 useAutoSaveTimer，可用假定时器行为测试。
+  useAutoSaveTimer({
+    enabled: autoSaveEnabled,
+    hasUnsavedChanges,
+    noteId,
+    ready: Boolean(noteViewRef.current),
+    onAutoSave: () => {
+      console.log('[SkiaPagedCanvasScreenNative] 自动保存调度触发...');
+      scheduleExportNote('auto-save', { immediate: false, minIntervalMs: 1200 });
+    },
+    delayMs: 3000,
+  });
 
   // ✅ 组件卸载时保存数据
   useEffect(() => {
@@ -407,10 +604,6 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
     return () => {
       if (hasUnsavedChanges && noteView && noteId) {
         dispatchExportNote();
-      }
-      if (autoSaveTimerRef.current) {
-        clearTimeout(autoSaveTimerRef.current);
-        autoSaveTimerRef.current = null;
       }
       if (exportDebounceTimerRef.current) {
         clearTimeout(exportDebounceTimerRef.current);
@@ -436,13 +629,21 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
     const { totalPages: readyTotalPages, currentPage: readyCurrentPage } = event.nativeEvent;
     console.log('[SkiaPagedCanvasScreenNative] 原生组件就绪', { totalPages: readyTotalPages, currentPage: readyCurrentPage });
 
-    // 验证页数是否合理
-    const validTotalPages = (readyTotalPages && readyTotalPages > 0 && readyTotalPages < 100) ? readyTotalPages : 1;
-    setTotalPages(validTotalPages);
-
-    // currentPage从原生来是0-based，UI显示需要1-based
-    const validCurrentPage = (readyCurrentPage >= 0 && readyCurrentPage < validTotalPages) ? readyCurrentPage : 0;
-    setCurrentPage(validCurrentPage + 1);
+    // NA-PAGED-05/08：不再把「超过 100 页」当损坏数据重置为 1 页；
+    // 页数与页码统一归一为 1 基，超上限时保留可见上限并提示。
+    const {
+      total: readyPageTotal,
+      uiPage: readyUiPage,
+      capped: pageCountCapped,
+    } = resolvePagedNotePageState(readyTotalPages, readyCurrentPage);
+    setTotalPages(readyPageTotal);
+    setCurrentPage(readyUiPage);
+    if (pageCountCapped) {
+      Alert.alert(
+        '页数过多',
+        `单篇分页笔记最多显示 ${MAX_PAGED_NOTE_PAGES} 页，超出部分暂不支持在页码控件中跳转。`,
+      );
+    }
 
     setIsLoading(false);
 
@@ -509,7 +710,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
       const ownerId = await resolveLocalOwnerId();
       const newNote = buildPagedNoteRecord({
         noteId,
-        title,
+        title: displayTitleRef.current,
         noteStyle,
         userId: ownerId,
       });
@@ -530,7 +731,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
           await permanentStorageBridge.createNote({
             ...buildPagedNoteStoragePayload({
               noteId,
-              title,
+              title: displayTitleRef.current,
               noteStyle,
             }),
           });
@@ -549,9 +750,13 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
       setError('创建笔记失败');
       setIsLoading(false);
     }
-  }, [noteId, title, noteStyle, dispatch]);
+  }, [noteId, noteStyle, dispatch]);
 
   const loadNote = useCallback(async (id) => {
+    // NA-UX-17：画布/分页笔记从读取 Realm 到恢复状态完成的时间。
+    const loadMeasurement = startMeasurement('canvas.load', {
+      screen: 'paged',
+    });
     setIsLoading(true);
     setError(null);
 
@@ -571,8 +776,8 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
           hasPagesData: !!noteData.pages,
         });
 
-        // 恢复保存的状态
-        if (noteData.currentPage !== undefined) {
+        // 恢复保存的状态；currentPage 以 1 基落库，0 视为无效（等待 onReady 校正）。
+        if (noteData.currentPage !== undefined && noteData.currentPage >= 1) {
           setCurrentPage(noteData.currentPage);
         }
         if (noteData.totalPages !== undefined && noteData.totalPages > 0) {
@@ -580,6 +785,11 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         }
         if (noteData.scale !== undefined) {
           setZoomLevel(noteData.scale);
+        }
+        // 兼容旧记录：历史上纸张样式写在 noteStyle，新记录统一写 pageStyle。
+        const storedStyle = noteData.pageStyle || noteData.noteStyle;
+        if (storedStyle) {
+          setPageStyle(storedStyle);
         }
 
         // ✅ 数据导入将在handleReady中进行，不使用setTimeout
@@ -591,6 +801,8 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
       console.error('[SkiaPagedCanvasScreenNative] 加载笔记失败:', err);
       setError('加载笔记失败');
       setIsLoading(false);
+    } finally {
+      finishMeasurement(loadMeasurement);
     }
   }, []);
 
@@ -663,10 +875,11 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
   // 处理导出完成事件 - 保存笔迹数据到数据库
   const handleExportComplete = useCallback(async (event) => {
-    const { noteId: exportedNoteId, data, success } = event.nativeEvent;
+    const { noteId: exportedNoteId, data, success, error: exportError } = event.nativeEvent;
 
     if (!success) {
-      console.error('[SkiaPagedCanvasScreenNative] 导出失败');
+      console.error('[SkiaPagedCanvasScreenNative] 导出失败', exportError);
+      settleExportCompletion({ success: false, error: exportError || '原生导出失败' });
       return;
     }
 
@@ -679,6 +892,17 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
       // 解析导出的数据
       const noteData = typeof data === 'string' ? JSON.parse(data) : data;
+
+      // NA-PAGED-06：导出里的 currentPage 是原生 0 基索引，而 Realm 列/JS state 是 1 基。
+      // 旧代码直接写 noteData.currentPage，导致「第 3 页保存后 reopen 落在第 2 页」。
+      const exportedTotalPages = Number(noteData.totalPages) > 0
+        ? Math.floor(Number(noteData.totalPages))
+        : totalPages;
+      const exportedUiPage = resolveExportedUiPage(
+        noteData.currentPage,
+        exportedTotalPages,
+        currentPage,
+      );
 
       // 保存到数据库
       const realm = await realmService.getRealm();
@@ -705,11 +929,11 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
           console.log('[SkiaPagedCanvasScreenNative] Note不存在，创建新的Note记录');
           note = realm.create('Note', withPreviewMetadata(buildPagedNoteRecord({
             noteId: exportedNoteId,
-            title: title || '分页笔记',
-            noteStyle: noteStyle || 'blank',
+            title: displayTitleRef.current || '分页笔记',
+            noteStyle: pageStyle || 'blank',
             pages: [],
-            currentPage: noteData.currentPage || currentPage,
-            totalPages: noteData.totalPages || totalPages,
+            currentPage: exportedUiPage,
+            totalPages: exportedTotalPages,
             scale: noteData.scale || zoomLevel,
             userId: ownerId,
           })), 'modified');
@@ -720,10 +944,13 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
         Object.assign(note, {
           pages: pagesDataStr, // 保存完整的页面数据JSON
-          currentPage: noteData.currentPage || currentPage,
-          totalPages: noteData.totalPages || totalPages,
-          pageStyle: noteData.pageStyle || noteStyle || 'blank',
+          currentPage: exportedUiPage,
+          totalPages: exportedTotalPages,
+          pageStyle: noteData.pageStyle || pageStyle || 'blank',
           scale: noteData.scale || zoomLevel,
+          // 本地笔迹变化后必须待同步，避免下行同步用服务端旧页面覆盖。
+          is_synced: false,
+          syncStatus: 'pending',
           updated_at: new Date(),
         });
         // 大字段在同一事务内补写，重算预览元数据，保证徽标与实际数据一致
@@ -753,8 +980,13 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         });
       });
 
+      // NA-SEARCH-12：页面文本变化后刷新搜索索引（失败不阻断保存）。
+      refreshNoteSearchIndex(realm, exportedNoteId);
+
       setHasUnsavedChanges(false);
       console.log('[SkiaPagedCanvasScreenNative] 页面数据保存完成');
+      // data 一并交给等待者：页面管理需要最新快照（NA-PAGED-06），保存流程会忽略它。
+      settleExportCompletion({ success: true, noteId: exportedNoteId, data: noteData });
 
       // 同步写入原生永久存储（参考PDF实现）
       try {
@@ -763,9 +995,9 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
           await permanentStorageBridge.updateNote(exportedNoteId, {
             type: 'paged_note',
             pages: typeof data === 'string' ? data : JSON.stringify(data),
-            currentPage: noteData.currentPage || currentPage,
-            totalPages: noteData.totalPages || totalPages,
-            pageStyle: noteData.pageStyle || noteStyle || 'blank',
+            currentPage: exportedUiPage,
+            totalPages: exportedTotalPages,
+            pageStyle: noteData.pageStyle || pageStyle || 'blank',
             scale: noteData.scale || zoomLevel,
             updated_at: new Date(),
           });
@@ -776,11 +1008,153 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
       } catch (e) {
         console.warn('[PagedNote] 原生永久存储更新失败，将继续使用本地数据库', e?.message || e);
       }
+
+      // NA-PAGED-11：直接写 Realm 不会进 OfflineQueue，服务端永远收不到 pages。
+      // 固定 queueKey 覆盖同一条快照，避免高频导出堆积全量笔迹记录。
+      try {
+        await notesApi.markNotePendingSync(exportedNoteId, { queueKey: 'paged_export' });
+      } catch (queueError) {
+        console.warn('[PagedNote] 笔记入同步队列失败，将在下次保存重试', queueError?.message || queueError);
+      }
     } catch (error) {
       console.error('[SkiaPagedCanvasScreenNative] 保存页面数据失败:', error);
       console.error('[SkiaPagedCanvasScreenNative] 错误堆栈:', error.stack);
+      settleExportCompletion({ success: false, error: error?.message || '保存页面数据失败' });
     }
-  }, [title, noteStyle, currentPage, totalPages, zoomLevel]);
+  }, [pageStyle, currentPage, totalPages, zoomLevel, settleExportCompletion]);
+
+  // NA-PAGED-06：把页面结构操作结果写回 Realm。pages 仍保存原生导出 JSON 格式，
+  // currentPage 列写 1 基（与 loadNote/onReady 的口径一致）。
+  const persistManagedPages = useCallback(async (pages, nextPage, payloadJson) => {
+    const realm = await realmService.getRealm();
+    let wrote = false;
+    realm.write(() => {
+      const note = realm.objectForPrimaryKey('Note', noteId);
+      if (!note) {
+        return;
+      }
+      Object.assign(note, {
+        pages: payloadJson,
+        currentPage: nextPage,
+        totalPages: pages.length,
+        is_synced: false,
+        syncStatus: 'pending',
+        updated_at: new Date(),
+      });
+      note.metadata = mergePreviewMetadata(note.metadata, buildNotePreview({
+        content: note.content,
+        pages: note.pages,
+        strokeData: note.strokeData,
+      }));
+      note.dataHash = generateNoteDataHash(note);
+      wrote = true;
+    });
+    if (!wrote) {
+      throw new Error('笔记不存在，无法保存页面变更');
+    }
+    // NA-SEARCH-12：页面结构/文本变化后刷新搜索索引（失败不阻断保存）。
+    refreshNoteSearchIndex(realm, noteId);
+    try {
+      await notesApi.markNotePendingSync(noteId, { queueKey: 'paged_export' });
+    } catch (queueError) {
+      // 页面变更已经落库；入队失败不阻断 UI，下一次保存会再入队。
+      console.warn('[PagedNote] 页面变更入同步队列失败:', queueError?.message || queueError);
+    }
+  }, [noteId]);
+
+  const applyPageManagerOperation = useCallback(async (operation) => {
+    if (pageManagerBusy) {
+      return;
+    }
+    setPageManagerBusy(true);
+    setPageManagerError(null);
+    try {
+      const snapshot = await requestPagesSnapshot();
+      const sourcePages = normalizePagedPages(snapshot);
+      if (sourcePages.length === 0) {
+        setPageManagerError('无法读取页面数据，请稍后重试');
+        return;
+      }
+
+      const outcome = applyPagedPageOperation(sourcePages, currentPage, operation);
+      setPageManagerPages(outcome.pages);
+      if (!outcome.changed) {
+        if (outcome.error) {
+          setPageManagerError(outcome.error);
+        }
+        return;
+      }
+
+      const payload = buildPagedPagesPayload(outcome.pages, outcome.currentPage, {
+        scale: zoomLevel,
+      });
+      const payloadJson = JSON.stringify(payload);
+      // 先落库再导入：importNote 会触发 onReady，handleReady 会在 500ms 后按 Realm 重导，
+      // 顺序反了会把刚做的页面变更覆盖回旧数据。
+      await persistManagedPages(outcome.pages, outcome.currentPage, payloadJson);
+      toolbarPropsBase.importAnnotations(payloadJson);
+
+      setTotalPages(outcome.pages.length);
+      setCurrentPage(outcome.currentPage);
+      setHasUnsavedChanges(true);
+    } catch (pageError) {
+      console.error('[SkiaPagedCanvasScreenNative] 页面操作失败:', pageError);
+      setPageManagerError(pageError?.message || '页面操作失败');
+    } finally {
+      setPageManagerBusy(false);
+    }
+  }, [
+    currentPage,
+    pageManagerBusy,
+    persistManagedPages,
+    requestPagesSnapshot,
+    toolbarPropsBase,
+    zoomLevel,
+  ]);
+
+  const openPageManager = useCallback(async () => {
+    setPageManagerVisible(true);
+    setPageManagerBusy(true);
+    setPageManagerError(null);
+    try {
+      const snapshot = await requestPagesSnapshot();
+      const pages = normalizePagedPages(snapshot);
+      setPageManagerPages(pages);
+      if (pages.length === 0) {
+        setPageManagerError('无法读取页面数据，请稍后重试');
+        return;
+      }
+      // 以原生快照为准校正当前页：用户可能刚翻页，JS 的 onPageChange 尚未反映到 state。
+      if (snapshot && snapshot.currentPage !== undefined) {
+        const snapshotPage = resolveExportedUiPage(
+          snapshot.currentPage,
+          pages.length,
+          currentPage,
+        );
+        setCurrentPage(snapshotPage);
+      }
+    } catch (pageError) {
+      setPageManagerPages([]);
+      setPageManagerError(pageError?.message || '无法读取页面数据');
+    } finally {
+      setPageManagerBusy(false);
+    }
+  }, [currentPage, requestPagesSnapshot]);
+
+  const closePageManager = useCallback(() => {
+    if (!pageManagerBusy) {
+      setPageManagerVisible(false);
+      setPageManagerError(null);
+    }
+  }, [pageManagerBusy]);
+
+  const handlePageManagerSelect = useCallback((pageNumber) => {
+    const page = Math.min(Math.max(Number(pageNumber) || 1, 1), Math.max(totalPages, 1));
+    setCurrentPage(page);
+    toolbarPropsBase.setPage(page - 1);
+    setPageManagerVisible(false);
+    setPageManagerError(null);
+  }, [toolbarPropsBase, totalPages]);
 
   const handleSave = useCallback(async () => {
     console.log('[SkiaPagedCanvasScreenNative] 保存笔记...');
@@ -789,14 +1163,23 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         throw new Error('原生组件或笔记ID无效');
       }
 
-      await scheduleExportNote('manual-save', { immediate: true });
+      // AUD-A-006：等待原生导出 + Realm 落库确认，导出失败不再报「保存成功」。
+      const exportResult = await scheduleExportNote('manual-save', { immediate: true });
+      if (exportResult === false) {
+        throw new Error('导出命令未能发送，请重试');
+      }
+      if (exportResult && exportResult.success === false) {
+        throw new Error(exportResult.error || '导出未完成，笔迹尚未落盘');
+      }
+
       setHasUnsavedChanges(false);
       console.log('[SkiaPagedCanvasScreenNative] 笔记保存成功');
 
       return { success: true };
     } catch (error) {
       console.error('[SkiaPagedCanvasScreenNative] 保存失败:', error);
-      return { success: false, error: error.message };
+      // SaveButton 依据异常展示错误弹窗；不能吞掉后返回 success。
+      throw error instanceof Error ? error : new Error(String(error));
     }
   }, [noteId, scheduleExportNote]);
 
@@ -857,36 +1240,48 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
     [noteId]
   );
 
+  const exitPagedNote = useCallback(() => {
+    if (fromFileHistory) {
+      navigation.navigate('Home');
+    } else if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.navigate('Home');
+    }
+  }, [fromFileHistory, navigation]);
+
+  // NA-PAGED-01：退出前复用带导出确认的 handleSave；保存失败不再静默离开。
   const handleGoBackWrapper = useCallback(async () => {
-    try {
-      // ✅ 退出前先保存笔记数据
+    if (noteViewRef.current && noteId) {
       console.log('🔄 [分页笔记] 退出前保存数据...');
-
-      if (noteViewRef.current && noteId) {
-        // 导出笔记数据
-        toolbarPropsBase.exportNote(noteId);
-
-        // 等待一小段时间让导出命令完成
-        await new Promise(resolve => setTimeout(resolve, 300));
-
-        // 强制刷新Realm数据到磁盘
+      try {
+        await handleSave();
         await realmService.forceFlush();
         console.log('✅ [分页笔记] 退出前保存完成');
-      }
-    } catch (error) {
-      console.error('[分页笔记] 退出前保存失败:', error);
-      // 即使保存失败也继续退出
-    } finally {
-      // 导航回上一页
-      if (fromFileHistory) {
-        navigation.navigate('Home');
-      } else if (navigation.canGoBack()) {
-        navigation.goBack();
-      } else {
-        navigation.navigate('Home');
+      } catch (error) {
+        console.error('[分页笔记] 退出前保存失败:', error);
+        Alert.alert(
+          '保存失败',
+          '笔迹尚未确认落盘。可以留在页面重试，或仍然退出。',
+          [
+            { text: '留在页面', style: 'cancel' },
+            { text: '仍然退出', style: 'destructive', onPress: exitPagedNote },
+          ],
+        );
+        return;
       }
     }
-  }, [fromFileHistory, navigation, noteId, toolbarPropsBase]);
+    exitPagedNote();
+  }, [exitPagedNote, handleSave, noteId]);
+
+  // NA-PAGED-02：错误覆盖层提供重试与返回，避免只能杀进程。
+  const handleRetryLoad = useCallback(() => {
+    if (noteId) {
+      loadNote(noteId);
+      return;
+    }
+    createNewNote();
+  }, [createNewNote, loadNote, noteId]);
 
   console.log('[SkiaPagedCanvasScreenNative] 渲染组件，isLoading:', isLoading, 'error:', error, 'noteId:', noteId);
 
@@ -914,18 +1309,90 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
           </View>
         }
         headerRight={
-          /* SaveButton 位于禁改的公共组件内，锚点挂在布局等价的宿主 View 上 */
-          <View testID="action.pagedCanvas.save" pointerEvents="box-none">
-            <SaveButton
-              onSave={handleSave}
-              text="保存"
-              showSuccessToast={true}
-              showErrorAlert={true}
-              style={styles.saveButton}
-            />
+          <View style={styles.headerActions}>
+            {/* NA-PAGED-07：重命名标题 */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={() => setTitleEditorVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="重命名分页笔记"
+              testID="action.pagedCanvas.rename"
+            >
+              <Icon name="edit" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            {/* NA-PAGED-07：把当前页截图交给系统分享面板 */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={handleShareImage}
+              disabled={shareImageBusy || exportPdfBusy}
+              accessibilityRole="button"
+              accessibilityLabel="分享当前分页笔记"
+              accessibilityState={{ disabled: shareImageBusy || exportPdfBusy }}
+              testID="action.pagedCanvas.shareImage"
+            >
+              <Icon
+                name="share"
+                size={22}
+                color={
+                  shareImageBusy || exportPdfBusy
+                    ? colors.textSecondary
+                    : colors.primary
+                }
+              />
+            </TouchableOpacity>
+            {/* NA-PAGED-07：把当前页截图生成 PDF 后交给系统分享面板 */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={handleExportPdf}
+              disabled={shareImageBusy || exportPdfBusy}
+              accessibilityRole="button"
+              accessibilityLabel="导出当前分页笔记为 PDF"
+              accessibilityState={{ disabled: shareImageBusy || exportPdfBusy }}
+              testID="action.pagedCanvas.exportPdf"
+            >
+              <Icon
+                name="picture-as-pdf"
+                size={22}
+                color={
+                  shareImageBusy || exportPdfBusy
+                    ? colors.textSecondary
+                    : colors.primary
+                }
+              />
+            </TouchableOpacity>
+            {/* NA-PAGED-10：创建后更换纸张/背景 */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={() => setPageStylePickerVisible(true)}
+              accessibilityRole="button"
+              accessibilityLabel="更换纸张背景"
+              testID="action.pagedCanvas.pageStyle"
+            >
+              <Icon name="texture" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            {/* NA-PAGED-06：页面管理入口（新增/删除/重排/复制页） */}
+            <TouchableOpacity
+              style={styles.headerIconButton}
+              onPress={openPageManager}
+              accessibilityRole="button"
+              accessibilityLabel="页面管理"
+              testID="action.pagedCanvas.pageManager"
+            >
+              <Icon name="view-carousel" size={22} color={colors.primary} />
+            </TouchableOpacity>
+            {/* SaveButton 位于禁改的公共组件内，锚点挂在布局等价的宿主 View 上 */}
+            <View testID="action.pagedCanvas.save" pointerEvents="box-none">
+              <SaveButton
+                onSave={handleSave}
+                text="保存"
+                showSuccessToast={true}
+                showErrorAlert={true}
+                style={styles.saveButton}
+              />
+            </View>
           </View>
         }
-        title={title || '分页笔记（原生）'}
+        title={displayTitle || '分页笔记（原生）'}
         showExternalToolbar={true}
         toolbarMode="paged"
         toolbarProps={{
@@ -998,7 +1465,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
           style={styles.noteView}
           pointerEvents="auto"
           noteId={noteId}
-          styleConfig={{ background: noteStyle || 'blank' }}
+          styleConfig={{ background: pageStyle || 'blank' }}
           currentTool={toolbarProps.currentTool}
           currentColor={toolbarProps.currentColor}
           currentStrokeWidth={toolbarProps.currentStrokeWidth}
@@ -1014,8 +1481,16 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
 
 
           onError={(event) => {
-            console.error('[SkiaPagedCanvasScreenNative] 原生组件错误:', event.nativeEvent);
-            setError(event.nativeEvent.message || '原生组件发生错误');
+            const nativeError = event.nativeEvent || {};
+            console.error('[SkiaPagedCanvasScreenNative] 原生组件错误:', nativeError);
+            // Android 导出失败走 onError(EXPORT_FAILED)，需结束等待中的保存。
+            if (exportInFlightRef.current) {
+              settleExportCompletion({
+                success: false,
+                error: nativeError.message || '原生导出失败',
+              });
+            }
+            setError(nativeError.message || '原生组件发生错误');
 
 
 
@@ -1066,7 +1541,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
                     pendingOCRResolverRef.current('');
                     pendingOCRResolverRef.current = null;
                   }
-                }} style={{ paddingHorizontal: 16, paddingVertical: 10, color: colors.text }} testID="action.pagedCanvas.region.cancel">Cancel</Text>
+                }} style={{ paddingHorizontal: 16, paddingVertical: 10, color: colors.text }} accessibilityRole="button" accessibilityLabel="取消区域识别" testID="action.pagedCanvas.region.cancel">取消</Text>
                 <Text onPress={async () => {
                   try {
                     if (!selectionRect || !noteViewRef.current) {throw new Error('No region selected');}
@@ -1086,7 +1561,7 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
                     setSelectionRect(null);
                     selectionStartRef.current = null;
                   }
-                }} style={{ paddingHorizontal: 16, paddingVertical: 10, color: colors.primary, fontWeight: '600', borderLeftWidth: 1, borderLeftColor: colors.border }} testID="action.pagedCanvas.region.recognize">Recognize</Text>
+                }} style={{ paddingHorizontal: 16, paddingVertical: 10, color: colors.primary, fontWeight: '600', borderLeftWidth: 1, borderLeftColor: colors.border }} accessibilityRole="button" accessibilityLabel="识别选中区域文字" testID="action.pagedCanvas.region.recognize">识别</Text>
               </View>
             </View>
           </View>
@@ -1104,6 +1579,26 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         {error && (
           <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background, justifyContent: 'center', alignItems: 'center', padding: 20 }]}>
             <Text style={[styles.errorText, { color: colors.error }]}>{error}</Text>
+            <View style={styles.errorActions}>
+              <TouchableOpacity
+                style={[styles.errorButton, { borderColor: colors.primary }]}
+                onPress={handleRetryLoad}
+                accessibilityRole="button"
+                accessibilityLabel="重试加载分页笔记"
+                testID="action.pagedCanvas.error.retry"
+              >
+                <Text style={[styles.errorButtonText, { color: colors.primary }]}>重试</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.errorButton, { borderColor: colors.border }]}
+                onPress={exitPagedNote}
+                accessibilityRole="button"
+                accessibilityLabel="返回上一页"
+                testID="action.pagedCanvas.error.back"
+              >
+                <Text style={[styles.errorButtonText, { color: colors.text }]}>返回</Text>
+              </TouchableOpacity>
+            </View>
           </View>
         )}
       </ViewerLayout>
@@ -1143,12 +1638,86 @@ const SkiaPagedCanvasScreenNative = ({ route, navigation }) => {
         />
       )}
 
+      {/* NA-PAGED-06：页面管理面板 */}
+      <PagedNotePageManager
+        visible={pageManagerVisible}
+        pages={pageManagerPages}
+        currentPage={currentPage}
+        busy={pageManagerBusy}
+        error={pageManagerError}
+        paperStyle={pageStyle}
+        onClose={closePageManager}
+        onSelectPage={handlePageManagerSelect}
+        onAdd={() => applyPageManagerOperation(PAGE_MANAGER_OPERATIONS.ADD)}
+        onDuplicate={() => applyPageManagerOperation(PAGE_MANAGER_OPERATIONS.DUPLICATE)}
+        onDelete={() => applyPageManagerOperation(PAGE_MANAGER_OPERATIONS.DELETE)}
+        onMoveUp={() => applyPageManagerOperation(PAGE_MANAGER_OPERATIONS.MOVE_UP)}
+        onMoveDown={() => applyPageManagerOperation(PAGE_MANAGER_OPERATIONS.MOVE_DOWN)}
+      />
+
+      {/* NA-PAGED-10：纸张背景选择 */}
+      <Modal
+        visible={pageStylePickerVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setPageStylePickerVisible(false)}
+      >
+        <View style={styles.pageStyleBackdrop} testID="overlay.pagedCanvas.pageStyle">
+          <View
+            style={[styles.pageStylePanel, {backgroundColor: colors.surface}]}
+            testID="modal.pagedCanvas.pageStyle"
+          >
+            <Text style={[styles.pageStyleTitle, {color: colors.text}]}>纸张背景</Text>
+            {PAGE_STYLE_OPTIONS.map(option => (
+              <TouchableOpacity
+                key={option.key}
+                style={[
+                  styles.pageStyleOption,
+                  {borderColor: colors.border},
+                  pageStyle === option.key && {borderColor: colors.primary},
+                ]}
+                onPress={() => handleSelectPageStyle(option.key)}
+                accessibilityRole="button"
+                accessibilityState={{selected: pageStyle === option.key}}
+                accessibilityLabel={`纸张背景${option.label}`}
+                testID={`action.pagedCanvas.pageStyle.${option.key}`}
+              >
+                <Text style={[styles.pageStyleOptionText, {color: colors.text}]}>
+                  {option.label}
+                </Text>
+                {pageStyle === option.key && (
+                  <Icon name="check" size={20} color={colors.primary} />
+                )}
+              </TouchableOpacity>
+            ))}
+            <TouchableOpacity
+              style={[styles.pageStyleClose, {backgroundColor: colors.border}]}
+              onPress={() => setPageStylePickerVisible(false)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭纸张背景选择"
+              testID="action.pagedCanvas.pageStyle.close"
+            >
+              <Text style={[styles.pageStyleOptionText, {color: colors.text}]}>关闭</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
       {/* 缩放指示器 - 在ViewerLayout外部 */}
       <ZoomIndicator
         scale={zoomLevel}
         visible={showZoomIndicator}
         autoHideDelay={1000}
         topOffset={60}
+      />
+
+      {/* NA-PAGED-07：标题重命名 */}
+      <NoteTitleEditorModal
+        visible={titleEditorVisible}
+        initialTitle={displayTitle}
+        onClose={() => setTitleEditorVisible(false)}
+        onSubmit={handleRenameNote}
+        testID="pagedCanvas.titleEditor"
       />
     </View>
   );
@@ -1168,13 +1737,87 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     padding: 20,
   },
+  errorActions: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    marginTop: 8,
+  },
+  errorButton: {
+    minHeight: 44,
+    minWidth: 96,
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginHorizontal: 8,
+  },
+  errorButtonText: {
+    fontSize: 15,
+    fontWeight: '600',
+  },
   saveButton: {
     paddingHorizontal: 8,
     paddingVertical: 4,
     marginRight: 4,
     minHeight: 24,
   },
-
+  headerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  pageManagerButton: {
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    marginRight: 2,
+  },
+  // NA-PAGED-07：头部图标按钮统一 44dp 触达目标
+  headerIconButton: {
+    minHeight: 44,
+    minWidth: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  // NA-PAGED-10：纸张背景选择弹窗
+  pageStyleBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.45)',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  pageStylePanel: {
+    alignSelf: 'center',
+    width: '100%',
+    maxWidth: 480,
+    borderRadius: 16,
+    padding: 20,
+  },
+  pageStyleTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    marginBottom: 12,
+  },
+  pageStyleOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: 52,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 16,
+    marginBottom: 8,
+  },
+  pageStyleOptionText: {
+    fontSize: 15,
+  },
+  pageStyleClose: {
+    minHeight: 44,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
 });
 
 export default SkiaPagedCanvasScreenNative;

@@ -12,7 +12,7 @@ import {
   ScrollView,
   Dimensions,
 } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useDispatch, useSelector } from 'react-redux';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
@@ -56,7 +56,11 @@ const { width, height } = Dimensions.get('window');
 /**
  * 知识图谱屏幕组件
  */
-const KnowledgeGraphScreen = ({ navigation, route, kbId: propKbId, embedded: propEmbedded = false }) => {
+const KnowledgeGraphScreen = ({ navigation: navigationProp, route, kbId: propKbId, embedded: propEmbedded = false }) => {
+  // 知识库详情以 <KnowledgeGraphScreen embedded /> 渲染时不会传 navigation prop，
+  // 用 useNavigation 兜底，保证「编辑关系」入口可用（AUD-C-005）。
+  const hookNavigation = useNavigation();
+  const navigation = navigationProp || hookNavigation;
   const dispatch = useDispatch();
   const insets = useSafeAreaInsets();
 
@@ -807,6 +811,7 @@ const KnowledgeGraphScreen = ({ navigation, route, kbId: propKbId, embedded: pro
         visualization={visualization}
         onNodePress={handleNodePress}
         onNodeLongPress={handleNodeDoubleTap}
+        onEditEdge={edge => navigation.navigate('EdgeEdit', { edgeId: edge.id })}
       />
 
       {selectedNode && (
@@ -822,6 +827,9 @@ const KnowledgeGraphScreen = ({ navigation, route, kbId: propKbId, embedded: pro
               style={styles.closeButton}
               onPress={clearSelectedNode}
               disabled={isLoading}
+              accessibilityRole="button"
+              accessibilityLabel="关闭节点信息"
+              accessibilityState={{ disabled: isLoading }}
               testID="action.knowledgeGraph.closeNodeInfo"
             >
               <Icon name="close" size={20} color={colors.text} />

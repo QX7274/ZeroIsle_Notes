@@ -7,7 +7,6 @@ import * as noteAdapter from './noteAdapter';
 import * as categoryAdapter from './categoryAdapter';
 import * as tagAdapter from './tagAdapter';
 import * as fileAdapter from './fileAdapter';
-import * as reminderAdapter from './reminderAdapter';
 import * as aiChatAdapter from './aiChatAdapter';
 import * as knowledgeGraphAdapter from './knowledgeGraphAdapter';
 import * as mindMapAdapter from './mindMapAdapter';
@@ -21,7 +20,6 @@ export {
   categoryAdapter,
   tagAdapter,
   fileAdapter,
-  reminderAdapter,
   aiChatAdapter,
   knowledgeGraphAdapter,
   mindMapAdapter,

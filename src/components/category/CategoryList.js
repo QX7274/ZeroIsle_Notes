@@ -7,6 +7,7 @@ import React from 'react';
 import { View, FlatList, StyleSheet, RefreshControl } from 'react-native';
 import CategoryCard from './CategoryCard';
 import { EmptyState } from '../common';
+import ListSkeleton from '../common/ListSkeleton';
 import { useTheme } from '../../context/ThemeContext';
 
 /**
@@ -52,7 +53,15 @@ const CategoryList = ({
   // 渲染空状态
   const renderEmptyState = () => {
     if (isLoading) {
-      return null;
+      // NA-UX-11：分类首屏用结构骨架，避免加载时整块空白。
+      return (
+        <ListSkeleton
+          rows={5}
+          colors={colors}
+          testID="skeleton.categories"
+          accessibilityLabel="正在加载分类"
+        />
+      );
     }
     return (
       <EmptyState
@@ -69,6 +78,7 @@ const CategoryList = ({
   return (
     <View style={styles.container}>
       <FlatList
+        testID="list.categories"
         data={validCategories}
         renderItem={renderCategory}
         keyExtractor={(item) => item.id || item._id}

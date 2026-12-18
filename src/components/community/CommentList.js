@@ -77,7 +77,13 @@ const CommentList = ({
               <Text variant="caption" color="primary" style={styles.replyToName}>
                 {replyTo.user?.username || '匿名用户'}
               </Text>
-              <TouchableOpacity style={styles.cancelReplyButton} onPress={() => setReplyTo(null)} testID="action.community.commentList.cancelReply">
+              <TouchableOpacity
+                style={styles.cancelReplyButton}
+                onPress={() => setReplyTo(null)}
+                accessibilityRole="button"
+                accessibilityLabel="取消回复"
+                testID="action.community.commentList.cancelReply"
+              >
                 <Icon name="close" size={16} color={colors.text} />
               </TouchableOpacity>
             </View>

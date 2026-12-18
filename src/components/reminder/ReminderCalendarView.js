@@ -548,6 +548,8 @@ const ReminderCalendarView = ({ navigation }) => {
           <TouchableOpacity
             style={[styles.viewModeButton, { backgroundColor: theme.cardBackground }]}
             onPress={toggleViewMode}
+            accessibilityRole="button"
+            accessibilityLabel="切换日历视图"
           >
             <Icon
               name={
@@ -579,12 +581,16 @@ const ReminderCalendarView = ({ navigation }) => {
                 const month = selectedDate.getMonth() + 1;
                 fetchCalendarData(year, month);
               }}
+              accessibilityRole="button"
+              accessibilityLabel="刷新日历数据"
             >
               <Icon name="sync" size={20} color={theme.primary} />
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.addButton, { backgroundColor: theme.primary }]}
               onPress={() => navigation.navigate('ReminderAdd', { date: selectedDate })}
+              accessibilityRole="button"
+              accessibilityLabel="新建提醒"
             >
               <Icon name="add" size={20} color="#ffffff" />
             </TouchableOpacity>

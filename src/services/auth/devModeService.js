@@ -192,7 +192,7 @@ class DevModeService {
           realm.create('StorageItem', {
             key: STORAGE_KEYS.DEV_MODE_STATE,
             value: JSON.stringify(state),
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }
@@ -303,7 +303,7 @@ class DevModeService {
           realm.create('StorageItem', {
             key: STORAGE_KEYS.DEV_ACTION_LOGS,
             value: JSON.stringify(logs),
-            createdAt: new Date(),
+            created_at: new Date(),
             updated_at: new Date(),
           });
         }
@@ -352,7 +352,7 @@ class DevModeService {
             realm.create('StorageItem', {
               key: STORAGE_KEYS.DEV_ACTION_LOGS,
               value: JSON.stringify(filteredLogs),
-              createdAt: new Date(),
+              created_at: new Date(),
               updated_at: new Date(),
             });
           }

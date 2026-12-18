@@ -16,6 +16,7 @@ from channels.generic.websocket import AsyncWebsocketConsumer
 from channels.db import database_sync_to_async
 from asgiref.sync import sync_to_async
 from .services.redis_service import RedisService
+from .services.collaboration_access import can_access_note
 
 logger = logging.getLogger(__name__)
 
@@ -51,10 +52,20 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
             await self.close(code=4002)
             return
         
-        # 验证协作权限 (Assuming this method exists or removing check if not needed, but code showed it)
-        # The previous code showed `await self._check_collaboration_permission()`. Keeping it.
-        has_permission = await self._check_collaboration_permission()
-        if not has_permission:
+        # NA-EXT-04：scope["user"] 是 Django auth User，必须先映射成 MongoUser，
+        # 否则所有者比较永远失败、协作者查询会因 ReferenceField 无法编码而异常。
+        try:
+            self.mongo_user, has_permission = await sync_to_async(can_access_note)(
+                self.note_id, self.user
+            )
+        except Exception as exc:
+            # 权限判定依赖 Mongo；数据库异常时按无权限关闭，避免向客户端
+            # 抛 1011 或误放行。
+            logger.error(f"协作权限判定失败: {exc}")
+            await self.close(code=4003)
+            return
+        if self.mongo_user is None or not has_permission:
+            # 已认证但无 Mongo 镜像 / 非法笔记 ID / 无权限：不创建镜像，直接拒绝。
             await self.close(code=4003)
             return
         
@@ -69,14 +80,16 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
         
         # 添加用户到会话
         user_info = await self._get_user_info()
-        await sync_to_async(self.redis_service.add_user)(str(self.note_id), str(self.user.id), user_info)
+        await sync_to_async(self.redis_service.add_user)(
+            str(self.note_id), str(self.mongo_user.id), user_info
+        )
         
         # 广播用户加入
         await self.channel_layer.group_send(
             self.room_group_name,
             {
                 'type': 'user_joined',
-                'user_id': str(self.user.id),
+                'user_id': str(self.mongo_user.id),
                 'user_info': user_info
             }
         )
@@ -84,37 +97,43 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
         # 发送当前协作状态给新用户
         users = await sync_to_async(self.redis_service.get_users)(str(self.note_id))
         cursors = await sync_to_async(self.redis_service.get_cursors)(str(self.note_id))
-        
+        selections = await sync_to_async(self.redis_service.get_selections)(str(self.note_id))
+
         await self.send(text_data=json.dumps({
             'type': 'session_state',
             'users': users,
-            'cursors': cursors
+            'cursors': cursors,
+            'selections': selections
         }))
         
-        logger.info(f"用户 {self.user.id} 加入笔记 {self.note_id} 的协作")
+        logger.info(f"用户 {self.mongo_user.id} 加入笔记 {self.note_id} 的协作")
 
     async def disconnect(self, close_code):
         """WebSocket 连接断开"""
-        if hasattr(self, 'note_id') and hasattr(self, 'user'):
-            # 从会话移除用户
-            await sync_to_async(self.redis_service.remove_user)(str(self.note_id), str(self.user.id))
-            
-            # 广播用户离开
-            if hasattr(self, 'room_group_name'):
-                await self.channel_layer.group_send(
-                    self.room_group_name,
-                    {
-                        'type': 'user_left',
-                        'user_id': str(self.user.id)
-                    }
-                )
-                
-                await self.channel_layer.group_discard(
-                    self.room_group_name,
-                    self.channel_name
-                )
-            
-            logger.info(f"用户 {self.user.id} 离开笔记 {self.note_id} 的协作")
+        # 只有成功加入房间（group_add + accept）的连接才有 mongo_user 与
+        # room_group_name；connect 阶段被 4001/4002/4003 拒绝时 Channels
+        # 仍可能回调 disconnect，此时不能访问 self.mongo_user（可能为 None）。
+        if not hasattr(self, 'room_group_name'):
+            return
+
+        # 从会话移除用户
+        await sync_to_async(self.redis_service.remove_user)(str(self.note_id), str(self.mongo_user.id))
+
+        # 广播用户离开
+        await self.channel_layer.group_send(
+            self.room_group_name,
+            {
+                'type': 'user_left',
+                'user_id': str(self.mongo_user.id)
+            }
+        )
+
+        await self.channel_layer.group_discard(
+            self.room_group_name,
+            self.channel_name
+        )
+
+        logger.info(f"用户 {self.mongo_user.id} 离开笔记 {self.note_id} 的协作")
 
     async def receive(self, text_data=None, bytes_data=None):
         """接收客户端消息"""
@@ -152,14 +171,14 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
             'column': data.get('column')
         }
         
-        await sync_to_async(self.redis_service.update_cursor)(str(self.note_id), str(self.user.id), cursor_data)
+        await sync_to_async(self.redis_service.update_cursor)(str(self.note_id), str(self.mongo_user.id), cursor_data)
         
         # 广播给其他用户
         await self.channel_layer.group_send(
             self.room_group_name,
             {
                 'type': 'cursor_update',
-                'user_id': str(self.user.id),
+                'user_id': str(self.mongo_user.id),
                 'cursor': cursor_data
             }
         )
@@ -171,7 +190,7 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
         
         # 获取客户端发送的向量时钟
         client_vector_clock = data.get('vectorClock', {})
-        client_id = data.get('clientId', str(self.user.id))
+        client_id = data.get('clientId', str(self.mongo_user.id))
         seq = data.get('seq', 0)
         
         # 更新服务端向量时钟
@@ -196,7 +215,7 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
             self.room_group_name,
             {
                 'type': 'edit_broadcast',
-                'user_id': str(self.user.id),
+                'user_id': str(self.mongo_user.id),
                 'edit': edit_data
             }
         )
@@ -207,12 +226,16 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
             'start': data.get('start'),
             'end': data.get('end')
         }
-        
+
+        await sync_to_async(self.redis_service.update_selection)(
+            str(self.note_id), str(self.mongo_user.id), selection_data
+        )
+
         await self.channel_layer.group_send(
             self.room_group_name,
             {
                 'type': 'selection_update',
-                'user_id': str(self.user.id),
+                'user_id': str(self.mongo_user.id),
                 'selection': selection_data
             }
         )
@@ -221,12 +244,14 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
         """处理心跳"""
         # Refresh Redis TTL to keep session alive
         user_info = {
-            'id': str(self.user.id),
-            'username': self.user.username,
-            'avatar': getattr(self.user, 'avatar_url', None)
+            'id': str(self.mongo_user.id),
+            'username': self.mongo_user.username,
+            'avatar': getattr(self.mongo_user, 'avatar', None) or '',
         }
         # Re-adding user updates the TTL
-        await sync_to_async(self.redis_service.add_user)(str(self.note_id), str(self.user.id), user_info)
+        await sync_to_async(self.redis_service.add_user)(
+            str(self.note_id), str(self.mongo_user.id), user_info
+        )
         
         await self.send(text_data=json.dumps({
             'type': 'heartbeat_ack',
@@ -238,7 +263,7 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
     async def user_joined(self, event):
         """用户加入事件"""
         # 不发送给自己
-        if event['user_id'] != str(self.user.id):
+        if event['user_id'] != str(self.mongo_user.id):
             await self.send(text_data=json.dumps({
                 'type': 'user_joined',
                 'user_id': event['user_id'],
@@ -254,7 +279,7 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
 
     async def cursor_update(self, event):
         """光标更新事件"""
-        if event['user_id'] != str(self.user.id):
+        if event['user_id'] != str(self.mongo_user.id):
             await self.send(text_data=json.dumps({
                 'type': 'cursor_update',
                 'user_id': event['user_id'],
@@ -263,7 +288,7 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
 
     async def edit_broadcast(self, event):
         """编辑广播事件"""
-        if event['user_id'] != str(self.user.id):
+        if event['user_id'] != str(self.mongo_user.id):
             await self.send(text_data=json.dumps({
                 'type': 'edit',
                 'user_id': event['user_id'],
@@ -272,7 +297,7 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
 
     async def selection_update(self, event):
         """选区更新事件"""
-        if event['user_id'] != str(self.user.id):
+        if event['user_id'] != str(self.mongo_user.id):
             await self.send(text_data=json.dumps({
                 'type': 'selection_update',
                 'user_id': event['user_id'],
@@ -282,37 +307,13 @@ class NoteCollaborationConsumer(AsyncWebsocketConsumer):
     # === 辅助方法 ===
     
     @database_sync_to_async
-    def _check_collaboration_permission(self) -> bool:
-        """检查用户是否有协作权限"""
-        try:
-            from notes.mongodb_models import Note
-            from notes.mongodb_models.note_collaboration import NoteCollaboration
-            
-            # 检查是否是笔记所有者
-            note = Note.objects(id=self.note_id).first()
-            if note and str(note.user.id) == str(self.user.id):
-                return True
-            
-            # 检查是否是协作者
-            collab = NoteCollaboration.objects(
-                note=note,
-                user=self.user,
-                is_active=True
-            ).first()
-            
-            return collab is not None
-        except Exception as e:
-            logger.error(f"检查协作权限失败: {e}")
-            return False
-
-    @database_sync_to_async
     def _get_user_info(self) -> dict:
         """获取用户信息"""
         return {
-            'id': str(self.user.id),
-            'username': self.user.username,
-            'avatar': getattr(self.user, 'avatar', None) or '',
-            'color': self._generate_user_color(str(self.user.id))
+            'id': str(self.mongo_user.id),
+            'username': self.mongo_user.username,
+            'avatar': getattr(self.mongo_user, 'avatar', None) or '',
+            'color': self._generate_user_color(str(self.mongo_user.id)),
         }
 
     def _generate_user_color(self, user_id: str) -> str:

@@ -22,8 +22,6 @@ import {DashboardOutlined,
   MenuUnfoldOutlined,
   HistoryOutlined,
   BellOutlined,
-  QuestionCircleOutlined,
-  GithubOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
   AppstoreOutlined,
@@ -122,6 +120,7 @@ const AdminLayout = ({ setIsAuthenticated }) => {
       console.error('退出登录错误:', error);
     } finally {
       localStorage.removeItem('adminToken');
+      localStorage.removeItem('adminRefreshToken');
       localStorage.removeItem('adminUser');
       setIsAuthenticated(false);
       navigate('/login');
@@ -129,24 +128,12 @@ const AdminLayout = ({ setIsAuthenticated }) => {
   };
 
   // 用户下拉菜单
+  //
+  // AUD-H-017：/settings/profile、/settings/account 都没有对应路由，
+  // 点击只会落到 NotFound；在后端补齐个人资料/账号设置接口前先移除入口。
   const userMenu = (
     <Menu
       items={[
-        {
-          key: 'profile',
-          icon: <UserOutlined />,
-          label: '个人资料',
-          onClick: () => navigate('/settings/profile'),
-        },
-        {
-          key: 'settings',
-          icon: <SettingOutlined />,
-          label: '账号设置',
-          onClick: () => navigate('/settings/account'),
-        },
-        {
-          type: 'divider',
-        },
         {
           key: 'logout',
           icon: <LogoutOutlined />,
@@ -181,17 +168,10 @@ const AdminLayout = ({ setIsAuthenticated }) => {
           : [
               {
                 key: 'no-notification',
-                label: '暂无通知',
+                label: '通知功能暂未接入',
                 disabled: true,
               },
             ]
-      }
-      footer={
-        <div style={{ textAlign: 'center', padding: '8px 0' }}>
-          <Button type="link" size="small" onClick={() => navigate('/notifications')}>
-            查看全部
-          </Button>
-        </div>
       }
     />
   );
@@ -487,22 +467,8 @@ const AdminLayout = ({ setIsAuthenticated }) => {
             </div>
           </div>
           <div className="header-right">
-            <Tooltip title="帮助文档" placement="bottom">
-              <Button
-                type="text"
-                icon={<QuestionCircleOutlined />}
-                className="header-icon"
-                onClick={() => window.open('https://github.com/your-repo/docs', '_blank')}
-              />
-            </Tooltip>
-            <Tooltip title="GitHub仓库" placement="bottom">
-              <Button
-                type="text"
-                icon={<GithubOutlined />}
-                className="header-icon"
-                onClick={() => window.open('https://github.com/your-repo', '_blank')}
-              />
-            </Tooltip>
+            {/* AUD-H-017：帮助文档与 GitHub 按钮此前指向 your-repo 占位地址，
+                属于顶栏死链；在真实文档/仓库地址确定前移除。 */}
             <Tooltip title={fullscreen ? '退出全屏' : '全屏'} placement="bottom">
               <Button
                 type="text"

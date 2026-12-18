@@ -3,6 +3,7 @@ import uuid
 from mongoengine import Document, StringField, DateTimeField, ReferenceField, ListField, BooleanField, IntField, DictField
 from mongoengine import UUIDField
 from django.utils import timezone
+from users.models import UserProfile
 
 class NoteCategory(Document):
     """笔记分类"""
@@ -103,11 +104,13 @@ class Note(Document):
     此处原先未声明 id，会落成 ObjectId，导致同一集合出现两种主键形态。
     主键口径必须与主后端一致。
 
-    另需说明（本阶段不修，属阶段3后续项）：
-    主后端 Note 的外键是 user = ReferenceField(User)，且带有 is_deleted /
-    vector_clock / realm_* 等字段；本模型用的是 user_id 字符串 + status 枚举，
-    字段集并不一致。完整字段对齐影响面较大，需单独评估后再做，
-    当前先只统一主键口径这一项"会直接写坏数据"的问题。
+    NA-STACK-02 兼容层：
+    主后端用 `user = ReferenceField(User)` 关联作者，用
+    `is_public/is_archived/is_deleted` 表达状态，没有 `status/user_id/username`。
+    管理后台的列表/筛选/展示仍按 `status/user_id/username` 工作，因此这里：
+    - 补 `user` 引用与 `is_archived/is_deleted` 等主后端字段（只读）；
+    - 保留 `status/user_id/username` 作为管理端写入/历史数据字段，
+      读取时通过 `resolved_*` 从主后端字段推导，避免线上数据全部显示为空。
     """
     id = UUIDField(primary_key=True, default=lambda: uuid.uuid4())
 
@@ -128,12 +131,19 @@ class Note(Document):
         ('deleted', '已删除'),
     )
 
-    title = StringField(max_length=200, required=True, verbose_name='标题')
+    title = StringField(max_length=255, required=True, verbose_name='标题')
     content = StringField(required=False, verbose_name='内容')
     note_type = StringField(max_length=20, choices=NOTE_TYPE_CHOICES, default='text', verbose_name='笔记类型')
-    status = StringField(max_length=20, choices=NOTE_STATUS_CHOICES, default='draft', verbose_name='状态')
+    # 主后端没有 status；默认 None，读取时由 resolved_status 从真实字段推导。
+    status = StringField(max_length=20, choices=NOTE_STATUS_CHOICES, default=None, verbose_name='状态')
 
-    user_id = StringField(max_length=50, required=True, verbose_name='用户ID')
+    # 主后端字段（同一个 notes 集合）：作者引用与软删除/归档状态。
+    user = ReferenceField(UserProfile, required=False, verbose_name='用户')
+    is_archived = BooleanField(default=False, verbose_name='是否归档')
+    is_deleted = BooleanField(default=False, verbose_name='是否删除')
+
+    # 管理端历史字段：主后端不写，读取时由 resolved_* 兜底。
+    user_id = StringField(max_length=50, required=False, verbose_name='用户ID')
     username = StringField(max_length=150, required=False, verbose_name='用户名')
 
     category = ReferenceField(NoteCategory, required=False, verbose_name='分类')
@@ -144,6 +154,7 @@ class Note(Document):
     is_favorite = BooleanField(default=False, verbose_name='是否收藏')
 
     view_count = IntField(default=0, verbose_name='查看次数')
+    # 主后端没有 like_count/comment_count；保留字段供管理端展示与历史数据。
     like_count = IntField(default=0, verbose_name='点赞次数')
     comment_count = IntField(default=0, verbose_name='评论次数')
 
@@ -156,16 +167,61 @@ class Note(Document):
         'collection': 'notes',
         'ordering': ['-updated_at'],
         'indexes': [
+            'user',
             'user_id',
             'note_type',
             'status',
             'is_public',
+            'is_archived',
+            'is_deleted',
             'created_at',
             'updated_at'
         ],
         'verbose_name': '笔记',
         'verbose_name_plural': '笔记'
     }
+
+    def _resolved_user(self):
+        """安全解引用作者。
+
+        主 App 的笔记用 `user` DBRef；若作者已被删除，mongoengine 在
+        访问 `.user` 时会抛 DoesNotExist，直接序列化会让整个列表 500。
+        这里降级为 None，列表仍可展示其余笔记。
+        """
+        try:
+            return getattr(self, 'user', None)
+        except Exception:
+            return None
+
+    @property
+    def resolved_user_id(self):
+        """主后端笔记没有 user_id，作者从 user 引用推导。"""
+        user = self._resolved_user()
+        if user:
+            return str(user.id)
+        return self.user_id or None
+
+    @property
+    def resolved_username(self):
+        if self.username:
+            return self.username
+        user = self._resolved_user()
+        if user:
+            return getattr(user, 'username', None)
+        return None
+
+    @property
+    def resolved_status(self):
+        """把主后端的 is_public/is_archived/is_deleted 映射为管理端状态。"""
+        if self.status:
+            return self.status
+        if getattr(self, 'is_deleted', False):
+            return 'deleted'
+        if getattr(self, 'is_archived', False):
+            return 'archived'
+        if getattr(self, 'is_public', False):
+            return 'published'
+        return 'draft'
 
     def __str__(self):
         return self.title
@@ -234,14 +290,17 @@ class NoteVersion(Document):
     """
     id = UUIDField(primary_key=True, default=lambda: uuid.uuid4())
     note = ReferenceField(Note, required=False, verbose_name='关联笔记')
+    user = ReferenceField(UserProfile, required=False, verbose_name='创建者')
     title = StringField(max_length=255, required=False, verbose_name='标题')
     content = StringField(required=False, verbose_name='内容')
     description = StringField(max_length=255, verbose_name='版本说明')
     version_number = IntField(required=False, verbose_name='版本号')
     is_current = BooleanField(default=False, verbose_name='是否为当前版本')
     is_auto_save = BooleanField(default=False, verbose_name='是否自动保存')
+    restored_from = ReferenceField('self', required=False, verbose_name='恢复自哪个版本')
     is_deleted = BooleanField(default=False, verbose_name='是否删除')
     created_at = DateTimeField(default=timezone.now, verbose_name='创建时间')
+    updated_at = DateTimeField(default=timezone.now, verbose_name='更新时间')
 
     meta = {
         'collection': 'note_versions',
