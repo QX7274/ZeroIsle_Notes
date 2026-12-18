@@ -77,18 +77,21 @@ class SyncManager {
     return this.syncAll();
   }
 
-  /**
-   * 旧重试参数仅对已删除的本地写入逻辑有意义；保留方法避免调用方崩溃
-   */
-  setRetryOptions() {
-    logService.warn('syncManager.setRetryOptions 已无效：重试由 syncService 的离线队列负责');
+  /** 委托 syncService 配置离线队列/同步请求的退避重试参数。 */
+  setRetryOptions(options) {
+    logService.warn(DEPRECATED_MESSAGE);
+    if (typeof syncService.setRetryOptions === 'function') {
+      return syncService.setRetryOptions(options);
+    }
+    return null;
   }
 
-  /**
-   * 旧取消接口：syncService 当前不支持中途取消，返回 0 表示无可取消项
-   */
+  /** 委托 syncService 取消进行中的重试等待。 */
   cancelPendingRetries() {
-    logService.warn('syncManager.cancelPendingRetries 已无效：syncService 不提供中途取消');
+    logService.warn(DEPRECATED_MESSAGE);
+    if (typeof syncService.cancelPendingRetries === 'function') {
+      return syncService.cancelPendingRetries();
+    }
     return 0;
   }
 

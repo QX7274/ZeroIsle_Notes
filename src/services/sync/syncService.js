@@ -24,6 +24,7 @@ import { resolveServerTagIds } from '../notes/noteTags';
 import { resolveServerCategoryId } from '../notes/noteCategory';
 import { planNoteSyncOutcome, resolveServerNoteId } from './noteSyncReplay';
 import { getCurrentSyncUserId, isOwnedByUser } from './syncOwner';
+import { createRetryController } from './syncErrorRecovery';
 
 class SyncService {
   constructor() {
@@ -37,6 +38,48 @@ class SyncService {
     this.listeners = [];
     this.offlineQueue = [];
     this.networkListenerUnsubscribe = null;
+    // RISK-SYNC-RECOVER-001：离线队列/同步请求的可取消指数退避重试。
+    this.retryOptions = { maxRetries: 2, baseMs: 500, maxMs: 5000, jitter: 0.2 };
+    this.activeRetryControllers = new Set();
+  }
+
+  /** 配置退避重试（测试/调用方可调小退避时间）。 */
+  setRetryOptions(options = {}) {
+    if (!options || typeof options !== 'object') {
+      return { ...this.retryOptions };
+    }
+    ['maxRetries', 'baseMs', 'maxMs', 'jitter'].forEach(key => {
+      const value = Number(options[key]);
+      if (Number.isFinite(value) && value >= 0) {
+        this.retryOptions[key] = value;
+      }
+    });
+    return { ...this.retryOptions };
+  }
+
+  /** 取消所有进行中的重试等待，返回被取消的控制器数量。 */
+  cancelPendingRetries() {
+    let cancelled = 0;
+    for (const controller of Array.from(this.activeRetryControllers)) {
+      try {
+        controller.cancel();
+      } catch (error) {
+        // 单个控制器取消失败不影响其它控制器
+      }
+      cancelled += 1;
+    }
+    this.activeRetryControllers.clear();
+    return cancelled;
+  }
+
+  async _runWithRetry(task) {
+    const controller = createRetryController(this.retryOptions);
+    this.activeRetryControllers.add(controller);
+    try {
+      return await controller.run(task);
+    } finally {
+      this.activeRetryControllers.delete(controller);
+    }
   }
 
   /**
@@ -676,15 +719,17 @@ class SyncService {
           // 发送同步请求
           if (syncData.notes.length > 0) {
             try {
-              const result = await apiClient.post('/sync/notes/', syncData);
-
-              if (!result || result.success === false) {
-                throw new Error(
-                  result?.error ||
-                    (result?.errors && result.errors[0] && result.errors[0].message) ||
-                    '同步笔记失败',
-                );
-              }
+              const result = await this._runWithRetry(async () => {
+                const response = await apiClient.post('/sync/notes/', syncData);
+                if (!response || response.success === false) {
+                  throw new Error(
+                    response?.error ||
+                      (response?.errors && response.errors[0] && response.errors[0].message) ||
+                      '同步笔记失败',
+                  );
+                }
+                return response;
+              });
 
               // 只有服务端明确接受（未出现在 failed/conflict 明细中）的项才算同步成功。
               const outcomes = planNoteSyncOutcome(noteOperations, result);

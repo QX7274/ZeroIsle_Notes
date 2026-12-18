@@ -11,6 +11,8 @@ jest.mock('../syncService', () => ({
     sync: jest.fn(() => Promise.resolve({ success: true })),
     processOfflineQueue: jest.fn(() => Promise.resolve({ processed: 0, success: true })),
     pullChanges: jest.fn(() => Promise.resolve({ success: true, count: 0 })),
+    setRetryOptions: jest.fn(() => ({ maxRetries: 3 })),
+    cancelPendingRetries: jest.fn(() => 0),
   },
 }));
 
@@ -72,7 +74,9 @@ describe('syncManager 兼容层', () => {
     const manager = new SyncManager();
 
     expect(() => manager.setRetryOptions({ maxRetries: 3 })).not.toThrow();
+    expect(syncService.setRetryOptions).toHaveBeenCalledWith({ maxRetries: 3 });
     expect(manager.cancelPendingRetries()).toBe(0);
+    expect(syncService.cancelPendingRetries).toHaveBeenCalledTimes(1);
     expect(() => manager.setClientResetRecoveryOptions({})).not.toThrow();
     expect(manager.getClientResetState()).toBeNull();
   });
