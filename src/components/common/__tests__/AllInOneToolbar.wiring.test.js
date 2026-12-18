@@ -389,6 +389,14 @@ describe('AllInOneToolbar 工具栏接线', () => {
     ).toBe(true);
   });
 
+  it('PDF 模式也提供标尺/网格并下发 showGrid（Android PDF 覆盖层接线）', () => {
+    const { getByLabelText, onToolConfigChange } = renderToolbar({ mode: 'pdf' });
+    act(() => {
+      fireEvent.press(getByLabelText('网格'));
+    });
+    expect(lastPayload(onToolConfigChange).showGrid).toBe(true);
+  });
+
   it('添加文本时选颜色，关闭颜色选择器后自动回到文本弹窗并保留输入', () => {
     const {
       getByLabelText,

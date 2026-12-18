@@ -66,6 +66,14 @@ jobs:
         run: |
           pytest --cov=. --cov-report=xml --cov-report=term-missing -v
 
+      - name: Django system check
+        env:
+          DJANGO_ENV: testing
+          DJANGO_SECRET_KEY: test-secret-key-for-ci
+          DEBUG: True
+          REDIS_HOST: localhost
+        run: python -X utf8 manage.py check
+
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v3
         with:
@@ -99,6 +107,40 @@ jobs:
       # This just validates JS bundle can be created
       - name: Bundle verification
         run: yarn bundle:verify
+
+  # --- Android Native Compile Gate ---
+  #
+  # 对应 RISK-CI-001：此前 CI 只跑 JS，不编译 Android 原生 Java，原生模块
+  # 改名/漏注册/语法错误要到人工构建才暴露。这里在 Linux 上做 debug Java 编译
+  # 作为最小成本门禁（完整 APK 与签名仍需发布环境）。
+  android-native-compile:
+    name: Android Native Compile Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'yarn'
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install JS dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Compile Android debug Java
+        run: cd android && ./gradlew :app:compileDebugJavaWithJavac -x lint --no-daemon
 
   # --- Release Security Gate ---
   security-scan:
