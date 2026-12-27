@@ -1,5 +1,6 @@
 package com.zeroisle_notes;
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.util.Log;
 import com.facebook.react.ReactActivity;
@@ -22,6 +23,15 @@ public class MainActivity extends ReactActivity {
         super.onCreate(null);
         // NA-EXT-07：JS 恢复设置前先按本地开关恢复 FLAG_SECURE，避免冷启动截屏窗口。
         ScreenSecurityModule.applyScreenshotProtection(this);
+        // 系统分享文本（ACTION_SEND text/plain）：缓存后由 JS 读取/事件唤醒速记。
+        ShareCaptureModule.captureIntent(getIntent());
+    }
+
+    @Override
+    public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        ShareCaptureModule.captureIntent(intent);
     }
 
     @Override

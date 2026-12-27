@@ -48,6 +48,7 @@ const MarkdownEditorIntegration = ({
   onBlockReferencePress,
   onOpenBlockReferenceSearch,
   onSelectionChange,
+  revealSelection,
   remoteCursors,
   remoteSelections,
   remoteCollaborators,
@@ -221,6 +222,7 @@ const MarkdownEditorIntegration = ({
           onBlockReferencePress={onBlockReferencePress}
           onOpenBlockReferenceSearch={onOpenBlockReferenceSearch}
           onSelectionChange={onSelectionChange}
+          revealSelection={revealSelection}
           remoteCursors={remoteCursors}
           remoteSelections={remoteSelections}
           remoteCollaborators={remoteCollaborators}
@@ -231,7 +233,7 @@ const MarkdownEditorIntegration = ({
   }, [
     currentContent, handleContentChange, readOnly,
     placeholder, showPreview, viewMode, styles, onWikiLinkPress, onOpenWikiLinkSearch, onBlockReferencePress, onOpenBlockReferenceSearch,
-    onSelectionChange, remoteCursors, remoteSelections, remoteCollaborators, selfName,
+    onSelectionChange, revealSelection, remoteCursors, remoteSelections, remoteCollaborators, selfName,
   ]);
 
   // Render in fullscreen modal if enabled

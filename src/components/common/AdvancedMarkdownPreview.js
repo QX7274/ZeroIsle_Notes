@@ -521,7 +521,11 @@ const AdvancedMarkdownPreview = ({
               link.addEventListener('click', function(e) {
                 e.preventDefault();
                 window.ReactNativeWebView && window.ReactNativeWebView.postMessage(
-                  JSON.stringify({ type: 'wikiLinkPress', title: this.dataset.wikiLink })
+                  JSON.stringify({
+                    type: 'wikiLinkPress',
+                    title: this.dataset.wikiLink,
+                    heading: this.dataset.wikiHeading || '',
+                  })
                 );
               });
             });
@@ -574,7 +578,7 @@ const AdvancedMarkdownPreview = ({
       } else if (data.type === 'linkPress' && onLinkPress) {
         onLinkPress(data.url);
       } else if (data.type === 'wikiLinkPress' && onWikiLinkPress) {
-        onWikiLinkPress(data.title);
+        onWikiLinkPress(data.title, { heading: data.heading || '' });
       } else if (data.type === 'blockReferencePress' && onBlockReferencePress) {
         onBlockReferencePress(data.blockId);
       }

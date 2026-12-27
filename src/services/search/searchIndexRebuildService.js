@@ -1,6 +1,7 @@
 import realmService from '../database/realmService';
 import { SearchIndex } from '../../models';
 import { buildNoteSearchText } from './noteSearchText';
+import { toRealmDate } from '../../utils/dateUtils';
 
 export const rebuildSearchIndex = async (options = {}) => {
   const {
@@ -106,6 +107,7 @@ export const rebuildSearchIndex = async (options = {}) => {
         metadata: {},
         relevance_score: 1.0,
         language: 'zh-CN',
+        updated_at: toRealmDate(note.updated_at, new Date()),
       });
       if (i % batchSize === 0) {report();}
     }

@@ -32,6 +32,7 @@ import networkErrorService from '../../services/networkErrorService';
 import { navigationRef } from '../../navigation/navigationRef';
 import { CommonActions } from '@react-navigation/native';
 import { showToast } from '../../components/common/ToastHelper';
+import { openCommandPalette } from '../../services/commands/commandBus';
 import { withHorizontalSafeArea } from '../../utils/safeArea';
 
 const SettingItem = React.memo(({ icon, title, description, onPress, value, type = 'navigate', colors, getIconColor, testID }) => {
@@ -399,7 +400,17 @@ const SettingsScreen = ({ navigation }) => {
             {renderSettingItem({ icon: 'attach-file', title: '本地附件占用', description: '附件、卡片图片与 Markdown 插图', type: 'value', value: storageUsage ? formatStorageBytes(storageUsage.userFiles) : '计算中…', testID: 'state.settings.storage.userFiles' })}
             {renderSettingItem({ icon: 'storage', title: '离线数据', description: '离线模式、搜索索引重建与本地数据管理', onPress: () => navigation.navigate('OfflineData'), testID: 'entry.settings.main.offlineData' })}
             {renderSettingItem({ icon: 'backup', title: '本地备份', description: '创建、恢复或删除本机备份', onPress: () => navigation.navigate('BackupCenter'), testID: 'entry.settings.main.backupCenter' })}
+            {renderSettingItem({ icon: 'import-export', title: '全量归档与迁移', description: '导出 JSON/ZIP 归档；导入零屿/Obsidian/Notion 数据', onPress: () => navigation.navigate('DataPortability'), testID: 'entry.settings.dataPortability' })}
             {renderSettingItem({ icon: 'delete-sweep', title: '本地备份占用', description: '旧备份可在「本地备份」中删除', type: 'value', value: storageUsage ? formatStorageBytes(storageUsage.backups) : '计算中…', testID: 'state.settings.storage.backups' })}
+          </View>
+        </View>
+
+        <View style={styles.section}>
+          <Text variant="heading" level="h6" style={styles.sectionTitle}>效率</Text>
+          <View style={[styles.sectionContent, { backgroundColor: colors.card }]}>
+            {renderSettingItem({ icon: 'bolt', title: '快捷命令面板', description: '搜索并执行新建、跳转、设置等命令', onPress: () => openCommandPalette(), testID: 'entry.settings.commandPalette' })}
+            {renderSettingItem({ icon: 'article', title: '每日笔记模板', description: '编辑今日笔记的默认 Markdown 模板与变量', onPress: () => navigation.navigate('TemplateSettings'), testID: 'entry.settings.dailyTemplate' })}
+            {renderSettingItem({ icon: 'auto-awesome', title: '自定义命令', description: '把常用 Markdown 模板保存为一键命令', onPress: () => navigation.navigate('CommandSettings'), testID: 'entry.settings.customCommands' })}
           </View>
         </View>
 

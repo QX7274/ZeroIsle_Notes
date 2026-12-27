@@ -63,7 +63,10 @@ const getItemFields = item => {
   const content = item.content || item.description || item.text || '';
   const tags = normalizeTags(item.tags);
   const path = item.path || item.uri || item.filePath || '';
-  return { title, content, tags, path };
+  // searchText：由持久化搜索索引传入的派生全文（PDF 文本/OCR/批注/附件名），
+  // 只参与匹配与摘要，不替换展示用的原始 content。
+  const searchText = typeof item.searchText === 'string' ? item.searchText : '';
+  return { title, content, tags, path, searchText };
 };
 
 /** 与 searchSlice 旧实现一致的类型推断。 */
@@ -289,7 +292,7 @@ const buildItemKey = (item, index) => {
 };
 
 const buildFingerprint = item => {
-  const { title, content, tags, path } = getItemFields(item);
+  const { title, content, tags, path, searchText } = getItemFields(item);
   const updated = item.updated_at || item.updatedAt || item.timestamp || '';
   const updatedKey =
     updated instanceof Date
@@ -303,6 +306,7 @@ const buildFingerprint = item => {
     content.length,
     tags.length,
     path.length,
+    searchText.length,
     updatedKey,
   ].join('|');
 };
@@ -371,13 +375,14 @@ export class LocalSearchEngine {
   }
 
   _entryTokens(item) {
-    const { title, content, tags, path } = getItemFields(item);
+    const { title, content, tags, path, searchText } = getItemFields(item);
     const tokens = new Set();
     const add = text => {
       forEachIndexToken(normalizeSearchText(text), token => tokens.add(token));
     };
     add(title);
     add(content);
+    add(searchText);
     tags.forEach(add);
     add(path);
     return tokens;
@@ -453,6 +458,7 @@ export class LocalSearchEngine {
     if (
       fieldsA.title !== fieldsB.title ||
       fieldsA.content !== fieldsB.content ||
+      fieldsA.searchText !== fieldsB.searchText ||
       fieldsA.path !== fieldsB.path ||
       fieldsA.tags.length !== fieldsB.tags.length
     ) {
@@ -585,9 +591,10 @@ export class LocalSearchEngine {
 
   _scoreCandidateEntry(entry, cached, terms, originalQuery) {
     const item = entry.item;
-    const { title, content } = cached.fields;
+    const { title } = cached.fields;
+    const content = cached.searchableContent;
     const titleLower = cached.titleLower;
-    const contentLower = cached.contentLower;
+    const contentLower = cached.searchableContentLower;
     const tagsLower = cached.tagsLower;
     const pathLower = cached.pathLower;
 
@@ -647,10 +654,7 @@ export class LocalSearchEngine {
     if (relevanceScore <= 0) {
       return null;
     }
-    return this._buildResult(item, relevanceScore, matchDetails, originalQuery, {
-      title,
-      content,
-    });
+    return this._buildResult(item, relevanceScore, matchDetails, originalQuery, cached.fields);
   }
 
   _buildResult(item, relevanceScore, matchDetails, originalQuery, fields) {
@@ -668,7 +672,7 @@ export class LocalSearchEngine {
 
   _scoreFuzzyEntry(entry, cached, normalizedQuery, originalQuery) {
     const item = entry.item;
-    const { content } = cached.fields;
+    const content = cached.searchableContent;
     let relevanceScore = 0;
     const matchDetails = {
       titleMatch: false,
@@ -683,10 +687,10 @@ export class LocalSearchEngine {
       matchDetails.titleMatch = true;
     }
 
-    if (cached.contentLower && cached.contentLower.includes(normalizedQuery)) {
+    if (cached.searchableContentLower && cached.searchableContentLower.includes(normalizedQuery)) {
       const contentScan = scanContentMatches(
         content,
-        cached.contentLower,
+        cached.searchableContentLower,
         normalizedQuery,
         originalQuery,
         this.maxContentMatches,
@@ -718,10 +722,13 @@ export class LocalSearchEngine {
 
   _cachedFields(item) {
     const fields = getItemFields(item);
+    const searchableContent = fields.searchText || fields.content;
     return {
       fields,
       titleLower: normalizeSearchText(fields.title),
       contentLower: normalizeSearchText(fields.content),
+      searchableContent,
+      searchableContentLower: normalizeSearchText(searchableContent),
       tagsLower: fields.tags.map(tag => normalizeSearchText(tag)),
       pathLower: normalizeSearchText(fields.path),
     };

@@ -10,8 +10,11 @@
 import notesApi from '../api/notesApi';
 import realmService from '../database/realmService';
 import { getCurrentSyncUserId, isOwnedByUser } from '../sync/syncOwner';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const DAILY_NOTE_HEADING = '今日速记';
+export const DAILY_TEMPLATE_STORAGE_KEY = '@zeroisle/daily_note_template_v1';
+export const MAX_DAILY_TEMPLATE_LENGTH = 20000;
 
 export const DEFAULT_DAILY_NOTE_TEMPLATE = `# {{title}} {{weekday}}
 
@@ -21,6 +24,60 @@ export const DEFAULT_DAILY_NOTE_TEMPLATE = `# {{title}} {{weekday}}
 
 - [ ]
 `;
+
+/** 读取用户自定义的每日笔记模板；未设置/读取失败时回退默认模板。 */
+export const loadDailyNoteTemplate = async (storage = AsyncStorage) => {
+  try {
+    if (!storage || typeof storage.getItem !== 'function') {
+      return DEFAULT_DAILY_NOTE_TEMPLATE;
+    }
+    const raw = await storage.getItem(DAILY_TEMPLATE_STORAGE_KEY);
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    if (!text) {
+      return DEFAULT_DAILY_NOTE_TEMPLATE;
+    }
+    return text.slice(0, MAX_DAILY_TEMPLATE_LENGTH);
+  } catch (error) {
+    return DEFAULT_DAILY_NOTE_TEMPLATE;
+  }
+};
+
+/** 保存每日笔记模板（校验非空与长度；存储失败返回 false）。 */
+export const saveDailyNoteTemplate = async (template, storage = AsyncStorage) => {
+  const text = String(template === null || template === undefined ? '' : template).trim();
+  if (!text) {
+    throw new Error('模板内容不能为空');
+  }
+  if (text.length > MAX_DAILY_TEMPLATE_LENGTH) {
+    throw new Error(`模板内容不能超过 ${MAX_DAILY_TEMPLATE_LENGTH} 个字符`);
+  }
+  try {
+    if (!storage || typeof storage.setItem !== 'function') {
+      return false;
+    }
+    await storage.setItem(DAILY_TEMPLATE_STORAGE_KEY, text);
+    return true;
+  } catch (error) {
+    return false;
+  }
+};
+
+/** 恢复默认模板。 */
+export const resetDailyNoteTemplate = async (storage = AsyncStorage) => {
+  try {
+    if (!storage) {
+      return false;
+    }
+    if (typeof storage.removeItem === 'function') {
+      await storage.removeItem(DAILY_TEMPLATE_STORAGE_KEY);
+    } else if (typeof storage.setItem === 'function') {
+      await storage.setItem(DAILY_TEMPLATE_STORAGE_KEY, '');
+    }
+    return true;
+  } catch (error) {
+    return false;
+  }
+};
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -201,12 +258,16 @@ const resolveOwnerId = async getOwnerId => {
  */
 export const openOrCreateDailyNote = async ({
   now = new Date(),
-  template = DEFAULT_DAILY_NOTE_TEMPLATE,
+  template,
   api = notesApi,
   realmProvider = () => realmService.getRealm(),
   getOwnerId = getCurrentSyncUserId,
 } = {}) => {
   const title = buildDailyNoteTitle(now);
+  const templateSource =
+    template === undefined || template === null
+      ? await loadDailyNoteTemplate()
+      : template;
   const ownerId = await resolveOwnerId(getOwnerId);
   let realm = null;
   try {
@@ -225,7 +286,7 @@ export const openOrCreateDailyNote = async ({
     };
   }
 
-  const content = renderDailyNoteTemplate(template, { now });
+  const content = renderDailyNoteTemplate(templateSource, { now });
   const created = await api.createNote({
     title,
     content,
@@ -254,7 +315,7 @@ export const captureQuickNote = async (
   text,
   {
     now = new Date(),
-    template = DEFAULT_DAILY_NOTE_TEMPLATE,
+    template,
     api = notesApi,
     realmProvider = () => realmService.getRealm(),
     getOwnerId = getCurrentSyncUserId,
@@ -265,6 +326,10 @@ export const captureQuickNote = async (
     throw new Error('请输入要记录的内容');
   }
   const title = buildDailyNoteTitle(now);
+  const templateSource =
+    template === undefined || template === null
+      ? await loadDailyNoteTemplate()
+      : template;
   const ownerId = await resolveOwnerId(getOwnerId);
   let realm = null;
   try {
@@ -298,7 +363,7 @@ export const captureQuickNote = async (
   }
 
   const content = appendQuickCapture(
-    renderDailyNoteTemplate(template, { now }),
+    renderDailyNoteTemplate(templateSource, { now }),
     text,
     now,
   );
@@ -327,6 +392,10 @@ export const captureQuickNote = async (
 export default {
   DEFAULT_DAILY_NOTE_TEMPLATE,
   DAILY_NOTE_HEADING,
+  DAILY_TEMPLATE_STORAGE_KEY,
+  loadDailyNoteTemplate,
+  saveDailyNoteTemplate,
+  resetDailyNoteTemplate,
   formatDateKey,
   formatWeekday,
   formatTime,

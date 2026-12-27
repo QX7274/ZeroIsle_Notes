@@ -1,12 +1,17 @@
 import {
+  buildWikiLinkGraph,
   extractWikiLinkOccurrences,
   extractWikiTargets,
   extractWikiLinkTitles,
+  findHeadingOffset,
   findIncomingWikiLinks,
+  findUnlinkedMentions,
+  findUnlinkedOccurrencesInContent,
   noteLinksTo,
   normalizeWikiTitle,
   parseWikiLinkInner,
   resolveWikiLinks,
+  wrapFirstUnlinkedMention,
 } from '../wikiLinks';
 
 describe('wikiLinks 解析', () => {
@@ -154,5 +159,78 @@ describe('wikiLinks 反链与解析', () => {
     expect(links[0].note).toBeNull();
     expect(links[1].note).toMatchObject({ _id: 'n2', title: '周报' });
     expect(unresolved.map(item => item.target)).toEqual(['未知笔记']);
+  });
+});
+
+
+describe('wikiLinks 未链接提及与链接图谱', () => {
+  test('未链接提及跳过已在双链内、代码块与行内代码中的文本', () => {
+    const content = [
+      '项目计划 已经存在于纯文本中。',
+      '已经有 [[项目计划]] 链接。',
+      '`项目计划` 在行内代码中。',
+      '```',
+      '项目计划 在围栏中',
+      '```',
+      '第二次 项目计划 提及。',
+    ].join('\n');
+    const occurrences = findUnlinkedOccurrencesInContent(content, '项目计划');
+    expect(occurrences).toHaveLength(2);
+    expect(occurrences[0].context).toContain('项目计划 已经存在');
+    expect(occurrences[1].context).toContain('第二次 项目计划 提及');
+  });
+
+  test('findUnlinkedMentions 排除自身与已删除笔记', () => {
+    const notes = [
+      { _id: 'self', title: '项目计划', content: '项目计划' },
+      { _id: 'n2', title: '周报', content: '推进项目计划落地' },
+      { _id: 'n3', title: '旧', content: '项目计划', is_deleted: true },
+    ];
+    const result = findUnlinkedMentions(notes, '项目计划', { excludeId: 'self' });
+    expect(result.map(item => item.noteId)).toEqual(['n2']);
+    expect(result[0].context).toContain('推进项目计划落地');
+  });
+
+  test('wrapFirstUnlinkedMention 只包装第一处未链接提及', () => {
+    const content = '先写 项目计划，再 [[项目计划]]，最后 项目计划。';
+    const result = wrapFirstUnlinkedMention(content, '项目计划');
+    expect(result.changed).toBe(true);
+    expect(result.content).toBe('先写 [[项目计划]]，再 [[项目计划]]，最后 项目计划。');
+  });
+
+  test('wrapFirstUnlinkedMention 对非法标题不修改并返回 changed=false', () => {
+    expect(wrapFirstUnlinkedMention('a|b', 'a|b')).toEqual({
+      content: 'a|b',
+      changed: false,
+      index: -1,
+    });
+  });
+
+  test('buildWikiLinkGraph 统计入链、出链、未解析与孤立笔记', () => {
+    const graph = buildWikiLinkGraph([
+      { _id: 'n1', title: '项目计划', content: '[[周报]]' },
+      { _id: 'n2', title: '周报', content: '参见 [[项目计划#里程碑|计划]] 与 [[未创建]]' },
+      { _id: 'n3', title: '孤立', content: '没有链接' },
+    ]);
+    expect(graph.stats).toEqual({
+      notes: 3,
+      resolvedEdges: 2,
+      unresolvedLinks: 1,
+      unresolvedTargets: 1,
+      orphans: 1,
+    });
+    const byId = Object.fromEntries(graph.nodes.map(node => [node.id, node]));
+    expect(byId.n1).toMatchObject({ incoming: 1, outgoing: 1, isOrphan: false });
+    expect(byId.n2).toMatchObject({ incoming: 1, outgoing: 1, unresolved: 1 });
+    expect(byId.n3).toMatchObject({ incoming: 0, outgoing: 0, isOrphan: true });
+    expect(graph.unresolved[0]).toMatchObject({ target: '未创建', count: 1 });
+    expect(graph.edges.map(edge => `${edge.from}->${edge.to}`)).toEqual(['n1->n2', 'n2->n1']);
+  });
+
+  test('findHeadingOffset 命中标题且跳过代码围栏中的伪标题', () => {
+    const content = '# 总览\n\n```\n## 目标\n```\n\n## 目标\n正文\n### 细则';
+    expect(content.slice(findHeadingOffset(content, '目标'), findHeadingOffset(content, '目标') + 4)).toBe('## 目');
+    expect(content.slice(findHeadingOffset(content, '细则'), findHeadingOffset(content, '细则') + 4)).toBe('### ');
+    expect(findHeadingOffset(content, '不存在')).toBe(-1);
   });
 });

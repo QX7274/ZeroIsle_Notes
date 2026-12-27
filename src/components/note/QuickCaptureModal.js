@@ -12,6 +12,7 @@ import {
   Text,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import Clipboard from '@react-native-clipboard/clipboard';
 import { useTheme } from '../../context/ThemeContext';
 import { formatDateKey, formatWeekday } from '../../services/notes/dailyNoteService';
 
@@ -19,7 +20,7 @@ import { formatDateKey, formatWeekday } from '../../services/notes/dailyNoteServ
  * 闪念速记弹窗：把随手记录追加到今日笔记的「## 今日速记」小节。
  * 提交失败保留输入并显示可重试错误，避免内容丢失。
  */
-const QuickCaptureModal = ({ visible, onClose, onSubmit, now = new Date() }) => {
+const QuickCaptureModal = ({ visible, onClose, onSubmit, now = new Date(), initialText = '' }) => {
   const { theme } = useTheme();
   const styles = getStyles(theme);
   const [text, setText] = useState('');
@@ -28,11 +29,12 @@ const QuickCaptureModal = ({ visible, onClose, onSubmit, now = new Date() }) => 
 
   useEffect(() => {
     if (visible) {
-      setText('');
+      const seeded = initialText === null || initialText === undefined ? '' : String(initialText);
+      setText(seeded.slice(0, 4000));
       setError('');
       setBusy(false);
     }
-  }, [visible]);
+  }, [visible, initialText]);
 
   const handleSubmit = useCallback(async () => {
     const clean = text.trim();
@@ -57,6 +59,29 @@ const QuickCaptureModal = ({ visible, onClose, onSubmit, now = new Date() }) => 
 
   const dateLabel = `${formatDateKey(now)} ${formatWeekday(now)}`;
   const charCount = text.length;
+
+  const handlePasteFromClipboard = useCallback(async () => {
+    if (busy) {
+      return;
+    }
+    try {
+      const value = await Promise.resolve(
+        typeof Clipboard.getString === 'function' ? Clipboard.getString() : '',
+      );
+      const clipboardText = value === null || value === undefined ? '' : String(value);
+      if (!clipboardText.trim()) {
+        setError('剪贴板为空');
+        return;
+      }
+      setText(prev => {
+        const next = prev ? `${prev}\n${clipboardText}` : clipboardText;
+        return next.slice(0, 4000);
+      });
+      setError('');
+    } catch (pasteError) {
+      setError('读取剪贴板失败，请手动粘贴');
+    }
+  }, [busy]);
 
   return (
     <Modal
@@ -135,6 +160,19 @@ const QuickCaptureModal = ({ visible, onClose, onSubmit, now = new Date() }) => 
             />
 
             <View style={styles.metaRow}>
+              <TouchableOpacity
+                style={[styles.pasteButton, { borderColor: theme.colors.border }]}
+                onPress={handlePasteFromClipboard}
+                disabled={busy}
+                accessibilityRole="button"
+                accessibilityLabel="粘贴剪贴板内容"
+                testID="action.quickCapture.paste"
+              >
+                <Icon name="content-paste" size={14} color={theme.colors.primary} />
+                <Text style={[styles.pasteButtonText, { color: theme.colors.primary }]}>
+                  粘贴剪贴板
+                </Text>
+              </TouchableOpacity>
               <Text style={styles.charCount}>{charCount}/4000</Text>
               {error ? (
                 <Text style={[styles.errorText, { color: theme.colors.error || '#DC2626' }]} testID="state.quickCapture.error">
@@ -247,6 +285,19 @@ const getStyles = theme =>
       justifyContent: 'space-between',
       marginTop: 8,
       gap: 8,
+    },
+    pasteButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      borderWidth: 1,
+      borderRadius: 8,
+      paddingHorizontal: 8,
+      paddingVertical: 5,
+    },
+    pasteButtonText: {
+      fontSize: 12,
+      fontWeight: '600',
     },
     charCount: {
       fontSize: 11,

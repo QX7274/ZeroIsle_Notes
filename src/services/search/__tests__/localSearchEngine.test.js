@@ -184,4 +184,27 @@ describe('localSearchEngine 增量索引', () => {
     expect(detectItemType({ sourceType: 'reminder', reminder: 'x' })).toBe('reminder');
     expect(detectItemType({ title: '普通' })).toBe('note');
   });
+
+  test('searchText 派生全文（PDF/OCR/批注/附件）可命中且保留原正文展示', () => {
+    const engine = new LocalSearchEngine();
+    const items = [
+      note('n1', '扫描件', '', {
+        searchText: '正文\n手写识别关键词\nPDF 批注内容',
+      }),
+    ];
+    const results = engine.searchItems(items, '手写识别');
+    expect(results.map(item => item._id)).toEqual(['n1']);
+    expect(results[0].displayContent).toBe('');
+    expect(results[0].matchDetails.contentMatch).toBe(true);
+    expect(results[0].matchDetails.matches[0].context).toContain('手写识别关键词');
+  });
+
+  test('searchText 更新会触发重新索引', () => {
+    const engine = new LocalSearchEngine();
+    engine.sync([note('n1', '标题', '', { searchText: '旧派生文本' })]);
+    expect(engine.search('旧派生').map(item => item._id)).toEqual(['n1']);
+    engine.sync([note('n1', '标题', '', { searchText: '新派生文本' })]);
+    expect(engine.search('旧派生')).toEqual([]);
+    expect(engine.search('新派生').map(item => item._id)).toEqual(['n1']);
+  });
 });

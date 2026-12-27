@@ -28,6 +28,9 @@ import SyncSettingsScreen from '../screens/settings/SyncSettingsScreen';
 import SecuritySettingsScreen from '../screens/settings/SecuritySettingsScreen';
 // NA-EXT-06：笔记加密与恢复码设置。
 import NoteEncryptionScreen from '../screens/settings/NoteEncryptionScreen';
+import TemplateSettingsScreen from '../screens/settings/TemplateSettingsScreen';
+import CommandSettingsScreen from '../screens/settings/CommandSettingsScreen';
+import DataPortabilityScreen from '../screens/settings/DataPortabilityScreen';
 import { ThemeCustomizationScreen } from '../screens/theme';
 
 // 导入功能中心相关导航器和屏幕
@@ -162,6 +165,24 @@ const ProfileNavigator = () => {
         component={NoteEncryptionScreen}
         initialParams={{ hideTabBar: true }}
         options={{ title: '笔记加密', headerShown: false }}
+      />
+      <Stack.Screen
+        name="TemplateSettings"
+        component={TemplateSettingsScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '每日笔记模板', headerShown: false }}
+      />
+      <Stack.Screen
+        name="CommandSettings"
+        component={CommandSettingsScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '自定义命令', headerShown: false }}
+      />
+      <Stack.Screen
+        name="DataPortability"
+        component={DataPortabilityScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '全量归档与迁移', headerShown: false }}
       />
       <Stack.Screen
         name="About"

@@ -73,7 +73,7 @@ class SearchIndex extends Realm.Object {
    * @param {Object} data 索引数据
    */
   updateContent(realm, data) {
-    const { title, content, keywords, tags, category, metadata, relevance_score, language } = data;
+    const { title, content, keywords, tags, category, metadata, relevance_score, language, updated_at } = data;
 
     realm.write(() => {
       if (title !== undefined) {this.title = title;}
@@ -99,7 +99,14 @@ class SearchIndex extends Realm.Object {
       if (relevance_score !== undefined) {this.relevance_score = relevance_score;}
       if (language !== undefined) {this.language = language;}
 
-      this.updated_at = new Date();
+      // 允许以实体自身的 updated_at 作为排序时间（搜索索引按摘要时间倒序返回，
+      // 避免索引重建时间覆盖实体更新时间导致排序漂移）。
+      const parsedUpdatedAt =
+        updated_at instanceof Date ? updated_at : updated_at ? new Date(updated_at) : null;
+      this.updated_at =
+        parsedUpdatedAt && !Number.isNaN(parsedUpdatedAt.getTime())
+          ? parsedUpdatedAt
+          : new Date();
     });
 
     return this;
@@ -296,15 +303,21 @@ class SearchIndex extends Realm.Object {
    * @param {Object} data 索引数据
    */
   static createOrUpdate(realm, data) {
-    const { entity_id, entity_type, user_id, title, content, keywords, tags, category, metadata, relevance_score, language } = data;
+    const { entity_id, entity_type, user_id, title, content, keywords, tags, category, metadata, relevance_score, language, updated_at } = data;
 
     if (!entity_id || !entity_type || !user_id || !title) {
       throw new Error('实体ID、实体类型、用户ID和标题是必需的');
     }
 
-    // 查找现有索引
-    const index = realm.objects('SearchIndex')
-      .filtered(`entity_id = "${entity_id}" AND entity_type = "${entity_type}"`)[0];
+    // 查找现有索引（参数化绑定，避免标题/ID 中的引号破坏查询）
+    let index = null;
+    try {
+      index = realm.objects('SearchIndex')
+        .filtered('entity_id == $0 AND entity_type == $1', String(entity_id), String(entity_type))[0];
+    } catch (error) {
+      index = realm.objects('SearchIndex')
+        .filtered(`entity_id == "${entity_id}" AND entity_type == "${entity_type}"`)[0];
+    }
 
     if (index) {
       // 更新现有索引
@@ -317,8 +330,14 @@ class SearchIndex extends Realm.Object {
         metadata,
         relevance_score,
         language,
+        updated_at,
       });
     }
+
+    const parsedUpdatedAt =
+      updated_at instanceof Date ? updated_at : updated_at ? new Date(updated_at) : null;
+    const indexUpdatedAt =
+      parsedUpdatedAt && !Number.isNaN(parsedUpdatedAt.getTime()) ? parsedUpdatedAt : new Date();
 
     // 创建新索引
     let newIndex;
@@ -337,7 +356,7 @@ class SearchIndex extends Realm.Object {
         relevance_score: relevance_score || 1.0,
         language: language || 'zh-CN',
         created_at: new Date(),
-        updated_at: new Date(),
+        updated_at: indexUpdatedAt,
       });
     });
 

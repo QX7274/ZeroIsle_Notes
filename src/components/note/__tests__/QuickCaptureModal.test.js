@@ -1,6 +1,12 @@
 const React = require('react');
 const { render, fireEvent, waitFor } = require('@testing-library/react-native');
 
+const mockGetString = jest.fn(async () => '剪贴板内容');
+jest.mock('@react-native-clipboard/clipboard', () => ({
+  __esModule: true,
+  default: { getString: (...args) => mockGetString(...args), setString: jest.fn() },
+}));
+
 jest.mock('../../../context/ThemeContext', () => ({
   useTheme: () => ({
     theme: {
@@ -67,5 +73,24 @@ describe('QuickCaptureModal', () => {
     await waitFor(() => expect(getByText('写入失败')).toBeTruthy());
     expect(onClose).not.toHaveBeenCalled();
     expect(getByTestId('input.quickCapture.text').props.value).toBe('重要内容');
+  });
+});
+
+
+describe('QuickCaptureModal 剪贴板粘贴', () => {
+  test('点击粘贴把剪贴板内容追加到输入并清空错误', async () => {
+    mockGetString.mockResolvedValue('来自剪贴板的灵感');
+    const { getByTestId } = renderModal();
+    fireEvent.press(getByTestId('action.quickCapture.paste'));
+    await waitFor(() =>
+      expect(getByTestId('input.quickCapture.text').props.value).toBe('来自剪贴板的灵感'),
+    );
+  });
+
+  test('剪贴板为空时显示错误', async () => {
+    mockGetString.mockResolvedValue('   ');
+    const { getByTestId, getByText } = renderModal();
+    fireEvent.press(getByTestId('action.quickCapture.paste'));
+    await waitFor(() => expect(getByText('剪贴板为空')).toBeTruthy());
   });
 });

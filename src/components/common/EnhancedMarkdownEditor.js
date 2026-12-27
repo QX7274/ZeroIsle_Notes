@@ -59,6 +59,7 @@ const EnhancedMarkdownEditor = ({
   onBlockReferencePress,
   onOpenBlockReferenceSearch,
   onSelectionChange,
+  revealSelection,
   remoteCursors,
   remoteSelections,
   remoteCollaborators,
@@ -214,6 +215,35 @@ const EnhancedMarkdownEditor = ({
       setContent(value);
     }
   }, [content, value]);
+
+  // 双链锚点定位：父级传入新的 revealSelection 时移动光标/选区并聚焦，
+  // 原生 TextInput 聚焦后会滚动到光标所在行（让 [[笔记#小节]] 能定位到小节）。
+  useEffect(() => {
+    if (!revealSelection || typeof revealSelection.start !== 'number') {
+      return undefined;
+    }
+    const max = contentRef.current.length;
+    const start = Math.max(0, Math.min(max, Math.floor(revealSelection.start)));
+    const rawEnd =
+      typeof revealSelection.end === 'number' ? Math.floor(revealSelection.end) : start;
+    const end = Math.max(start, Math.min(max, rawEnd));
+    const nextSelection = { start, end };
+    setSelection(nextSelection);
+    const applySelection = () => {
+      if (!editorRef.current) {
+        return;
+      }
+      if (typeof editorRef.current.focus === 'function') {
+        editorRef.current.focus();
+      }
+      if (typeof editorRef.current.setNativeProps === 'function') {
+        editorRef.current.setNativeProps({ selection: nextSelection });
+      }
+    };
+    applySelection();
+    const timer = setTimeout(applySelection, 120);
+    return () => clearTimeout(timer);
+  }, [revealSelection]);
 
   // NA-EDIT-16：底部字数状态栏。正文规模不大时直接同步计算，
   // 避免依赖预览 hook 的防抖（预览比字数慢 300ms+）。

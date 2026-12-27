@@ -55,6 +55,12 @@
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="zeroisle" android:host="share" />
         </intent-filter>
+        <!-- 系统分享文本到零屿笔记（Android；iOS 分享扩展 Target 尚未接入） -->
+        <intent-filter>
+            <action android:name="android.intent.action.SEND" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:mimeType="text/plain" />
+        </intent-filter>
       </activity>
 
       <!-- 文件提供者配置 -->

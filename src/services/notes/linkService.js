@@ -6,8 +6,10 @@
  */
 
 import {
+  buildWikiLinkGraph,
   extractWikiTargets,
   findIncomingWikiLinks,
+  findUnlinkedMentions,
   normalizeWikiTitle,
 } from '../../utils/wikiLinks';
 
@@ -128,9 +130,73 @@ export const loadOutgoingLinks = (realm, content) => {
 export const isSameWikiTitle = (a, b) =>
   Boolean(normalizeWikiTitle(a)) && normalizeWikiTitle(a) === normalizeWikiTitle(b);
 
+/**
+ * 找出正文里提到当前标题、但尚未加 [[双链]] 的笔记（未链接提及）。
+ * 与反链一样先用 Realm `CONTAINS[c]` 限定候选，再用纯函数复核代码块/已有链接。
+ */
+export const loadUnlinkedMentions = (realm, title, options = {}) => {
+  const trimmed = String(title === null || title === undefined ? '' : title).trim();
+  if (!trimmed) {
+    return [];
+  }
+  const collection = getNoteCollection(realm);
+  if (!collection || typeof collection.filtered !== 'function') {
+    return [];
+  }
+  let candidates = [];
+  try {
+    const result = collection.filtered('content CONTAINS[c] $0', trimmed);
+    candidates = result ? Array.from(result) : [];
+  } catch (error) {
+    candidates = [];
+  }
+  const { excludeId, contextRadius } = options;
+  return findUnlinkedMentions(candidates, trimmed, {
+    excludeId: excludeId === undefined || excludeId === null ? undefined : String(excludeId),
+    contextRadius,
+  });
+};
+
+/**
+ * 读取全部未删除笔记并构建本地双向链接图谱。
+ * 用于「链接图谱」页面；解析失败返回空图谱，不阻断页面。
+ */
+export const loadLinkGraph = (realm, options = {}) => {
+  const empty = buildWikiLinkGraph([]);
+  const collection = getNoteCollection(realm);
+  if (!collection) {
+    return empty;
+  }
+  let notes = [];
+  try {
+    let filtered = collection;
+    if (typeof collection.filtered === 'function') {
+      try {
+        filtered = collection.filtered('is_deleted == false');
+      } catch (error) {
+        filtered = collection;
+      }
+    }
+    notes = Array.from(filtered || []);
+  } catch (error) {
+    return empty;
+  }
+  const summaries = notes
+    .filter(note => note && note.is_deleted !== true)
+    .map(note => ({
+      _id: toId(note),
+      id: toId(note),
+      title: note.title || '未命名',
+      content: note.content || '',
+    }));
+  return buildWikiLinkGraph(summaries, options);
+};
+
 export default {
   findNoteByTitle,
   loadIncomingLinks,
   loadOutgoingLinks,
+  loadUnlinkedMentions,
+  loadLinkGraph,
   isSameWikiTitle,
 };

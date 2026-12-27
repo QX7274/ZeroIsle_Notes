@@ -343,6 +343,269 @@ export const resolveWikiLinks = (content, notes, options = {}) => {
   return { links, unresolved };
 };
 
+const resolveNoteId = note => {
+  if (!note) {
+    return '';
+  }
+  const raw = note._id !== undefined && note._id !== null ? note._id : note.id;
+  return raw === undefined || raw === null ? '' : String(raw);
+};
+
+/** 标题是否可作为合法双链目标（不能包含跨行/括号/别名分隔符）。 */
+const isWrappableTitle = title => !/[\[\]|\r\n]/.test(title);
+
+/**
+ * 在单篇正文中寻找指向 targetTitle 的「未链接提及」：
+ * - 忽略围栏/行内代码与已有 [[双链]] 内的文本；
+ * - 忽略大小写；返回带上下文的命中位置。
+ */
+export const findUnlinkedOccurrencesInContent = (content, targetTitle, options = {}) => {
+  const source = content === null || content === undefined ? '' : String(content);
+  const needle = String(targetTitle === null || targetTitle === undefined ? '' : targetTitle).trim();
+  if (!source || !needle) {
+    return [];
+  }
+  const { contextRadius = DEFAULT_CONTEXT_RADIUS } = options;
+  const codeRanges = collectCodeRanges(source);
+  const wikiRanges = extractWikiLinkOccurrences(source, {
+    includeCode: true,
+    contextRadius,
+  }).map(occurrence => [occurrence.start, occurrence.end]);
+  const excluded = [...codeRanges, ...wikiRanges].sort((a, b) => a[0] - b[0]);
+  const lowerSource = source.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  const occurrences = [];
+  let from = 0;
+
+  while (from <= lowerSource.length) {
+    const index = lowerSource.indexOf(lowerNeedle, from);
+    if (index === -1) {
+      break;
+    }
+    const end = index + lowerNeedle.length;
+    const blocked = excluded.some(([start, finish]) => index < finish && end > start);
+    if (!blocked) {
+      occurrences.push({
+        index,
+        end,
+        text: source.slice(index, end),
+        context: buildWikiLinkContext(source, index, end, contextRadius),
+      });
+    }
+    from = index + Math.max(1, lowerNeedle.length);
+  }
+
+  return occurrences;
+};
+
+/**
+ * 从一组笔记中找出包含目标标题纯文本、但尚未形成 [[双链]] 的提及。
+ * @param {Array<Object>} notes
+ * @param {string} targetTitle
+ * @param {{excludeId?: string, contextRadius?: number}} [options]
+ */
+export const findUnlinkedMentions = (notes, targetTitle, options = {}) => {
+  const excludedId = options.excludeId === undefined || options.excludeId === null
+    ? ''
+    : String(options.excludeId);
+  const found = [];
+  (Array.isArray(notes) ? notes : []).forEach(note => {
+    if (!note || note.is_deleted === true) {
+      return;
+    }
+    const noteId = resolveNoteId(note);
+    if (excludedId && noteId === excludedId) {
+      return;
+    }
+    const occurrences = findUnlinkedOccurrencesInContent(note.content, targetTitle, options);
+    if (occurrences.length > 0) {
+      found.push({
+        note,
+        noteId,
+        occurrences,
+        context: occurrences[0].context,
+      });
+    }
+  });
+  return found;
+};
+
+/**
+ * 把正文中第一处未链接提及替换为 [[提及文本]]。
+ * @returns {{content: string, changed: boolean, index: number}}
+ */
+export const wrapFirstUnlinkedMention = (content, targetTitle) => {
+  const source = content === null || content === undefined ? '' : String(content);
+  const needle = String(targetTitle === null || targetTitle === undefined ? '' : targetTitle).trim();
+  if (!isWrappableTitle(needle)) {
+    return { content: source, changed: false, index: -1 };
+  }
+  const occurrences = findUnlinkedOccurrencesInContent(source, needle);
+  if (occurrences.length === 0) {
+    return { content: source, changed: false, index: -1 };
+  }
+  const first = occurrences[0];
+  const wrapped = `[[${source.slice(first.index, first.end)}]]`;
+  return {
+    content: `${source.slice(0, first.index)}${wrapped}${source.slice(first.end)}`,
+    changed: true,
+    index: first.index,
+  };
+};
+
+/**
+ * 构建本地双向链接图谱（纯函数，不做 I/O）：
+ * - nodes：每篇未删除笔记的入链/出链/未解析数量与孤立标记；
+ * - edges：已解析的引用边（按目标去重）；
+ * - unresolved：未创建目标的聚合列表（计数与来源笔记）。
+ */
+export const buildWikiLinkGraph = (notes, options = {}) => {
+  const list = Array.isArray(notes) ? notes : [];
+  const titleMap = new Map();
+  const nodeMap = new Map();
+
+  list.forEach(note => {
+    if (!note || note.is_deleted === true) {
+      return;
+    }
+    const id = resolveNoteId(note);
+    if (!id) {
+      return;
+    }
+    const title = String(note.title || '').trim() || '未命名';
+    const normalized = normalizeWikiTitle(title);
+    if (normalized && !titleMap.has(normalized)) {
+      titleMap.set(normalized, id);
+    }
+    if (!nodeMap.has(id)) {
+      nodeMap.set(id, {
+        id,
+        title,
+        incoming: 0,
+        outgoing: 0,
+        unresolved: 0,
+      });
+    }
+  });
+
+  const edges = [];
+  const unresolvedMap = new Map();
+
+  list.forEach(note => {
+    if (!note || note.is_deleted === true) {
+      return;
+    }
+    const fromId = resolveNoteId(note);
+    const fromNode = fromId ? nodeMap.get(fromId) : null;
+    if (!fromNode) {
+      return;
+    }
+    extractWikiTargets(note.content, options).forEach(target => {
+      const targetId = titleMap.get(target.normalizedTarget);
+      if (targetId && targetId !== fromId) {
+        fromNode.outgoing += 1;
+        const targetNode = nodeMap.get(targetId);
+        if (targetNode) {
+          targetNode.incoming += 1;
+        }
+        edges.push({
+          from: fromId,
+          fromTitle: fromNode.title,
+          to: targetId,
+          toTitle: targetNode ? targetNode.title : target.target,
+          heading: target.heading || '',
+        });
+        return;
+      }
+      if (targetId === fromId) {
+        return;
+      }
+      fromNode.unresolved += 1;
+      const key = target.normalizedTarget;
+      if (!key) {
+        return;
+      }
+      let entry = unresolvedMap.get(key);
+      if (!entry) {
+        entry = {
+          target: target.target,
+          normalizedTarget: key,
+          count: 0,
+          sources: [],
+        };
+        unresolvedMap.set(key, entry);
+      }
+      entry.count += 1;
+      if (!entry.sources.some(source => source.id === fromId)) {
+        entry.sources.push({ id: fromId, title: fromNode.title });
+      }
+    });
+  });
+
+  const nodes = Array.from(nodeMap.values()).map(node => ({
+    ...node,
+    isOrphan: node.incoming === 0 && node.outgoing === 0 && node.unresolved === 0,
+  }));
+  const unresolved = Array.from(unresolvedMap.values()).sort((a, b) => b.count - a.count);
+
+  return {
+    nodes,
+    edges,
+    unresolved,
+    stats: {
+      notes: nodes.length,
+      resolvedEdges: edges.length,
+      unresolvedLinks: nodes.reduce((sum, node) => sum + node.unresolved, 0),
+      unresolvedTargets: unresolved.length,
+      orphans: nodes.filter(node => node.isOrphan).length,
+    },
+  };
+};
+
+/**
+ * 找到 Markdown 标题（`#` 1~6 级，跳过代码围栏）在正文中的起始偏移。
+ * 用于双链 `[[笔记#小节]]` 打开后把编辑器光标定位到标题行。
+ * @returns {number} 字符偏移；未找到返回 -1
+ */
+export const findHeadingOffset = (content, heading) => {
+  const source = content === null || content === undefined ? '' : String(content);
+  const target = normalizeWikiTitle(heading);
+  if (!source || !target) {
+    return -1;
+  }
+  const lines = source.split('\n');
+  let offset = 0;
+  let fence = null;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (
+        fenceMatch &&
+        fenceMatch[1][0] === fence[0] &&
+        fenceMatch[1].length >= fence.length
+      ) {
+        fence = null;
+      }
+      offset += line.length + 1;
+      continue;
+    }
+    if (fenceMatch) {
+      fence = fenceMatch[1];
+      offset += line.length + 1;
+      continue;
+    }
+    const headingMatch = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+    if (headingMatch && normalizeWikiTitle(headingMatch[2]) === target) {
+      return offset;
+    }
+    offset += line.length + 1;
+  }
+
+  return -1;
+};
+
 export default {
   normalizeWikiTitle,
   parseWikiLinkInner,
@@ -353,4 +616,9 @@ export default {
   findIncomingWikiLinks,
   resolveWikiLinks,
   buildWikiLinkContext,
+  findUnlinkedOccurrencesInContent,
+  findUnlinkedMentions,
+  wrapFirstUnlinkedMention,
+  buildWikiLinkGraph,
+  findHeadingOffset,
 };

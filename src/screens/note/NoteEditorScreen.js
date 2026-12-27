@@ -14,6 +14,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  ScrollView,
   Modal,
   ActivityIndicator,
   AppState,
@@ -34,7 +35,13 @@ import {
   findNoteByTitle,
   loadIncomingLinks,
   loadOutgoingLinks,
+  loadUnlinkedMentions,
 } from '../../services/notes/linkService';
+import {
+  findHeadingOffset,
+  wrapFirstUnlinkedMention,
+} from '../../utils/wikiLinks';
+import { showToast } from '../../components/common/ToastHelper';
 import NoteOrganizationModal from '../../components/note/NoteOrganizationModal';
 import NoteTitleEditorModal from '../../components/note/NoteTitleEditorModal';
 import templateApi from '../../services/api/templateApi';
@@ -100,6 +107,7 @@ const findBlockContentById = async (blockId) => {
 
 const NoteEditorScreen = ({ route, navigation }) => {
   const { noteId } = route.params;
+  const anchorHeading = route?.params?.anchorHeading || '';
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const styles = getStyles(theme);
@@ -124,6 +132,8 @@ const NoteEditorScreen = ({ route, navigation }) => {
   } = useEditHistory('');
   const [backlinks, setBacklinks] = useState([]);
   const [outgoingLinks, setOutgoingLinks] = useState([]);
+  const [unlinkedMentions, setUnlinkedMentions] = useState([]);
+  const [editorReveal, setEditorReveal] = useState(null);
   const [showWikiLinkPicker, setShowWikiLinkPicker] = useState(false);
   const [showBlockReferenceModal, setShowBlockReferenceModal] = useState(false);
   // Version feature states
@@ -218,6 +228,8 @@ const NoteEditorScreen = ({ route, navigation }) => {
       resetContent('');
       setBacklinks([]);
       setOutgoingLinks([]);
+      setUnlinkedMentions([]);
+      setEditorReveal(null);
       setIsDirty(false);
       setSaveSuccess(false);
       setSaveError('');
@@ -245,6 +257,20 @@ const NoteEditorScreen = ({ route, navigation }) => {
         setNote(noteObject);
         setTitle(noteObject.title || '');
         resetContent(noteObject.content || '');
+        if (anchorHeading) {
+          const headingOffset = findHeadingOffset(noteObject.content || '', anchorHeading);
+          setEditorReveal(
+            headingOffset >= 0
+              ? {
+                  start: headingOffset,
+                  end: headingOffset,
+                  key: `${noteId}:${anchorHeading}`,
+                }
+              : null,
+          );
+        } else {
+          setEditorReveal(null);
+        }
         setIsDirty(false);
         setSaveSuccess(false);
         setShowHistory(false);
@@ -302,7 +328,7 @@ const NoteEditorScreen = ({ route, navigation }) => {
     return () => {
       cancelled = true;
     };
-  }, [noteId, navigation, resetContent, loadAttempt]);
+  }, [noteId, navigation, resetContent, loadAttempt, anchorHeading]);
 
   // 加载失败重试：重新执行上面的加载 effect。
   const handleRetryLoad = useCallback(() => {
@@ -332,6 +358,31 @@ const NoteEditorScreen = ({ route, navigation }) => {
     }
     findBacklinks();
   }, [findBacklinks, note?.title]);
+
+  // 未链接提及：正文里出现标题纯文本但尚未加 [[双链]] 的笔记。
+  const findUnlinkedMentionsForNote = useCallback(async () => {
+    if (!note?.title) {
+      setUnlinkedMentions([]);
+      return;
+    }
+    try {
+      const realm = await realmService.getRealm();
+      const items = loadUnlinkedMentions(realm, note.title, {
+        excludeId: note._id || noteId,
+      });
+      setUnlinkedMentions(items);
+    } catch (error) {
+      setUnlinkedMentions([]);
+    }
+  }, [note, noteId]);
+
+  useEffect(() => {
+    if (!note?.title) {
+      setUnlinkedMentions([]);
+      return;
+    }
+    findUnlinkedMentionsForNote();
+  }, [findUnlinkedMentionsForNote, note?.title]);
 
   // 出链解析：正文变化时防抖查询目标笔记是否存在；延迟避免每次按键都查 Realm。
   useEffect(() => {
@@ -838,8 +889,9 @@ const NoteEditorScreen = ({ route, navigation }) => {
     }
   }, []);
 
-  const handleWikiLinkPress = async (linkedTitle) => {
+  const handleWikiLinkPress = async (linkedTitle, options = {}) => {
     const targetTitle = String(linkedTitle === null || linkedTitle === undefined ? '' : linkedTitle).trim();
+    const targetHeading = String(options?.heading || '').trim();
     if (!targetTitle) {
       return;
     }
@@ -852,7 +904,10 @@ const NoteEditorScreen = ({ route, navigation }) => {
             ? targetNote._id
             : targetNote.id;
         if (targetId !== undefined && targetId !== null) {
-          navigation.push('NoteEditor', { noteId: String(targetId) });
+          navigation.push('NoteEditor', {
+            noteId: String(targetId),
+            ...(targetHeading ? { anchorHeading: targetHeading } : {}),
+          });
           return;
         }
       }
@@ -901,6 +956,29 @@ const NoteEditorScreen = ({ route, navigation }) => {
       setShowWikiLinkPicker(false);
     },
     [content, setContent],
+  );
+
+  // 把某篇笔记里的第一处纯文本提及转为 [[双链]]（写入来源笔记并刷新面板）。
+  const handleLinkMention = useCallback(
+    async item => {
+      const targetTitle = String(note?.title || '').trim();
+      if (!targetTitle || !item?.noteId || !item?.note) {
+        return;
+      }
+      try {
+        const wrapped = wrapFirstUnlinkedMention(item.note.content || '', targetTitle);
+        if (!wrapped.changed) {
+          showToast.info('没有可转换的提及（可能已变成双链或位于代码块中）');
+          return;
+        }
+        await notesApi.updateNote(String(item.noteId), { content: wrapped.content });
+        showToast.success('已转为双链');
+        await Promise.all([findUnlinkedMentionsForNote(), findBacklinks()]);
+      } catch (error) {
+        Alert.alert('转为链接失败', error?.message || '请稍后重试');
+      }
+    },
+    [findBacklinks, findUnlinkedMentionsForNote, note],
   );
 
   const handleBlockReferencePress = async (blockId) => {
@@ -1562,6 +1640,7 @@ const NoteEditorScreen = ({ route, navigation }) => {
           onOpenWikiLinkSearch={() => setShowWikiLinkPicker(true)}
           onBlockReferencePress={handleBlockReferencePress}
           onOpenBlockReferenceSearch={() => setShowBlockReferenceModal(true)}
+          revealSelection={editorReveal}
           // NA-EXT-10：正文内远端光标/选区层（透明等宽 Text 覆盖 + 滚动同步）
           remoteCursors={collabCursors}
           remoteSelections={collabSelections}
@@ -1677,7 +1756,22 @@ const NoteEditorScreen = ({ route, navigation }) => {
         inputLabel="模板标题"
       />
       <View style={styles.backlinksContainer} testID="section.noteEditor.links">
-        <Text style={styles.backlinksTitle}>双向链接</Text>
+        <View style={styles.linksHeaderRow}>
+          <Text style={styles.backlinksTitle}>双向链接</Text>
+          <TouchableOpacity
+            style={styles.linksGraphButton}
+            onPress={() => navigation.navigate('NoteLinkGraph')}
+            accessibilityRole="button"
+            accessibilityLabel="查看双向链接图谱"
+            testID="action.noteEditor.openLinkGraph"
+          >
+            <Icon name="hub" size={16} color={theme.colors.primary} />
+            <Text style={[styles.linksGraphButtonText, { color: theme.colors.primary }]}>
+              链接图谱
+            </Text>
+          </TouchableOpacity>
+        </View>
+        <ScrollView nestedScrollEnabled style={styles.linksScroll}>
         {outgoingLinks.length > 0 ? (
           <View testID="section.noteEditor.outgoingLinks">
             <Text style={styles.linksSectionTitle}>出链 · {outgoingLinks.length}</Text>
@@ -1689,7 +1783,10 @@ const NoteEditorScreen = ({ route, navigation }) => {
                   key={`out-${link.normalizedTarget}-${index}`}
                   onPress={() => {
                     if (resolved) {
-                      navigation.push('NoteEditor', { noteId: String(targetId) });
+                      navigation.push('NoteEditor', {
+                        noteId: String(targetId),
+                        ...(link.heading ? { anchorHeading: link.heading } : {}),
+                      });
                     } else {
                       handleWikiLinkPress(link.target);
                     }
@@ -1746,7 +1843,47 @@ const NoteEditorScreen = ({ route, navigation }) => {
           </View>
         ) : null}
 
-        {outgoingLinks.length === 0 && backlinks.length === 0 ? (
+        {unlinkedMentions.length > 0 ? (
+          <View testID="section.noteEditor.unlinkedMentions">
+            <Text style={styles.linksSectionTitle}>
+              提及（未链接） · {unlinkedMentions.length}
+            </Text>
+            {unlinkedMentions.slice(0, 20).map(item => (
+              <View
+                key={`mention-${item.noteId}`}
+                style={styles.backlinkCard}
+              >
+                <TouchableOpacity
+                  onPress={() => navigation.push('NoteEditor', { noteId: item.noteId })}
+                  accessibilityRole="button"
+                  accessibilityLabel={`打开提及笔记 ${item.note?.title || ''}`}
+                  testID={`item.noteEditor.unlinkedMention.${item.noteId}`}
+                >
+                  <Text style={styles.backlinkTitle}>
+                    {item.note?.title || '未命名'}
+                  </Text>
+                  <Text style={styles.backlinkContext} numberOfLines={2}>
+                    {item.context}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.linkMentionAction}
+                  onPress={() => handleLinkMention(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`把 ${item.note?.title || '笔记'} 中的提及转为双链`}
+                  testID={`action.noteEditor.linkMention.${item.noteId}`}
+                >
+                  <Icon name="add-link" size={14} color={theme.colors.primary} />
+                  <Text style={[styles.linkMentionActionText, { color: theme.colors.primary }]}>
+                    转为链接
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {outgoingLinks.length === 0 && backlinks.length === 0 && unlinkedMentions.length === 0 ? (
           <View style={styles.emptyBacklinksContainer}>
             <Icon name="link-off" size={24} color={theme.colors.textSecondary} />
             <Text style={styles.noBacklinks}>
@@ -1754,6 +1891,7 @@ const NoteEditorScreen = ({ route, navigation }) => {
             </Text>
           </View>
         ) : null}
+        </ScrollView>
       </View>
     </View>
   );
@@ -1866,10 +2004,45 @@ const getStyles = (theme) => StyleSheet.create({
     color: theme.colors.success || '#10B981',
   },
   backlinksContainer: {
-    padding: 15,
+    paddingHorizontal: 15,
+    paddingTop: 10,
+    paddingBottom: 10,
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
-    maxHeight: 200,
+    maxHeight: 260,
+  },
+  linksHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 4,
+  },
+  linksGraphButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+  },
+  linksGraphButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  linksScroll: {
+    flexGrow: 0,
+  },
+  linkMentionAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+    gap: 4,
+  },
+  linkMentionActionText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   diffModalContainer: {
     flex: 1,
@@ -1899,7 +2072,7 @@ const getStyles = (theme) => StyleSheet.create({
     fontSize: 16,
     fontWeight: 'bold',
     color: theme.colors.text,
-    marginBottom: 10,
+    marginBottom: 4,
   },
   linksSectionTitle: {
     fontSize: 12,

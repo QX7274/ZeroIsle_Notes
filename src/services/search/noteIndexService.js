@@ -16,6 +16,7 @@
 
 import SearchIndex from '../../models/SearchIndex';
 import { buildNoteSearchText } from './noteSearchText';
+import { toRealmDate } from '../../utils/dateUtils';
 
 /** SearchIndex.entity_type 取值 */
 export const NOTE_INDEX_ENTITY_TYPE = 'note';
@@ -122,6 +123,10 @@ export const upsertNoteIndex = (realm, note) => {
   }
 
   const title = String((note && note.title) || '未命名笔记');
+  const noteUpdatedAt = toRealmDate(
+    note && (note.updated_at || note.updatedAt),
+    new Date(),
+  );
   const index = SearchIndex.createOrUpdate(realm, {
     entity_id: noteId,
     entity_type: NOTE_INDEX_ENTITY_TYPE,
@@ -136,6 +141,8 @@ export const upsertNoteIndex = (realm, note) => {
     metadata: { source: 'notesApi' },
     relevance_score: 1.0,
     language: 'zh-CN',
+    // 与笔记自身更新时间保持一致，持久化索引排序无需再回表排序。
+    updated_at: noteUpdatedAt,
   });
 
   // SearchIndex.createOrUpdate/updateContent 不会改动 is_deleted：
@@ -144,7 +151,7 @@ export const upsertNoteIndex = (realm, note) => {
   if (index && typeof index === 'object' && index.is_deleted !== shouldBeDeleted) {
     realm.write(() => {
       index.is_deleted = shouldBeDeleted;
-      index.updated_at = new Date();
+      index.updated_at = noteUpdatedAt;
     });
   }
 

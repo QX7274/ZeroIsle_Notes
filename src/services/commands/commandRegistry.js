@@ -12,6 +12,7 @@ export const COMMAND_CATEGORIES = {
   view: '视图',
   navigate: '跳转',
   settings: '设置',
+  custom: '自定义',
 };
 
 const command = (
@@ -85,6 +86,16 @@ export const BUILT_IN_COMMANDS = [
     { type: 'handler', handler: 'openQuickCapture' },
     ['速记', 'capture', 'inbox', '灵感', '想法', 'quick'],
     50,
+  ),
+  command(
+    'create-from-clipboard',
+    '从剪贴板新建笔记',
+    '读取剪贴板文本并创建一篇新笔记',
+    'clipboard-outline',
+    'create',
+    { type: 'handler', handler: 'createFromClipboard' },
+    ['剪贴板', 'clipboard', '粘贴', 'paste', '剪藏'],
+    55,
   ),
   command(
     'create-canvas',
@@ -227,6 +238,16 @@ export const BUILT_IN_COMMANDS = [
     { type: 'home-route', route: 'MindMap' },
     ['导图', 'mindmap', '脑图'],
     190,
+  ),
+  command(
+    'open-link-graph',
+    '双向链接图谱',
+    '查看笔记引用关系、核心枢纽与未解析链接',
+    'git-network-outline',
+    'navigate',
+    { type: 'home-route', route: 'NoteLinkGraph' },
+    ['链接图谱', '双链', '引用', 'link graph', '图谱'],
+    195,
   ),
   command(
     'open-ai-assistant',
@@ -378,6 +399,36 @@ export const BUILT_IN_COMMANDS = [
     { type: 'tab-route', tab: 'Profile', route: 'About' },
     ['关于', 'about', '版本', '帮助'],
     340,
+  ),
+  command(
+    'settings-daily-template',
+    '每日笔记模板',
+    '编辑今日笔记的默认 Markdown 模板与变量',
+    'today-outline',
+    'settings',
+    { type: 'tab-route', tab: 'Profile', route: 'TemplateSettings' },
+    ['模板', '每日笔记', 'daily template', '日记模板'],
+    341,
+  ),
+  command(
+    'settings-custom-commands',
+    '自定义命令',
+    '把常用 Markdown 模板保存为一键命令',
+    'flash-outline',
+    'settings',
+    { type: 'tab-route', tab: 'Profile', route: 'CommandSettings' },
+    ['自定义命令', 'custom command', '模板命令', '快捷指令'],
+    342,
+  ),
+  command(
+    'settings-data-portability',
+    '全量归档与迁移',
+    '导出 JSON/ZIP 归档；导入零屿/Obsidian/Notion 数据',
+    'import-export',
+    'settings',
+    { type: 'tab-route', tab: 'Profile', route: 'DataPortability' },
+    ['归档', '导出', '导入', '迁移', 'archive', 'export', 'import'],
+    343,
   ),
 ];
 

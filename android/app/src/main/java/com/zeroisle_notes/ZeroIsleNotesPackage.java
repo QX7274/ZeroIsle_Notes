@@ -61,6 +61,7 @@ public class ZeroIsleNotesPackage implements ReactPackage {
             modules.add(new TextPrintModule(reactContext)); // 文本笔记系统打印（NA-DATA-11）
             modules.add(new NotePDFExportModule(reactContext)); // 视图截图转 PDF（NA-PAGED-07 / NA-CANVAS-05）
             modules.add(new FolderImportModule(reactContext)); // 文件夹递归导入 Markdown/TXT（NA-DATA-12）
+            modules.add(new ShareCaptureModule(reactContext)); // 系统分享文本捕获（Android ACTION_SEND）
             modules.add(new ScreenSecurityModule(reactContext)); // 截屏/剪贴板保护（NA-EXT-07）
             modules.add(new NoteCryptoModule(reactContext)); // 笔记 AES-256-GCM 原语（NA-EXT-06）
             // 永久存储模块（用于原生侧实际落盘）

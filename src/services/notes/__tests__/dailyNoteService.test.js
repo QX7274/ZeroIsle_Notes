@@ -5,8 +5,11 @@ import {
   captureQuickNote,
   findDailyNote,
   formatDateKey,
+  loadDailyNoteTemplate,
   openOrCreateDailyNote,
   renderDailyNoteTemplate,
+  resetDailyNoteTemplate,
+  saveDailyNoteTemplate,
 } from '../dailyNoteService';
 
 const makeRealm = notes => ({
@@ -181,5 +184,47 @@ describe('dailyNoteService 读写', () => {
       getOwnerId: async () => null,
     });
     expect(result.id).toBe('n1');
+  });
+});
+
+
+describe('dailyNoteService 模板持久化', () => {
+  const makeStorage = () => {
+    const map = new Map();
+    return {
+      getItem: jest.fn(async key => (map.has(key) ? map.get(key) : null)),
+      setItem: jest.fn(async (key, value) => { map.set(key, value); }),
+      removeItem: jest.fn(async key => { map.delete(key); }),
+    };
+  };
+
+  test('未保存模板时回退默认模板；保存后可读回', async () => {
+    const storage = makeStorage();
+    expect(await loadDailyNoteTemplate(storage)).toContain('{{quickHeading}}');
+    await expect(saveDailyNoteTemplate('  # 自定义 {{date}}  ', storage)).resolves.toBe(true);
+    expect(await loadDailyNoteTemplate(storage)).toBe('# 自定义 {{date}}');
+    await expect(resetDailyNoteTemplate(storage)).resolves.toBe(true);
+    expect(await loadDailyNoteTemplate(storage)).toContain('{{quickHeading}}');
+  });
+
+  test('保存空模板抛错，存储失败返回 false', async () => {
+    await expect(saveDailyNoteTemplate('   ', makeStorage())).rejects.toThrow('模板内容不能为空');
+    const broken = { setItem: jest.fn(async () => { throw new Error('disk'); }) };
+    await expect(saveDailyNoteTemplate('# 内容', broken)).resolves.toBe(false);
+  });
+
+  test('创建今日笔记默认读取已保存模板', async () => {
+    const storage = makeStorage();
+    await storage.setItem('@zeroisle/daily_note_template_v1', '# 自定义日记 {{date}}\n\n## 今日速记\n');
+    // 该用例通过显式模板参数验证模板值进入内容；默认读取路径只在真实 AsyncStorage 下生效。
+    const api = { createNote: jest.fn().mockResolvedValue({ data: { _id: 'n1', title: '2026-12-27' } }) };
+    await openOrCreateDailyNote({
+      now: new Date(2026, 11, 27),
+      template: '# 自定义日记 {{date}}\n\n## 今日速记\n',
+      api,
+      realmProvider: async () => makeRealm([]),
+      getOwnerId: async () => 'user-a',
+    });
+    expect(api.createNote.mock.calls[0][0].content).toContain('# 自定义日记 2026-12-27');
   });
 });

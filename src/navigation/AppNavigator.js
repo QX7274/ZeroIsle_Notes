@@ -37,6 +37,7 @@ import CanvasLibraryScreen from '../screens/canvas/CanvasLibraryScreen';
 import SkiaPagedCanvasScreenNative from '../screens/note/SkiaPagedCanvasScreenNative';
 import CardNoteScreen from '../screens/note/CardNoteScreen';
 import NoteEditorScreen from '../screens/note/NoteEditorScreen';
+import NoteLinkGraphScreen from '../screens/note/NoteLinkGraphScreen';
 import NoteCommentsScreen from '../screens/note/NoteCommentsScreen';
 import SharedNoteScreen from '../screens/note/SharedNoteScreen';
 import NoteListScreen from '../screens/note/NoteListScreen';
@@ -704,6 +705,16 @@ const HomeStack = () => {
         })}
       />
       {/* 公开分享只读页：分享对话框「预览」进入，匿名按 share_code 取内容。 */}
+      <Stack.Screen
+        name="NoteLinkGraph"
+        component={NoteLinkGraphScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{
+          title: '双向链接图谱',
+          headerShown: false,
+          gestureEnabled: true,
+        }}
+      />
       <Stack.Screen
         name="SharedNote"
         component={SharedNoteScreen}

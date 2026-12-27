@@ -26,7 +26,113 @@ const filterByOwner = (results, currentUserId) => {
   }
 };
 
-const toPlainLocalNote = note => ({
+/**
+ * 持久化搜索索引行的归属过滤：无主历史行与旧版兜底 user_id（local_user）视为公共旧数据。
+ */
+const INDEX_FALLBACK_USER_ID = 'local_user';
+
+const filterIndexByOwner = (results, currentUserId) => {
+  if (!currentUserId) {
+    return results;
+  }
+  try {
+    return results.filtered(
+      'user_id == nil OR user_id == "" OR user_id == $0 OR user_id == $1',
+      String(currentUserId),
+      INDEX_FALLBACK_USER_ID,
+    );
+  } catch (error) {
+    return results;
+  }
+};
+
+const isIndexRowOwnedBy = (row, currentUserId) => {
+  if (!currentUserId) {
+    return true;
+  }
+  const owner = row && row.user_id != null ? String(row.user_id) : '';
+  return !owner || owner === INDEX_FALLBACK_USER_ID || owner === String(currentUserId);
+};
+
+/**
+ * 通过持久化 SearchIndex 表执行本地笔记搜索（避免扫描 Note 大字段）。
+ *
+ * - 索引行由 noteIndexService 在创建/更新/删除/下行/画布与 PDF 刷新时增量维护，
+ *   并在全量重建服务里补齐；索引内容已包含分页文本、PDF 文本/批注、画布文本与附件名；
+ * - SearchIndex 缺失（首次运行/旧库未建索引）、被 mock 成 Note 行或缺少主键读取能力时
+ *   返回 null，由调用方回退到 Note 子串扫描；
+ * - 命中后按 entity_id 自 Note 主键表回表，过滤软删与账号隔离，并把索引全文作为
+ *   `searchText` 交给上层倒排引擎继续验证与摘要，使 PDF/OCR 等派生文本可被最终命中。
+ *
+ * @returns {Array<Object>|null} 命中笔记数组；索引不可用时返回 null
+ */
+const searchNotesViaPersistentIndex = (realm, trimmedQuery, ownerId, limit) => {
+  if (!realm || typeof realm.objects !== 'function') {
+    return null;
+  }
+  let noteIndexRows;
+  try {
+    const indexCollection = realm.objects('SearchIndex');
+    if (!indexCollection || typeof indexCollection.filtered !== 'function') {
+      return null;
+    }
+    noteIndexRows = indexCollection.filtered(
+      'entity_type == $0 AND is_deleted == false',
+      'note',
+    );
+    if (!noteIndexRows || typeof noteIndexRows.length !== 'number') {
+      return null;
+    }
+    if (noteIndexRows.length === 0) {
+      return null;
+    }
+    const sample = noteIndexRows[0];
+    if (!sample || sample.entity_id === undefined || sample.entity_type === undefined) {
+      // 兼容只 mock 了 Note 集合的简化 Realm：识别不出索引行就回退。
+      return null;
+    }
+
+    let matched = noteIndexRows;
+    if (trimmedQuery) {
+      matched = noteIndexRows.filtered(
+        'title CONTAINS[c] $0 OR content CONTAINS[c] $0 OR ANY keywords CONTAINS[c] $0 OR ANY tags CONTAINS[c] $0',
+        trimmedQuery,
+      );
+    }
+    matched = filterIndexByOwner(matched, ownerId);
+
+    if (!matched || typeof matched.sorted !== 'function' || typeof matched.slice !== 'function') {
+      return null;
+    }
+    if (typeof realm.objectForPrimaryKey !== 'function') {
+      return null;
+    }
+    const page = matched.sorted('updated_at', true).slice(0, limit);
+    const rows = Array.from(page || []);
+    const notes = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = rows[i];
+      if (!row || !isIndexRowOwnedBy(row, ownerId)) {
+        continue;
+      }
+      let note = null;
+      try {
+        note = realm.objectForPrimaryKey('Note', String(row.entity_id));
+      } catch (error) {
+        note = null;
+      }
+      if (!note || note.is_deleted === true || !isOwnedByUser(note, ownerId)) {
+        continue;
+      }
+      notes.push(toPlainLocalNote(note, row.content));
+    }
+    return notes;
+  } catch (error) {
+    return null;
+  }
+};
+
+const toPlainLocalNote = (note, searchText) => ({
   _id: String(note._id),
   id: note.id != null ? String(note.id) : String(note._id),
   title: String(note.title || ''),
@@ -52,11 +158,19 @@ const toPlainLocalNote = note => ({
   createdAt: note.created_at instanceof Date ? note.created_at : null,
   updated_at: note.updated_at instanceof Date ? note.updated_at : new Date(),
   updatedAt: note.updated_at instanceof Date ? note.updated_at : new Date(),
+  // 来自 SearchIndex 的派生全文（正文 + 分页/PDF/OCR/批注/附件名）：供倒排引擎
+  // 二次校验与摘要使用，不替换展示用 content。
+  ...(typeof searchText === 'string' && searchText.length > 0
+    ? { searchText }
+    : {}),
 });
 
 /**
- * 本地笔记搜索（直接查 Realm，不依赖首页已加载的前 50 条）。
- * 标题/正文先在 Realm 侧做子串过滤，最多物化 `limit` 条，避免 10 万条全量扫描。
+ * 本地笔记搜索（不依赖首页已加载的前 50 条）。
+ *
+ * 优先使用持久化 SearchIndex（含正文/分页文本/PDF 文本/OCR/批注/附件名，6 项已入索引）
+ * 做过滤、按 note updated_at 倒序取 Top-K，再按 entity_id 回表 Note 主键；
+ * 索引缺失或环境不支持时回退到原有 Note 标题/正文子串扫描。
  * @param {string} query
  * @param {{limit?:number, currentUserId?:string|null}} options
  * @returns {Promise<Array<Object>>}
@@ -67,6 +181,13 @@ export const searchLocalNotes = async (query, { limit = 1000, currentUserId } = 
     currentUserId === undefined ? await getCurrentSyncUserId() : currentUserId;
 
   const trimmed = String(query || '').trim();
+  const cap = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 1000;
+
+  const indexed = searchNotesViaPersistentIndex(realm, trimmed, ownerId, cap);
+  if (indexed !== null) {
+    return indexed;
+  }
+
   let results = realm.objects('Note').filtered('is_deleted == false');
   if (trimmed) {
     results = results.filtered(
@@ -77,10 +198,10 @@ export const searchLocalNotes = async (query, { limit = 1000, currentUserId } = 
 
   results = filterByOwner(results, ownerId);
 
-  const page = results.sorted('updated_at', true).slice(0, limit);
+  const page = results.sorted('updated_at', true).slice(0, cap);
   return Array.from(page)
     .filter(note => isOwnedByUser(note, ownerId))
-    .map(toPlainLocalNote);
+    .map(note => toPlainLocalNote(note));
 };
 
 /**

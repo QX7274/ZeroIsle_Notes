@@ -43,6 +43,7 @@ import realmService from './services/database/realmService';
 // 导入屏幕组件
 import SplashScreen from './screens/common/SplashScreen';
 import GlobalNetworkErrorHandler from './components/common/GlobalNetworkErrorHandler';
+import GlobalCommandPaletteHost from './components/common/GlobalCommandPaletteHost';
 import Toast from './components/common/Toast';
 
 // 导入令牌服务
@@ -598,6 +599,8 @@ const AppContainer = () => {
       >
         <AppNavigator />
         <GlobalNetworkErrorHandler />
+        {/* 全局命令面板宿主：任意页面通过 openCommandPalette() 唤起。 */}
+        <GlobalCommandPaletteHost />
         {/* AUD-G-005：Toast 之前没有挂载宿主，showToast.* 只改 Redux 不显示。 */}
         <Toast />
       </NavigationContainer>
