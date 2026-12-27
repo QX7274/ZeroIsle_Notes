@@ -4,7 +4,6 @@ import React, {
   useEffect,
   useCallback,
   useLayoutEffect,
-  useMemo,
   useRef,
   useContext,
 } from 'react';
@@ -14,7 +13,6 @@ import {
   Alert,
   Text,
   TextInput,
-  FlatList,
   TouchableOpacity,
   Modal,
   ActivityIndicator,
@@ -31,6 +29,12 @@ import realmService from '../../services/database/realmService';
 import notesApi from '../../services/api/notesApi';
 import { findBlockById } from '../../utils/markdownBlockUtils';
 import BlockReferenceModal from '../../components/common/BlockReferenceModal';
+import WikiLinkPickerModal from '../../components/common/WikiLinkPickerModal';
+import {
+  findNoteByTitle,
+  loadIncomingLinks,
+  loadOutgoingLinks,
+} from '../../services/notes/linkService';
 import NoteOrganizationModal from '../../components/note/NoteOrganizationModal';
 import NoteTitleEditorModal from '../../components/note/NoteTitleEditorModal';
 import templateApi from '../../services/api/templateApi';
@@ -68,8 +72,6 @@ import { getCurrentSyncUserId } from '../../services/sync/syncOwner';
 import CollaborationPanel from './components/CollaborationPanel';
 import CollaborationPresenceBar from './components/CollaborationPresenceBar';
 import { offsetToLineColumn } from '../../utils/collaborationCursor';
-
-const escapeRegExp = (value = '') => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // 文本笔记自动保存：停止输入 1.2 秒后落库；自动保存最多每 60 秒压一个历史版本，
 // 避免每次停顿都产生一条版本记录。手动保存仍会立即压版本。
@@ -121,6 +123,8 @@ const NoteEditorScreen = ({ route, navigation }) => {
     canRedo,
   } = useEditHistory('');
   const [backlinks, setBacklinks] = useState([]);
+  const [outgoingLinks, setOutgoingLinks] = useState([]);
+  const [showWikiLinkPicker, setShowWikiLinkPicker] = useState(false);
   const [showBlockReferenceModal, setShowBlockReferenceModal] = useState(false);
   // Version feature states
   const [showHistory, setShowHistory] = useState(false);
@@ -213,6 +217,7 @@ const NoteEditorScreen = ({ route, navigation }) => {
       setTitle('');
       resetContent('');
       setBacklinks([]);
+      setOutgoingLinks([]);
       setIsDirty(false);
       setSaveSuccess(false);
       setSaveError('');
@@ -306,14 +311,19 @@ const NoteEditorScreen = ({ route, navigation }) => {
   }, []);
 
   const findBacklinks = useCallback(async () => {
-    if (note) {
-      const realm = await realmService.getRealm();
-      // 优化: 使用 Realm 原生查询 (C++ 层执行) 替代 JS filter
-      // 性能提升 10-100 倍,不阻塞主线程
-      const linkingNotes = realm.objects('Note').filtered('content CONTAINS[c] $0', `[[${note.title}]]`);
-      setBacklinks(Array.from(linkingNotes));
+    if (!note) {
+      return;
     }
-  }, [note]);
+    try {
+      const realm = await realmService.getRealm();
+      const items = loadIncomingLinks(realm, note.title, {
+        excludeId: note._id || noteId,
+      });
+      setBacklinks(items);
+    } catch (error) {
+      setBacklinks([]);
+    }
+  }, [note, noteId]);
 
   useEffect(() => {
     if (!note?.title) {
@@ -322,6 +332,32 @@ const NoteEditorScreen = ({ route, navigation }) => {
     }
     findBacklinks();
   }, [findBacklinks, note?.title]);
+
+  // 出链解析：正文变化时防抖查询目标笔记是否存在；延迟避免每次按键都查 Realm。
+  useEffect(() => {
+    if (!note) {
+      setOutgoingLinks([]);
+      return undefined;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const realm = await realmService.getRealm();
+        const { links } = loadOutgoingLinks(realm, content);
+        if (!cancelled) {
+          setOutgoingLinks(links);
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setOutgoingLinks([]);
+        }
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [content, note]);
 
   const handleSave = useCallback(async (newContent, options = {}) => {
     if (!note) {
@@ -803,36 +839,69 @@ const NoteEditorScreen = ({ route, navigation }) => {
   }, []);
 
   const handleWikiLinkPress = async (linkedTitle) => {
-    const realm = await realmService.getRealm();
-    const targetNote = realm.objects('Note').filtered('title == $0', linkedTitle)[0];
-    if (targetNote) {
-      navigation.push('NoteEditor', { noteId: targetNote._id });
-    } else {
-      Alert.alert(
-        '创建笔记？',
-        `笔记「${linkedTitle}」不存在，是否立即创建？`,
-        [
-          { text: '取消', style: 'cancel' },
-          {
-            text: '创建',
-            onPress: async () => {
-              // 走统一创建路径：写 owner、入 OfflineQueue、尝试上行，
-              // 避免 wiki 链接创建出既不隔离也不同步的“孤岛”笔记。
-              const created = await notesApi.createNote({
-                title: linkedTitle,
-                content: '',
-                type: 'markdown',
-              });
-              const createdId = created?.data?._id || created?.data?.id || created?._id || created?.id;
-              if (createdId) {
-                navigation.push('NoteEditor', { noteId: String(createdId) });
-              }
-            },
-          },
-        ]
-      );
+    const targetTitle = String(linkedTitle === null || linkedTitle === undefined ? '' : linkedTitle).trim();
+    if (!targetTitle) {
+      return;
     }
+    try {
+      const realm = await realmService.getRealm();
+      const targetNote = findNoteByTitle(realm, targetTitle);
+      if (targetNote) {
+        const targetId =
+          targetNote._id !== undefined && targetNote._id !== null
+            ? targetNote._id
+            : targetNote.id;
+        if (targetId !== undefined && targetId !== null) {
+          navigation.push('NoteEditor', { noteId: String(targetId) });
+          return;
+        }
+      }
+    } catch (error) {
+      // 查询失败时走创建确认流程，不吞掉用户操作。
+    }
+
+    Alert.alert(
+      '创建笔记？',
+      `笔记「${targetTitle}」不存在，是否立即创建？`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '创建',
+          onPress: async () => {
+            // 走统一创建路径：写 owner、入 OfflineQueue、尝试上行，
+            // 避免 wiki 链接创建出既不隔离也不同步的“孤岛”笔记。
+            const created = await notesApi.createNote({
+              title: targetTitle,
+              content: '',
+              type: 'markdown',
+              noteType: 'markdown',
+            });
+            const createdId = created?.data?._id || created?.data?.id || created?._id || created?.id;
+            if (createdId) {
+              navigation.push('NoteEditor', { noteId: String(createdId) });
+            }
+          },
+        },
+      ]
+    );
   };
+
+  // 从双链选择器选择目标后，把触发的 `[[` 替换成完整双链。
+  const handleSelectWikiLink = useCallback(
+    linkedTitle => {
+      const clean = String(linkedTitle || '').trim();
+      if (!clean) {
+        setShowWikiLinkPicker(false);
+        return;
+      }
+      const base = content.endsWith('[[') ? content.slice(0, -2) : content;
+      setContent(`${base}[[${clean}]]`);
+      setIsDirty(true);
+      setSaveError('');
+      setShowWikiLinkPicker(false);
+    },
+    [content, setContent],
+  );
 
   const handleBlockReferencePress = async (blockId) => {
     const blockContent = await findBlockContentById(blockId);
@@ -1102,34 +1171,6 @@ const NoteEditorScreen = ({ route, navigation }) => {
       ),
     });
   }, [navigation, theme, title, isDirty, isSaving, saveSuccess, saveError, content, commentCount, handleSave, handleOpenReminder, handleOpenComments, handleOpenCollaboration, handleSaveAsTemplate, templateSaving]);
-
-  // 优化: 缓存正则表达式，避免在 renderItem 中重复创建
-  const backlinkRegex = useMemo(() => {
-    if (!note?.title) {return null;}
-    return new RegExp(`\\[\\[${escapeRegExp(note.title)}\\]\\]`);
-  }, [note?.title]);
-
-  // 渲染 backlink 项 (优化: useCallback)
-  const renderBacklinkItem = ({ item }) => {
-    if (!backlinkRegex) {return null;}
-
-    // Extract context for the backlink
-    const match = item.content?.match(backlinkRegex);
-    let context = '';
-    if (match) {
-      const index = match.index;
-      const start = Math.max(0, index - 20);
-      const end = Math.min(item.content.length, index + 20);
-      context = `...${item.content.substring(start, end)}...`;
-    }
-
-    return (
-      <TouchableOpacity onPress={() => navigation.push('NoteEditor', { noteId: item._id })} style={styles.backlinkCard} accessibilityRole="button" accessibilityLabel={`打开关联笔记 ${item.title || ''}`} testID={`item.noteEditor.backlink.${item._id}`}>
-        <Text style={styles.backlinkTitle}>{item.title}</Text>
-        <Text style={styles.backlinkContext} numberOfLines={2}>{context}</Text>
-      </TouchableOpacity>
-    );
-  };
 
   // 编辑器状态锚点：仅由既有状态派生，不引入新的状态变量
   const editorState = saveError
@@ -1518,6 +1559,7 @@ const NoteEditorScreen = ({ route, navigation }) => {
           onSelectionChange={handleEditorSelectionChange}
           onSave={() => handleSave(latestRef.current.content)}
           onWikiLinkPress={handleWikiLinkPress}
+          onOpenWikiLinkSearch={() => setShowWikiLinkPicker(true)}
           onBlockReferencePress={handleBlockReferencePress}
           onOpenBlockReferenceSearch={() => setShowBlockReferenceModal(true)}
           // NA-EXT-10：正文内远端光标/选区层（透明等宽 Text 覆盖 + 滚动同步）
@@ -1618,6 +1660,12 @@ const NoteEditorScreen = ({ route, navigation }) => {
         onClose={() => setShowBlockReferenceModal(false)}
         onSelectBlock={handleSelectBlock}
       />
+      <WikiLinkPickerModal
+        visible={showWikiLinkPicker}
+        onClose={() => setShowWikiLinkPicker(false)}
+        onSelect={handleSelectWikiLink}
+        excludeNoteId={note?._id || noteId}
+      />
       <NoteTitleEditorModal
         visible={templateTitleVisible}
         initialTitle={`${title || '未命名'} 模板`}
@@ -1628,19 +1676,84 @@ const NoteEditorScreen = ({ route, navigation }) => {
         placeholder="输入模板标题"
         inputLabel="模板标题"
       />
-      <View style={styles.backlinksContainer}>
-        <Text style={styles.backlinksTitle}>关联笔记</Text>
-        <FlatList
-          data={backlinks}
-          keyExtractor={(item) => item._id}
-          renderItem={renderBacklinkItem}
-          ListEmptyComponent={
-            <View style={styles.emptyBacklinksContainer}>
-              <Icon name="link-off" size={24} color={theme.colors.textSecondary} />
-              <Text style={styles.noBacklinks}>暂无反向链接</Text>
-            </View>
-          }
-        />
+      <View style={styles.backlinksContainer} testID="section.noteEditor.links">
+        <Text style={styles.backlinksTitle}>双向链接</Text>
+        {outgoingLinks.length > 0 ? (
+          <View testID="section.noteEditor.outgoingLinks">
+            <Text style={styles.linksSectionTitle}>出链 · {outgoingLinks.length}</Text>
+            {outgoingLinks.map((link, index) => {
+              const targetId = link.note && link.note._id;
+              const resolved = Boolean(targetId);
+              return (
+                <TouchableOpacity
+                  key={`out-${link.normalizedTarget}-${index}`}
+                  onPress={() => {
+                    if (resolved) {
+                      navigation.push('NoteEditor', { noteId: String(targetId) });
+                    } else {
+                      handleWikiLinkPress(link.target);
+                    }
+                  }}
+                  style={styles.backlinkCard}
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    resolved
+                      ? `打开关联笔记 ${link.note.title}`
+                      : `创建并链接笔记 ${link.target}`
+                  }
+                  testID={`item.noteEditor.outgoingLink.${index}`}
+                >
+                  <View style={styles.linkRow}>
+                    <Icon
+                      name={resolved ? 'link' : 'add-link'}
+                      size={16}
+                      color={resolved ? theme.colors.primary : theme.colors.textSecondary}
+                    />
+                    <Text style={styles.backlinkTitle} numberOfLines={1}>
+                      {link.display}
+                    </Text>
+                  </View>
+                  <Text style={styles.backlinkContext} numberOfLines={1}>
+                    {resolved ? `→ ${link.note.title}` : '未创建 · 点击创建笔记'}
+                    {link.heading ? ` · #${link.heading}` : ''}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ) : null}
+
+        {backlinks.length > 0 ? (
+          <View testID="section.noteEditor.backlinks">
+            <Text style={styles.linksSectionTitle}>反链 · {backlinks.length}</Text>
+            {backlinks.map(item => (
+              <TouchableOpacity
+                key={`in-${item.noteId}`}
+                onPress={() => navigation.push('NoteEditor', { noteId: item.noteId })}
+                style={styles.backlinkCard}
+                accessibilityRole="button"
+                accessibilityLabel={`打开关联笔记 ${item.note?.title || ''}`}
+                testID={`item.noteEditor.backlink.${item.noteId}`}
+              >
+                <Text style={styles.backlinkTitle}>
+                  {item.note?.title || '未命名'}
+                </Text>
+                <Text style={styles.backlinkContext} numberOfLines={2}>
+                  {item.context}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ) : null}
+
+        {outgoingLinks.length === 0 && backlinks.length === 0 ? (
+          <View style={styles.emptyBacklinksContainer}>
+            <Icon name="link-off" size={24} color={theme.colors.textSecondary} />
+            <Text style={styles.noBacklinks}>
+              暂无双向链接（正文输入 [[ 可链接到其他笔记）
+            </Text>
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -1787,6 +1900,18 @@ const getStyles = (theme) => StyleSheet.create({
     fontWeight: 'bold',
     color: theme.colors.text,
     marginBottom: 10,
+  },
+  linksSectionTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.textSecondary,
+    marginBottom: 6,
+    marginTop: 2,
+  },
+  linkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   backlinkCard: {
     backgroundColor: theme.colors.card,

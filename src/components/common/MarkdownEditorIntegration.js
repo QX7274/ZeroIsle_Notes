@@ -44,6 +44,7 @@ const MarkdownEditorIntegration = ({
   onSave,
   onCancel,
   onWikiLinkPress,
+  onOpenWikiLinkSearch,
   onBlockReferencePress,
   onOpenBlockReferenceSearch,
   onSelectionChange,
@@ -216,6 +217,7 @@ const MarkdownEditorIntegration = ({
           viewMode={viewMode}
           style={styles.editor}
           onWikiLinkPress={onWikiLinkPress}
+          onOpenWikiLinkSearch={onOpenWikiLinkSearch}
           onBlockReferencePress={onBlockReferencePress}
           onOpenBlockReferenceSearch={onOpenBlockReferenceSearch}
           onSelectionChange={onSelectionChange}
@@ -228,7 +230,7 @@ const MarkdownEditorIntegration = ({
     );
   }, [
     currentContent, handleContentChange, readOnly,
-    placeholder, showPreview, viewMode, styles, onWikiLinkPress, onBlockReferencePress, onOpenBlockReferenceSearch,
+    placeholder, showPreview, viewMode, styles, onWikiLinkPress, onOpenWikiLinkSearch, onBlockReferencePress, onOpenBlockReferenceSearch,
     onSelectionChange, remoteCursors, remoteSelections, remoteCollaborators, selfName,
   ]);
 

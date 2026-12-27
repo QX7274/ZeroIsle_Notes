@@ -55,6 +55,7 @@ const EnhancedMarkdownEditor = ({
   showPreview = true,
   viewMode = 'split',
   onWikiLinkPress,
+  onOpenWikiLinkSearch,
   onBlockReferencePress,
   onOpenBlockReferenceSearch,
   onSelectionChange,
@@ -108,8 +109,11 @@ const EnhancedMarkdownEditor = ({
     const activeLine = text.slice(text.lastIndexOf('\n') + 1);
     if (activeLine === '((' && onOpenBlockReferenceSearch) {
       onOpenBlockReferenceSearch();
+    } else if (activeLine === '[[' && onOpenWikiLinkSearch) {
+      // 输入 [[ 触发双链笔记选择器（与块引用一致的触发规则）。
+      onOpenWikiLinkSearch();
     }
-  }, [onChange, onOpenBlockReferenceSearch]);
+  }, [onChange, onOpenBlockReferenceSearch, onOpenWikiLinkSearch]);
 
   const moveSelection = useCallback(nextSelection => {
     setSelection(nextSelection);

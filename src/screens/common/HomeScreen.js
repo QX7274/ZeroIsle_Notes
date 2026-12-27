@@ -53,7 +53,13 @@ import NoteOrganizationModal from '../../components/note/NoteOrganizationModal';
 import OfflineBanner from '../../components/common/OfflineBanner';
 import ListSkeleton from '../../components/common/ListSkeleton';
 import TemplatePickerModal from '../../components/common/TemplatePickerModal';
+import CommandPalette from '../../components/common/CommandPalette';
+import QuickCaptureModal from '../../components/note/QuickCaptureModal';
 import { createNoteFromTemplate } from '../../services/notes/noteTemplateService';
+import {
+  captureQuickNote,
+  openOrCreateDailyNote,
+} from '../../services/notes/dailyNoteService';
 import { duplicateTextNote } from '../../services/notes/noteDuplicate';
 import {
   NOTE_LIST_FILTERS,
@@ -502,6 +508,9 @@ const HomeScreen = ({ navigation, route }) => {
   const [showCanvasStyleModal, setShowCanvasStyleModal] = useState(false);
   const [showNoteStyleModal, setShowNoteStyleModal] = useState(false);
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [showQuickCapture, setShowQuickCapture] = useState(false);
+  const dailyNoteBusyRef = useRef(false);
   const [sortOption, setSortOption] = useState('updated_desc');
   // 首页视图：全部 / 收藏 / 归档。归档为本地状态，后端未提供 is_archived 字段。
   const [listFilter, setListFilter] = useState('all');
@@ -999,6 +1008,97 @@ const HomeScreen = ({ navigation, route }) => {
       console.error('创建模板笔记失败:', error);
       showToast.error(error.message || '模板笔记创建失败，请重试');
     }
+  };
+
+  // 打开或创建今日笔记（YYYY-MM-DD），已存在则直接进入编辑。
+  const handleOpenDailyNote = useCallback(async () => {
+    if (dailyNoteBusyRef.current) {
+      return;
+    }
+    dailyNoteBusyRef.current = true;
+    try {
+      const result = await openOrCreateDailyNote();
+      if (result.created && result.note) {
+        dispatch(addNote(result.note));
+      }
+      navigation.navigate('NoteEditor', {
+        noteId: result.id,
+        title: result.title,
+      });
+    } catch (error) {
+      console.error('打开今日笔记失败:', error);
+      showToast.error(error?.message || '打开今日笔记失败，请重试');
+    } finally {
+      dailyNoteBusyRef.current = false;
+    }
+  }, [dispatch, navigation]);
+
+  // 闪念速记提交：追加到今日笔记，并把结果同步进 Redux 列表。
+  const handleQuickCaptureSubmit = useCallback(
+    async text => {
+      const result = await captureQuickNote(text);
+      if (result.created && result.note) {
+        dispatch(addNote(result.note));
+      } else if (result.updated && result.note) {
+        dispatch(updateNote({ id: result.id, noteData: result.note }));
+      }
+      showToast.success(
+        result.created ? '已记录到今日笔记' : '已追加到今日笔记',
+      );
+    },
+    [dispatch],
+  );
+
+  // 命令面板执行：handler 走首页已有动作，其余按 action 描述导航。
+  // 这里刻意不用 useCallback：它依赖多个每次渲染重建的首页动作，
+  // 缓存没有收益，反而会触发 exhaustive-deps 警告。
+  const handleExecuteCommand = commandItem => {
+      const action = commandItem?.action;
+      if (!action) {
+        return;
+      }
+      if (action.type === 'handler') {
+        switch (action.handler) {
+          case 'createTextNote':
+            createTextNote();
+            break;
+          case 'createHandwrittenNote':
+            createNote();
+            break;
+          case 'openTemplatePicker':
+            openTemplatePicker();
+            break;
+          case 'openDailyNote':
+            handleOpenDailyNote();
+            break;
+          case 'openQuickCapture':
+            // 等命令面板 Modal 退场后再弹速记 Modal，避免 iOS 双 Modal 冲突。
+            setTimeout(() => setShowQuickCapture(true), 250);
+            break;
+          case 'createCanvas':
+            createCanvas();
+            break;
+          default:
+            break;
+        }
+        return;
+      }
+      if (action.type === 'home-route') {
+        navigation.navigate(action.route);
+        return;
+      }
+      if (action.type === 'home-filter') {
+        setSmartView(null);
+        setListFilter(action.filter);
+        return;
+      }
+      if (action.type === 'tab') {
+        navigation.navigate(action.tab);
+        return;
+      }
+      if (action.type === 'tab-route') {
+        navigation.navigate(action.tab, { screen: action.route });
+      }
   };
 
   // 处理卡片类型选择
@@ -4463,6 +4563,18 @@ Week 4: □□□□□□□
             零屿笔记
           </Text>
         </View>
+        {/* 命令面板入口：聚合新建 / 今日笔记 / 速记 / 检索 / 设置等快捷动作 */}
+        {!selectionMode ? (
+          <TouchableOpacity
+            style={styles.voiceEntryButton}
+            onPress={() => setShowCommandPalette(true)}
+            accessibilityRole="button"
+            accessibilityLabel="快捷命令面板"
+            testID="action.home.commandPalette"
+          >
+            <Icon name="apps-outline" size={22} color={colors.primary} />
+          </TouchableOpacity>
+        ) : null}
         {/* NA-SEARCH-07：搜索首页（历史 + 高级语法帮助）此前不可达 */}
         {!selectionMode ? (
         <TouchableOpacity
@@ -5258,6 +5370,24 @@ Week 4: □□□□□□□
           onClose={closeTemplatePicker}
           onSelectTemplate={handleSelectTemplate}
         />
+
+        {/* 全局命令面板（⌘K 风格快捷入口）：仅在打开时挂载，避免常驻 Modal 树 */}
+        {showCommandPalette ? (
+          <CommandPalette
+            visible
+            onClose={() => setShowCommandPalette(false)}
+            onExecute={handleExecuteCommand}
+          />
+        ) : null}
+
+        {/* 闪念速记：追加到今日笔记 */}
+        {showQuickCapture ? (
+          <QuickCaptureModal
+            visible
+            onClose={() => setShowQuickCapture(false)}
+            onSubmit={handleQuickCaptureSubmit}
+          />
+        ) : null}
 
         {/* 画布样式选择弹窗 */}
         <CanvasStyleModal

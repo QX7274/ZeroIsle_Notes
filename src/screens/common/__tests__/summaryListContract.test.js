@@ -98,6 +98,7 @@ describe('里程碑 5.1 列表数据流契约', () => {
         'previewText',
         'hasPages',
         'hasStrokeData',
+        'isEncryptionLocked',
       ].sort(),
     );
     expect(counter).toEqual(emptyCounter());

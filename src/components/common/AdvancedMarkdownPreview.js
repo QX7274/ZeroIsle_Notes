@@ -16,6 +16,28 @@ import {
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useTheme } from '../../context/ThemeContext';
+import { parseWikiLinkInner } from '../../utils/wikiLinks';
+
+const decodeHtmlEntities = value =>
+  String(value || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'");
+
+const escapeHtmlAttribute = value =>
+  String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+const escapeHtmlText = value =>
+  String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 
 /**
  * Advanced Markdown Preview Component
@@ -107,9 +129,19 @@ const AdvancedMarkdownPreview = ({
       return `<a href="${url}" class="markdown-link" ${isExternal ? 'target="_blank"' : ''}>${text}</a>`;
     });
 
-    // Wiki-style links
-    html = html.replace(/\[\[([^\]]+)\]\]/g, (match, text) => {
-      return `<a href="#" class="wiki-link" data-wiki-link="${text}">${text}</a>`;
+    // Wiki-style links（支持 [[目标|别名]]、[[目标#小节]] 与 [[目标#小节|别名]]）
+    html = html.replace(/\[\[([^[\]\n]+)\]\]/g, (match, inner) => {
+      const parsed = parseWikiLinkInner(decodeHtmlEntities(inner));
+      if (!parsed) {
+        return match;
+      }
+      const display = parsed.alias || parsed.target || parsed.heading;
+      const titleAttr = escapeHtmlAttribute(
+        parsed.heading && parsed.target
+          ? `${parsed.target}#${parsed.heading}`
+          : parsed.target || parsed.heading,
+      );
+      return `<a href="#" class="wiki-link" title="${titleAttr}" data-wiki-link="${escapeHtmlAttribute(parsed.target)}" data-wiki-heading="${escapeHtmlAttribute(parsed.heading)}">${escapeHtmlText(display)}</a>`;
     });
 
     // Block References
@@ -484,7 +516,7 @@ const AdvancedMarkdownPreview = ({
               });
             });
 
-            // Handle wiki-links
+            // Handle wiki-links（data-wiki-link 只含目标标题，不含别名/锚点）
             document.querySelectorAll('.wiki-link').forEach(link => {
               link.addEventListener('click', function(e) {
                 e.preventDefault();
