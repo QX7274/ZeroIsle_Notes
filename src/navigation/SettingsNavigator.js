@@ -31,6 +31,7 @@ import NoteEncryptionScreen from '../screens/settings/NoteEncryptionScreen';
 import TemplateSettingsScreen from '../screens/settings/TemplateSettingsScreen';
 import CommandSettingsScreen from '../screens/settings/CommandSettingsScreen';
 import DataPortabilityScreen from '../screens/settings/DataPortabilityScreen';
+import FlashcardReviewScreen from '../screens/study/FlashcardReviewScreen';
 import { ThemeCustomizationScreen } from '../screens/theme';
 
 // 导入功能中心相关导航器和屏幕
@@ -183,6 +184,12 @@ const ProfileNavigator = () => {
         component={DataPortabilityScreen}
         initialParams={{ hideTabBar: true }}
         options={{ title: '全量归档与迁移', headerShown: false }}
+      />
+      <Stack.Screen
+        name="Flashcards"
+        component={FlashcardReviewScreen}
+        initialParams={{ hideTabBar: true }}
+        options={{ title: '闪卡复习', headerShown: false }}
       />
       <Stack.Screen
         name="About"

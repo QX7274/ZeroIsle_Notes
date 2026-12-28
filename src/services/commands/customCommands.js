@@ -8,9 +8,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const CUSTOM_COMMANDS_STORAGE_KEY = '@zeroisle/custom_commands_v1';
 export const MAX_CUSTOM_COMMANDS = 30;
+export const CUSTOM_COMMAND_ACTION_TYPES = Object.freeze({
+  template: '新建笔记模板',
+  search: '打开搜索（预填关键词）',
+});
 const MAX_TITLE_LENGTH = 60;
 const MAX_SUBTITLE_LENGTH = 120;
 const MAX_CONTENT_LENGTH = 20000;
+const MAX_QUERY_LENGTH = 200;
 
 export const normalizeCustomTags = input => {
   if (Array.isArray(input)) {
@@ -57,25 +62,35 @@ export const normalizeCustomKeywords = input => {
  */
 export const normalizeCustomCommandInput = input => {
   const raw = input && typeof input === 'object' ? input : {};
+  const actionType = raw.actionType === 'search' ? 'search' : 'template';
   const title = String(raw.title == null ? '' : raw.title).trim();
   const content = String(raw.content == null ? '' : raw.content);
+  const query = String(raw.query == null ? '' : raw.query).trim().slice(0, MAX_QUERY_LENGTH);
   if (!title) {
     throw new Error('命令标题不能为空');
-  }
-  if (!content.trim()) {
-    throw new Error('模板内容不能为空');
   }
   if (title.length > MAX_TITLE_LENGTH) {
     throw new Error(`命令标题不能超过 ${MAX_TITLE_LENGTH} 个字符`);
   }
+  if (actionType === 'search') {
+    if (!query) {
+      throw new Error('搜索关键词不能为空');
+    }
+  } else if (!content.trim()) {
+    throw new Error('模板内容不能为空');
+  }
+  const defaultSubtitle =
+    actionType === 'search' ? `打开搜索：${query}` : '自定义模板命令';
   const subtitle = String(raw.subtitle == null ? '' : raw.subtitle)
     .trim()
-    .slice(0, MAX_SUBTITLE_LENGTH) || '自定义模板命令';
+    .slice(0, MAX_SUBTITLE_LENGTH) || defaultSubtitle;
   return {
     title,
     subtitle,
-    content: content.slice(0, MAX_CONTENT_LENGTH),
-    tags: normalizeCustomTags(raw.tags),
+    actionType,
+    query,
+    content: actionType === 'search' ? '' : content.slice(0, MAX_CONTENT_LENGTH),
+    tags: actionType === 'search' ? [] : normalizeCustomTags(raw.tags),
     keywords: normalizeCustomKeywords(raw.keywords),
   };
 };
@@ -174,34 +189,47 @@ export const removeCustomCommandRecord = (records, id) => {
  */
 export const buildCustomPaletteCommands = (records, options = {}) => {
   const list = Array.isArray(records) ? records : [];
-  return list.map((record, index) => ({
-    id: `custom:${record.id}`,
-    title: record.title,
-    subtitle: record.subtitle || '自定义模板命令',
-    icon: 'flash-outline',
-    category: 'custom',
-    action: {
-      type: 'create-note-from-template',
-      template: {
-        id: record.id,
-        title: record.title,
-        content: record.content,
-        tags: record.tags || [],
-      },
-    },
-    keywords: [
-      '自定义',
-      'custom',
-      ...(record.keywords || []),
-      ...(record.tags || []),
-    ],
-    order: 500 + index + (options.orderOffset || 0),
-  }));
+  return list.map((record, index) => {
+    const isSearch = record.actionType === 'search';
+    const action = isSearch
+      ? {
+          type: 'open-search',
+          query: String(record.query || ''),
+        }
+      : {
+          type: 'create-note-from-template',
+          template: {
+            id: record.id,
+            title: record.title,
+            content: record.content,
+            tags: record.tags || [],
+          },
+        };
+    return {
+      id: `custom:${record.id}`,
+      title: record.title,
+      subtitle:
+        record.subtitle || (isSearch ? `打开搜索：${record.query || ''}` : '自定义模板命令'),
+      icon: isSearch ? 'search-outline' : 'flash-outline',
+      category: 'custom',
+      action,
+      keywords: [
+        '自定义',
+        'custom',
+        isSearch ? '搜索' : '模板',
+        ...(record.keywords || []),
+        ...(record.tags || []),
+        ...(isSearch ? [record.query || ''] : []),
+      ],
+      order: 500 + index + (options.orderOffset || 0),
+    };
+  });
 };
 
 export default {
   CUSTOM_COMMANDS_STORAGE_KEY,
   MAX_CUSTOM_COMMANDS,
+  CUSTOM_COMMAND_ACTION_TYPES,
   normalizeCustomTags,
   normalizeCustomKeywords,
   normalizeCustomCommandInput,

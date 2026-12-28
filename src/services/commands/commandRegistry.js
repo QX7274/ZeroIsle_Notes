@@ -250,6 +250,16 @@ export const BUILT_IN_COMMANDS = [
     195,
   ),
   command(
+    'open-flashcards',
+    '闪卡复习',
+    '用间隔重复复习笔记中的问答卡片',
+    'school-outline',
+    'navigate',
+    { type: 'tab-route', tab: 'Profile', route: 'Flashcards' },
+    ['闪卡', '复习', '间隔重复', 'srs', 'flashcard', '记忆'],
+    196,
+  ),
+  command(
     'open-ai-assistant',
     'AI 助手',
     '打开 AI 对话、写作与总结',

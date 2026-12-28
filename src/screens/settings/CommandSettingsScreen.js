@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -15,16 +15,22 @@ import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import { showToast } from '../../components/common/ToastHelper';
 import {
+  CUSTOM_COMMAND_ACTION_TYPES,
   loadCustomCommandRecords,
   removeCustomCommandRecord,
   saveCustomCommandRecords,
   upsertCustomCommandRecord,
 } from '../../services/commands/customCommands';
-import { TEMPLATE_VARIABLES } from '../../utils/templateVariables';
+import {
+  TEMPLATE_VARIABLES,
+  applyNoteTemplateVariables,
+} from '../../utils/templateVariables';
 
 const EMPTY_FORM = {
   title: '',
   subtitle: '',
+  actionType: 'template',
+  query: '',
   content: '',
   tags: '',
   keywords: '',
@@ -78,6 +84,8 @@ const CommandSettingsScreen = ({ navigation }) => {
     setForm({
       title: record.title || '',
       subtitle: record.subtitle || '',
+      actionType: record.actionType === 'search' ? 'search' : 'template',
+      query: record.query || '',
       content: record.content || '',
       tags: Array.isArray(record.tags) ? record.tags.join(', ') : '',
       keywords: Array.isArray(record.keywords) ? record.keywords.join(', ') : '',
@@ -97,6 +105,8 @@ const CommandSettingsScreen = ({ navigation }) => {
         {
           title: form.title,
           subtitle: form.subtitle,
+          actionType: form.actionType,
+          query: form.query,
           content: form.content,
           tags: form.tags,
           keywords: form.keywords,
@@ -151,6 +161,16 @@ const CommandSettingsScreen = ({ navigation }) => {
     setForm(prev => ({ ...prev, content: `${prev.content || ''}${token}` }));
     setError('');
   }, []);
+
+  const templatePreview = useMemo(() => {
+    if (form.actionType === 'search' || !String(form.content || '').trim()) {
+      return '';
+    }
+    return applyNoteTemplateVariables(form.content, {
+      now: new Date(),
+      title: form.title || '示例标题',
+    });
+  }, [form.actionType, form.content, form.title]);
 
   return (
     <SafeAreaView
@@ -210,10 +230,19 @@ const CommandSettingsScreen = ({ navigation }) => {
               >
                 <View style={styles.recordHeader}>
                   <View style={styles.recordTitleWrap}>
-                    <Icon name="flash-on" size={16} color={colors.primary} />
+                    <Icon
+                      name={record.actionType === 'search' ? 'search' : 'flash-on'}
+                      size={16}
+                      color={colors.primary}
+                    />
                     <Text style={[styles.recordTitle, { color: colors.text }]} numberOfLines={1}>
                       {record.title}
                     </Text>
+                    <View style={[styles.recordTypeBadge, { borderColor: colors.border }]}>
+                      <Text style={[styles.recordTypeText, { color: colors.textSecondary }]}>
+                        {record.actionType === 'search' ? '搜索' : '模板'}
+                      </Text>
+                    </View>
                   </View>
                   <View style={styles.recordActions}>
                     <TouchableOpacity
@@ -240,7 +269,9 @@ const CommandSettingsScreen = ({ navigation }) => {
                   {record.subtitle}
                 </Text>
                 <Text style={[styles.recordContent, { color: colors.textSecondary }]} numberOfLines={2}>
-                  {record.content}
+                  {record.actionType === 'search'
+                    ? `搜索：${record.query || ''}`
+                    : record.content}
                 </Text>
               </View>
             ))
@@ -249,6 +280,36 @@ const CommandSettingsScreen = ({ navigation }) => {
           <Text style={[styles.sectionTitle, { color: colors.text }]}>
             {editingId ? '编辑命令' : '新建命令'}
           </Text>
+          <Text style={[styles.label, { color: colors.textSecondary }]}>动作类型</Text>
+          <View style={styles.actionTypeRow}>
+            {Object.keys(CUSTOM_COMMAND_ACTION_TYPES).map(type => {
+              const active = form.actionType === type;
+              return (
+                <TouchableOpacity
+                  key={type}
+                  style={[
+                    styles.actionTypeChip,
+                    { borderColor: active ? colors.primary : colors.border },
+                    active && { backgroundColor: `${colors.primary}18` },
+                  ]}
+                  onPress={() => updateField('actionType', type)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  accessibilityLabel={`动作类型 ${CUSTOM_COMMAND_ACTION_TYPES[type]}`}
+                  testID={`action.commandSettings.actionType.${type}`}
+                >
+                  <Text
+                    style={[
+                      styles.actionTypeChipText,
+                      { color: active ? colors.primary : colors.text },
+                    ]}
+                  >
+                    {CUSTOM_COMMAND_ACTION_TYPES[type]}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
           <TextInput
             style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }]}
             value={form.title}
@@ -267,44 +328,70 @@ const CommandSettingsScreen = ({ navigation }) => {
             accessibilityLabel="命令说明"
             testID="input.commandSettings.subtitle"
           />
-          <TextInput
-            style={[
-              styles.input,
-              styles.contentInput,
-              { color: colors.text, borderColor: colors.border, backgroundColor: colors.card },
-            ]}
-            value={form.content}
-            onChangeText={value => updateField('content', value)}
-            placeholder="Markdown 模板内容（必填）"
-            placeholderTextColor={colors.textSecondary}
-            multiline
-            textAlignVertical="top"
-            accessibilityLabel="命令模板内容"
-            testID="input.commandSettings.content"
-          />
-          <View style={styles.variableRow}>
-            {TEMPLATE_VARIABLES.map(item => (
-              <TouchableOpacity
-                key={item.token}
-                style={[styles.variableChip, { borderColor: colors.border, backgroundColor: colors.card }]}
-                onPress={() => insertVariable(item.token)}
-                accessibilityRole="button"
-                accessibilityLabel={`插入变量 ${item.label}`}
-                testID={`action.commandSettings.insert.${item.token.replace(/[{}]/g, '')}`}
-              >
-                <Text style={[styles.variableChipText, { color: colors.primary }]}>{item.token}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-          <TextInput
-            style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }]}
-            value={form.tags}
-            onChangeText={value => updateField('tags', value)}
-            placeholder="标签（逗号分隔，可选）"
-            placeholderTextColor={colors.textSecondary}
-            accessibilityLabel="命令默认标签"
-            testID="input.commandSettings.tags"
-          />
+          {form.actionType === 'search' ? (
+            <TextInput
+              style={[
+                styles.input,
+                { color: colors.text, borderColor: colors.border, backgroundColor: colors.card },
+              ]}
+              value={form.query}
+              onChangeText={value => updateField('query', value)}
+              placeholder="搜索关键词（必填，例如：项目计划）"
+              placeholderTextColor={colors.textSecondary}
+              accessibilityLabel="搜索关键词"
+              testID="input.commandSettings.query"
+            />
+          ) : (
+            <>
+              <TextInput
+                style={[
+                  styles.input,
+                  styles.contentInput,
+                  { color: colors.text, borderColor: colors.border, backgroundColor: colors.card },
+                ]}
+                value={form.content}
+                onChangeText={value => updateField('content', value)}
+                placeholder="Markdown 模板内容（必填）"
+                placeholderTextColor={colors.textSecondary}
+                multiline
+                textAlignVertical="top"
+                accessibilityLabel="命令模板内容"
+                testID="input.commandSettings.content"
+              />
+              <View style={styles.variableRow}>
+                {TEMPLATE_VARIABLES.map(item => (
+                  <TouchableOpacity
+                    key={item.token}
+                    style={[styles.variableChip, { borderColor: colors.border, backgroundColor: colors.card }]}
+                    onPress={() => insertVariable(item.token)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`插入变量 ${item.label}`}
+                    testID={`action.commandSettings.insert.${item.token.replace(/[{}]/g, '')}`}
+                  >
+                    <Text style={[styles.variableChipText, { color: colors.primary }]}>{item.token}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              {templatePreview ? (
+                <View
+                  style={[styles.previewBox, { backgroundColor: colors.card, borderColor: colors.border }]}
+                  testID="state.commandSettings.preview"
+                >
+                  <Text style={[styles.previewLabel, { color: colors.textSecondary }]}>模板预览（当前时间/示例标题）</Text>
+                  <Text style={[styles.previewText, { color: colors.text }]}>{templatePreview}</Text>
+                </View>
+              ) : null}
+              <TextInput
+                style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }]}
+                value={form.tags}
+                onChangeText={value => updateField('tags', value)}
+                placeholder="标签（逗号分隔，可选）"
+                placeholderTextColor={colors.textSecondary}
+                accessibilityLabel="命令默认标签"
+                testID="input.commandSettings.tags"
+              />
+            </>
+          )}
           <TextInput
             style={[styles.input, { color: colors.text, borderColor: colors.border, backgroundColor: colors.card }]}
             value={form.keywords}
@@ -379,6 +466,30 @@ const getStyles = colors =>
     content: { padding: 16, paddingBottom: 40 },
     hint: { fontSize: 12, lineHeight: 18, marginBottom: 12 },
     sectionTitle: { fontSize: 14, fontWeight: '700', marginTop: 12, marginBottom: 8 },
+    label: { fontSize: 12, marginBottom: 6 },
+    actionTypeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 },
+    actionTypeChip: {
+      borderWidth: 1,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+    },
+    actionTypeChipText: { fontSize: 12, fontWeight: '600' },
+    previewBox: {
+      borderWidth: 1,
+      borderRadius: 10,
+      padding: 10,
+      marginBottom: 8,
+    },
+    previewLabel: { fontSize: 10, marginBottom: 4 },
+    previewText: { fontSize: 12, lineHeight: 18 },
+    recordTypeBadge: {
+      borderWidth: 1,
+      borderRadius: 6,
+      paddingHorizontal: 5,
+      paddingVertical: 1,
+    },
+    recordTypeText: { fontSize: 10 },
     errorBox: {
       flexDirection: 'row',
       alignItems: 'center',

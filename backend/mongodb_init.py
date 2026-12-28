@@ -134,6 +134,9 @@ def create_collections_and_indexes(db):
     notes.create_index([('is_public', ASCENDING)])
     notes.create_index([('created_at', DESCENDING)])
     notes.create_index([('updated_at', DESCENDING)])
+    # 复合索引：列表筛选/排序、回收站、同步游标与公开笔记查询路径。
+    from common.mongo_indexes import apply_note_indexes
+    apply_note_indexes(notes)
     logger.info("创建笔记集合索引")
 
     # 笔记版本集合

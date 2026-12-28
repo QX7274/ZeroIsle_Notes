@@ -117,6 +117,14 @@ describe('commandExecutor', () => {
     });
   });
 
+  test('open-search 预填关键词打开搜索页', async () => {
+    await executeCommand({ action: { type: 'open-search', query: '  周报  ' } });
+    expect(mockNavigateHomeStackScreen).toHaveBeenCalledWith('Search', { query: '周报' });
+    mockNavigateHomeStackScreen.mockClear();
+    await executeCommand({ action: { type: 'open-search', query: '' } });
+    expect(mockNavigateHomeStackScreen).toHaveBeenCalledWith('Search', undefined);
+  });
+
   test('无效 action 抛出错误', async () => {
     await expect(executeCommand({ action: { type: 'unknown' } })).rejects.toThrow('不支持的命令类型');
     await expect(executeCommand({})).rejects.toThrow('无效的命令');

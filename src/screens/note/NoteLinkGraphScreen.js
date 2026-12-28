@@ -9,10 +9,12 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialIcons';
+import Svg, { Circle, G, Line, Text as SvgText } from 'react-native-svg';
 import { useTheme } from '../../context/ThemeContext';
 import ScreenHeaderBackButton from '../../components/common/ScreenHeaderBackButton';
 import realmService from '../../services/database/realmService';
 import { loadLinkGraph } from '../../services/notes/linkService';
+import { layoutLinkGraph } from '../../utils/linkGraphLayout';
 
 /**
  * 本地双向链接图谱：汇总枢纽笔记（被引用最多）、未解析链接与孤立笔记。
@@ -56,6 +58,11 @@ const NoteLinkGraphScreen = ({ navigation }) => {
     const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
     return nodes.filter(node => node.isOrphan).slice(0, 20);
   }, [graph]);
+
+  const graphLayout = useMemo(
+    () => layoutLinkGraph(graph, { width: 320, height: 260, maxNodes: 40 }),
+    [graph],
+  );
 
   const openNote = nodeId => {
     if (nodeId) {
@@ -140,6 +147,65 @@ const NoteLinkGraphScreen = ({ navigation }) => {
               </Text>
               <Text style={[styles.statLabel, { color: colors.textSecondary }]}>孤立笔记</Text>
             </View>
+          </View>
+
+          <Text style={[styles.sectionTitle, { color: colors.text }]}>关系图</Text>
+          <View
+            style={[
+              styles.graphCard,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+            testID="section.linkGraph.canvas"
+          >
+            <Svg width="100%" height={260} viewBox="0 0 320 260">
+              {graphLayout.edges.map(edge => (
+                <Line
+                  key={edge.key}
+                  x1={edge.x1}
+                  y1={edge.y1}
+                  x2={edge.x2}
+                  y2={edge.y2}
+                  stroke={colors.border || '#DDDDDD'}
+                  strokeWidth={1.2}
+                  opacity={0.9}
+                />
+              ))}
+              {graphLayout.nodes.map(node => (
+                <G
+                  key={node.id}
+                  onPress={() => openNote(node.id)}
+                  testID={`node.linkGraph.${node.id}`}
+                >
+                  <Circle
+                    cx={node.x}
+                    cy={node.y}
+                    r={node.r}
+                    fill={
+                      node.isOrphan
+                        ? colors.textSecondary || '#999999'
+                        : colors.primary || '#1D4ED8'
+                    }
+                    fillOpacity={0.86}
+                    stroke={colors.card || '#FFFFFF'}
+                    strokeWidth={1.5}
+                  />
+                  <SvgText
+                    x={node.x}
+                    y={node.y + node.r + 10}
+                    fontSize={9}
+                    fill={colors.text || '#111111'}
+                    textAnchor="middle"
+                  >
+                    {String(node.title || '').slice(0, 8)}
+                  </SvgText>
+                </G>
+              ))}
+            </Svg>
+            <Text style={[styles.graphHint, { color: colors.textSecondary }]}>
+              {graphLayout.truncated
+                ? `仅展示连接度最高的 ${graphLayout.nodes.length}/${graphLayout.totalNodes} 篇笔记；点击节点可打开笔记。`
+                : '点击节点可打开笔记；中心为连接度最高的枢纽笔记。'}
+            </Text>
           </View>
 
           <Text style={[styles.sectionTitle, { color: colors.text }]}>核心枢纽</Text>
@@ -315,6 +381,21 @@ const getStyles = colors =>
       fontWeight: '700',
       marginTop: 18,
       marginBottom: 8,
+    },
+    graphCard: {
+      borderWidth: 1,
+      borderRadius: 12,
+      paddingTop: 6,
+      paddingHorizontal: 6,
+      paddingBottom: 8,
+      marginBottom: 4,
+    },
+    graphHint: {
+      fontSize: 11,
+      lineHeight: 16,
+      textAlign: 'center',
+      paddingHorizontal: 8,
+      marginTop: 4,
     },
     emptyHint: {
       fontSize: 12,

@@ -140,6 +140,12 @@ export const executeCommand = async (command, options = {}) => {
     return { handled: true };
   }
 
+  if (action.type === 'open-search') {
+    const query = String(action.query === null || action.query === undefined ? '' : action.query).trim();
+    navigateHomeStackScreen('Search', query ? { query } : undefined);
+    return { handled: true };
+  }
+
   if (action.type === 'home-filter') {
     goHomeAndDispatch({ type: 'home-filter', filter: action.filter });
     return { handled: true };

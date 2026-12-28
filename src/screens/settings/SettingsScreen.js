@@ -415,6 +415,13 @@ const SettingsScreen = ({ navigation }) => {
         </View>
 
         <View style={styles.section}>
+          <Text variant="heading" level="h6" style={styles.sectionTitle}>学习</Text>
+          <View style={[styles.sectionContent, { backgroundColor: colors.card }]}>
+            {renderSettingItem({ icon: 'school', title: '闪卡复习', description: '用间隔重复复习笔记中的问答卡片', onPress: () => navigation.navigate('Flashcards'), testID: 'entry.settings.flashcards' })}
+          </View>
+        </View>
+
+        <View style={styles.section}>
           <Text variant="heading" level="h6" style={styles.sectionTitle}>通知</Text>
           <View style={[styles.sectionContent, { backgroundColor: colors.card }]}>
             {renderSettingItem({ icon: 'notifications', title: '通知', description: settings.notificationEnabled ? '已启用' : '已禁用', onPress: () => navigateTo('NotificationSettings') })}

@@ -1,6 +1,22 @@
 import React from 'react';
 import { render, fireEvent, waitFor } from '@testing-library/react-native';
 
+
+jest.mock('react-native-svg', () => {
+  const ReactLib = require('react');
+  const { View, Text } = require('react-native');
+  const host = name => ({ children, ...props }) => ReactLib.createElement(View, props, children);
+  return {
+    __esModule: true,
+    default: host('Svg'),
+    Svg: host('Svg'),
+    G: host('G'),
+    Circle: host('Circle'),
+    Line: host('Line'),
+    Text: ({ children, ...props }) => ReactLib.createElement(Text, props, children),
+  };
+});
+
 const mockGetRealm = jest.fn();
 
 jest.mock('../../../services/database/realmService', () => ({

@@ -33,6 +33,8 @@ describe('customCommands 归一化与校验', () => {
     })).toEqual({
       title: '周报',
       subtitle: '自定义模板命令',
+      actionType: 'template',
+      query: '',
       content: '# 周报',
       tags: ['工作', '周报'],
       keywords: ['周报', 'report'],
@@ -42,6 +44,35 @@ describe('customCommands 归一化与校验', () => {
   test('缺少标题或内容时抛错', () => {
     expect(() => normalizeCustomCommandInput({ title: '', content: 'x' })).toThrow('命令标题不能为空');
     expect(() => normalizeCustomCommandInput({ title: '标题', content: '   ' })).toThrow('模板内容不能为空');
+    expect(() => normalizeCustomCommandInput({ title: '搜索', actionType: 'search', query: '  ' }))
+      .toThrow('搜索关键词不能为空');
+  });
+
+  test('搜索动作类型归一化并生成 open-search 命令', () => {
+    const normalized = normalizeCustomCommandInput({
+      title: '查找周报',
+      actionType: 'search',
+      query: '周报 {{date}}',
+      subtitle: '',
+    });
+    expect(normalized).toEqual({
+      title: '查找周报',
+      subtitle: '打开搜索：周报 {{date}}',
+      actionType: 'search',
+      query: '周报 {{date}}',
+      content: '',
+      tags: [],
+      keywords: [],
+    });
+    const commands = buildCustomPaletteCommands([
+      { id: 's1', ...normalized },
+    ]);
+    expect(commands[0]).toMatchObject({
+      id: 'custom:s1',
+      icon: 'search-outline',
+      action: { type: 'open-search', query: '周报 {{date}}' },
+    });
+    expect(commands[0].keywords).toEqual(expect.arrayContaining(['搜索', '周报 {{date}}']));
   });
 });
 

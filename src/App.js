@@ -44,6 +44,7 @@ import realmService from './services/database/realmService';
 import SplashScreen from './screens/common/SplashScreen';
 import GlobalNetworkErrorHandler from './components/common/GlobalNetworkErrorHandler';
 import GlobalCommandPaletteHost from './components/common/GlobalCommandPaletteHost';
+import SearchIndexMaintenanceGate from './components/common/SearchIndexMaintenanceGate';
 import Toast from './components/common/Toast';
 
 // 导入令牌服务
@@ -601,6 +602,8 @@ const AppContainer = () => {
         <GlobalNetworkErrorHandler />
         {/* 全局命令面板宿主：任意页面通过 openCommandPalette() 唤起。 */}
         <GlobalCommandPaletteHost />
+        {/* 启动空闲时检查搜索索引覆盖率并在必要时后台重建（非阻塞）。 */}
+        <SearchIndexMaintenanceGate />
         {/* AUD-G-005：Toast 之前没有挂载宿主，showToast.* 只改 Redux 不显示。 */}
         <Toast />
       </NavigationContainer>
